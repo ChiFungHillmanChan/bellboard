@@ -45,7 +45,7 @@ const server = http.createServer((request, response) => {
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 
-const profile = mkdtempSync(join(tmpdir(), "agent-hub-page-"));
+const profile = mkdtempSync(join(tmpdir(), "bellboard-page-"));
 const chrome = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--disable-background-networking", "--window-size=1280,820", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 const late = setTimeout(() => { console.error("no answer from Chrome in time"); chrome.kill(); process.exit(1); }, 90_000);
 const address = await new Promise((done) => {

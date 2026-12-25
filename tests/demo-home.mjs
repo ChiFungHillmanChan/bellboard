@@ -1,13 +1,13 @@
 // Builds a throwaway Claude folder with every kind of session in it, for looking at the window.
 //   node tests/demo-home.mjs            prints the folder
-//   CLAUDE_CONFIG_DIR=<folder> AGENT_HUB_CLAUDE=<folder>/fake-claude AGENT_HUB_DATA_DIR=<folder>/data cargo run -p agent-hub
+//   CLAUDE_CONFIG_DIR=<folder> BELLBOARD_CLAUDE=<folder>/fake-claude BELLBOARD_DATA_DIR=<folder>/data cargo run -p bellboard
 //   On Windows the program is <folder>\\fake-claude.cmd.
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const base = realpathSync(mkdtempSync(join(tmpdir(), "agent-hub-demo-")));
+const base = realpathSync(mkdtempSync(join(tmpdir(), "bellboard-demo-")));
 const dir = (...parts) => {
   const path = join(base, ...parts);
   mkdirSync(path, { recursive: true });

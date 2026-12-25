@@ -3,7 +3,13 @@
 <plist version="1.0">
 <dict>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Agent Hub uses this only to bring the terminal window of an agent to the front, or to close it, when you ask for that.</string>
+  <string>Bellboard uses this only to bring the terminal window of an agent to the front, or to close it, when you ask for that.</string>
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>An agent or command that runs inside Bellboard wants to use files in this folder.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>An agent or command that runs inside Bellboard wants to use files in this folder.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>An agent or command that runs inside Bellboard wants to use files in this folder.</string>
   <!-- Without this list macOS tells the window the language is always English. -->
   <key>CFBundleLocalizations</key>
   <array><string>en</string><string>zh-Hant</string><string>zh-Hans</string></array>

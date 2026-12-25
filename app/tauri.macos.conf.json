@@ -3,7 +3,7 @@
   "app": {
     "windows": [
       {
-        "title": "Agent Hub",
+        "title": "Bellboard",
         "width": 1280,
         "height": 820,
         "minWidth": 560,

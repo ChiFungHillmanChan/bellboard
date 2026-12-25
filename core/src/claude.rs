@@ -13,6 +13,14 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Given to the sessions that this app opens, through Claude Code's own `--settings`. It adds to
+/// the user's settings for that session only and changes no file of theirs.
+///
+/// Claude Code writes a question into its record before the answer only when a hook wants to hear
+/// about it; otherwise the record has it only afterwards, when nobody can answer it any more.
+/// This hook does nothing, in every shell.
+pub const SESSION_SETTINGS: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"exit 0"}]}]}}"#;
+
 /// How long before every project folder is searched again for a missing transcript.
 const SEARCH_AGAIN_MS: i64 = 20_000;
 

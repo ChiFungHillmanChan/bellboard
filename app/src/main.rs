@@ -1,17 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use agent_hub_core::claude::{asks_now, ClaudeAdapter};
-use agent_hub_core::cli::{login_shell_path, run_claude_agents, CliSource, NOT_INSTALLED};
-use agent_hub_core::control::{background, end, place_of, Background};
-use agent_hub_core::launch::open_in_terminal;
-use agent_hub_core::monitor::{Monitor, Terminal};
-use agent_hub_core::others::{stamp, OtherTools, Stamp};
-use agent_hub_core::procs::{running, AgentScanner};
-use agent_hub_core::pty::{Pty, Start};
-use agent_hub_core::settings::SettingsStore;
-use agent_hub_core::talk::{read_talk, Turn};
-use agent_hub_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, TOOLS};
-use agent_hub_core::types::{AskKind, Beat, Session, Settings, Snapshot, ToolInfo};
+use bellboard_core::claude::{asks_now, ClaudeAdapter, SESSION_SETTINGS};
+use bellboard_core::cli::{login_shell_path, run_claude_agents, CliSource, NOT_INSTALLED};
+use bellboard_core::control::{background, end, place_of, Background};
+use bellboard_core::launch::open_in_terminal;
+use bellboard_core::monitor::{Monitor, Terminal};
+use bellboard_core::others::{stamp, OtherTools, Stamp};
+use bellboard_core::procs::{running, AgentScanner};
+use bellboard_core::pty::{Pty, Start};
+use bellboard_core::settings::SettingsStore;
+use bellboard_core::talk::{read_talk, Turn};
+use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, TOOLS};
+use bellboard_core::types::{AskKind, Beat, Session, Settings, Snapshot, ToolInfo};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -62,8 +62,19 @@ impl Hub {
     }
 
     fn program(&self, tool: &str) -> Option<PathBuf> {
-        let ours = env_path("AGENT_HUB_CLAUDE").filter(|_| tool == CLAUDE);
+        let ours = env_path("BELLBOARD_CLAUDE").filter(|_| tool == CLAUDE);
         ours.or_else(|| lock(&self.programs).find(by_id(tool)?.program))
+    }
+
+    /// Without this file an agent still runs; its questions are then answered in its terminal.
+    fn claude_settings(&self) -> Option<PathBuf> {
+        let file = self.scratch.with_file_name("claude-session.json");
+        let there = || std::fs::read_to_string(&file).is_ok_and(|text| text == SESSION_SETTINGS);
+        if !there() {
+            std::fs::create_dir_all(file.parent()?).ok()?;
+            std::fs::write(&file, SESSION_SETTINGS).ok()?;
+        }
+        Some(file)
     }
 
     /// What the user typed as a folder. `~` is their home.
@@ -118,8 +129,9 @@ enum What {
 #[tauri::command(async)]
 fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u16, rows: u16, output: Channel<InvokeResponseBody>) -> Result<u32, &'static str> {
     let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
-    let (program, folder, args, key) = match what {
-        What::New { tool, folder } => (find(&tool)?, hub.folder(&folder)?, vec![], None),
+    // `ours`: this app starts Claude Code itself, so its questions can come up here.
+    let (program, folder, args, key, ours) = match what {
+        What::New { tool, folder } => (find(&tool)?, hub.folder(&folder)?, vec![], None, tool == CLAUDE),
         What::Continue { key } => {
             let s = hub.session(&key).ok_or("gone")?;
             // Everything that can be missing comes first: after that the other one is ended.
@@ -136,14 +148,16 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
                 }
                 _ => return Err("cannotContinue"),
             };
-            (program, folder, words.to_vec(), Some(key))
+            let ours = words[0] == "--resume";
+            (program, folder, words.to_vec(), Some(key), ours)
         }
     };
     let programs = lock(&hub.programs).clone();
     // Held until the terminal is on the list, so its end cannot come first.
     let mut terminals = lock(&hub.terminals);
     let id = terminals.0 + 1;
-    let start = Start { program: &program, args: &args, folder: &folder, cols, rows };
+    let file = ours.then(|| hub.claude_settings()).flatten();
+    let start = Start { program: &program, file: file.as_deref().map(|f| ("--settings", f)), args: &args, folder: &folder, cols, rows };
     let on_output = Box::new(move |bytes: &[u8]| drop(output.send(InvokeResponseBody::Raw(bytes.to_vec()))));
     let handle = app.clone();
     let on_end = Box::new(move || {
@@ -365,7 +379,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
 fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu};
     let line = || Item::separator(app);
-    let quit = MenuItem::with_id(app, "quit", "Quit Agent Hub", true, Some("Cmd+Q"))?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Bellboard", true, Some("Cmd+Q"))?;
     let own = [&Item::about(app, None, None)? as &dyn tauri::menu::IsMenuItem<_>, &line()?, &Item::hide(app, None)?, &Item::hide_others(app, None)?, &line()?, &quit];
     let edit = [
         &Item::undo(app, None)? as &dyn tauri::menu::IsMenuItem<_>,
@@ -379,7 +393,7 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
     let window = [&Item::minimize(app, None)? as &dyn tauri::menu::IsMenuItem<_>, &Item::maximize(app, None)?, &Item::fullscreen(app, None)?, &Item::close_window(app, None)?];
     Menu::with_items(
         app,
-        &[&Submenu::with_items(app, "Agent Hub", true, &own)?, &Submenu::with_items(app, "Edit", true, &edit)?, &Submenu::with_items(app, "Window", true, &window)?],
+        &[&Submenu::with_items(app, "Bellboard", true, &own)?, &Submenu::with_items(app, "Edit", true, &edit)?, &Submenu::with_items(app, "Window", true, &window)?],
     )
 }
 
@@ -388,14 +402,14 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
     let home = app.path().home_dir()?;
     // The same variable Claude Code itself uses for a different settings folder.
     let claude_dir = env_path("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
-    let data_dir = env_path("AGENT_HUB_DATA_DIR").map_or_else(|| app.path().app_data_dir(), Ok)?;
+    let data_dir = env_path("BELLBOARD_DATA_DIR").map_or_else(|| app.path().app_data_dir(), Ok)?;
 
     let programs = Arc::new(Mutex::new(Programs::new(&home, None)));
     let cli = {
         let (home, programs) = (home.clone(), programs.clone());
         Arc::new(CliSource::new(Box::new(move || {
             let programs = lock(&programs).clone();
-            let claude = env_path("AGENT_HUB_CLAUDE").or_else(|| programs.find("claude")).ok_or(NOT_INSTALLED)?;
+            let claude = env_path("BELLBOARD_CLAUDE").or_else(|| programs.find("claude")).ok_or(NOT_INSTALLED)?;
             run_claude_agents(&claude, &programs, &home)
         })))
     };
@@ -461,7 +475,7 @@ fn main() {
     let builder = with_hub(Builder::default()).setup(|app| start(app));
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
-    builder.run(tauri::generate_context!()).expect("Agent Hub could not start");
+    builder.run(tauri::generate_context!()).expect("Bellboard could not start");
 }
 
 #[cfg(all(test, unix))]

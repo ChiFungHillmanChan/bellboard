@@ -34,7 +34,7 @@ export const TEXT = {
       hereH: (name) => `把「${name}」移到這裏？`,
       here: "會先在原來的視窗結束它，再在這裏接續同一個對話。正在進行的步驟會中斷。",
       window: "同時關閉它留下的空白 Terminal 視窗",
-      quitH: (n) => `結束 Agent Hub 和 ${n} 個 agent？`,
+      quitH: (n) => `結束 Bellboard 和 ${n} 個 agent？`,
       quit: "在這個視窗內執行的 agent 會一併結束。對話會保留。",
     },
     ask: {
@@ -136,7 +136,7 @@ export const TEXT = {
       hereH: (name) => `Move "${name}" here?`,
       here: "It is ended in its own window first, and the same conversation goes on here. A step in progress is cut off.",
       window: "Also close the empty terminal window it leaves",
-      quitH: (n) => `Quit Agent Hub and end ${n} agent${s(n)}?`,
+      quitH: (n) => `Quit Bellboard and end ${n} agent${s(n)}?`,
       quit: "Agents that run inside this window end with it. Their conversations are kept.",
     },
     ask: {

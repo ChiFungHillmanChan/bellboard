@@ -29,35 +29,50 @@ jobs:
             target
           key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Test the core
-        run: cargo test --locked -p agent-hub-core
+        run: cargo test --locked -p bellboard-core
+      - name: Test the core as an Intel Mac runs it
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo test --locked -p bellboard-core --target x86_64-apple-darwin
       - name: Test the app's commands
-        run: cargo test --locked -p agent-hub
+        run: cargo test --locked -p bellboard
       - name: Test the page
         run: node --test tests/web/format.test.js tests/web/i18n.test.js tests/web/sync.test.js
       - name: Click and type in the page
         run: node tests/page.mjs
       - name: Open a real terminal window
-        run: cargo test --locked -p agent-hub-core -- --ignored
+        run: cargo test --locked -p bellboard-core -- --ignored
       - name: Read fake sessions with the real code
         run: |
           DEMO=$(node tests/demo-home.mjs)
           echo "DEMO=$DEMO" >> "$GITHUB_ENV"
           node tests/smoke.mjs "$DEMO"
-      - name: Build the app and its installer
+      - name: Check the licences of the libraries inside
+        run: node scripts/notices.mjs --check
+      - name: Build the app and its installer (Windows)
+        if: runner.os == 'Windows'
         run: npx --yes @tauri-apps/cli@2.10.1 build -- --locked
+      - name: Build the app for Apple silicon and Intel (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          npx --yes @tauri-apps/cli@2.10.1 build --target universal-apple-darwin --bundles app -- --locked
+          cd target/universal-apple-darwin/release/bundle/macos
+          lipo -archs "Bellboard.app/Contents/MacOS/bellboard"
+          tar -czf "$GITHUB_WORKSPACE/target/Bellboard-unsigned.tar.gz" "Bellboard.app"
       - name: Open the app and take a picture (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:CLAUDE_CONFIG_DIR = $env:DEMO
-          $env:AGENT_HUB_CLAUDE = "$env:DEMO\fake-claude.cmd"
-          $env:AGENT_HUB_DATA_DIR = "$env:DEMO\data"
-          $app = Start-Process -FilePath target\release\agent-hub.exe -PassThru
+          $env:BELLBOARD_CLAUDE = "$env:DEMO\fake-claude.cmd"
+          $env:BELLBOARD_DATA_DIR = "$env:DEMO\data"
+          $app = Start-Process -FilePath target\release\bellboard.exe -PassThru
           Start-Sleep 15
           if ($app.HasExited) { throw "the app closed by itself: $($app.ExitCode)" }
           $app.Refresh()
           "window: $($app.MainWindowTitle)  memory: $([int]($app.WorkingSet64 / 1MB)) MB  cpu: $($app.CPU) s"
-          if ($app.MainWindowTitle -ne "Agent Hub") { throw "no window" }
+          if ($app.MainWindowTitle -ne "Bellboard") { throw "no window" }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
@@ -66,9 +81,9 @@ jobs:
           Stop-Process $app
       - uses: actions/upload-artifact@v4
         with:
-          name: agent-hub-${{ runner.os }}
+          name: bellboard-${{ runner.os }}
           if-no-files-found: error
           path: |
-            target/release/bundle/dmg/*.dmg
+            target/Bellboard-unsigned.tar.gz
             target/release/bundle/nsis/*.exe
             target/windows.png

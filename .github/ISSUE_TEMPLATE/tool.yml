@@ -1,0 +1,21 @@
+name: A tool is missing or not recognised
+description: An AI coding tool does not show up, or shows too little
+labels: [tool]
+body:
+  - type: input
+    id: tool
+    attributes:
+      label: Which tool, and its command
+      placeholder: Kiro, kiro-cli
+    validations: { required: true }
+  - type: dropdown
+    id: see
+    attributes:
+      label: What do you see?
+      options: [It is not on the board, It is on the board but cannot be opened, It should show more than "open"]
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes:
+      label: System, and how the tool was installed
+      placeholder: Windows 11, npm

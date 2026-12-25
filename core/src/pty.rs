@@ -8,6 +8,8 @@ use std::sync::mpsc::{channel, Sender};
 
 pub struct Start<'a> {
     pub program: &'a Path,
+    /// A file of this app that the tool should read, and the tool's word for it.
+    pub file: Option<(&'static str, &'a Path)>,
     /// Only the tool's own words for "go on with this session", such as `--resume <id>`.
     pub args: &'a [String],
     pub folder: &'a Path,
@@ -84,7 +86,11 @@ mod system {
         let known = shell.file_name().and_then(|n| n.to_str()).is_some_and(|n| ["zsh", "bash"].contains(&n));
         let mut command = Command::new(if known { shell } else { "/bin/sh".into() });
         command.arg(if known { "-ilc" } else { "-c" }).arg(RUN);
-        command.arg(start.program.parent().unwrap_or(Path::new("/"))).arg(start.program).args(start.args);
+        command.arg(start.program.parent().unwrap_or(Path::new("/"))).arg(start.program);
+        if let Some((word, file)) = start.file {
+            command.arg(word).arg(file);
+        }
+        command.args(start.args);
         command.current_dir(start.folder).env("PATH", programs.path_for(start.program));
         command.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
         // Left over when this app was itself started from another terminal or agent.
@@ -206,7 +212,9 @@ mod system {
 
     fn command_line(start: &Start) -> String {
         let program = start.program.display();
+        let file = start.file.map(|(word, file)| format!(" {word} \"{}\"", file.display())).unwrap_or_default();
         let args: String = start.args.iter().map(|a| format!(" {a}")).collect();
+        let args = file + &args;
         if is_script(start.program) {
             // cmd.exe removes the outer pair of quotes; the inner pair protects the path.
             return format!("cmd.exe /D /S /C \"\"{program}\"{args}\"");
@@ -408,7 +416,8 @@ mod tests {
         std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
         let (send, receive) = channel();
         let last = send.clone();
-        let start = Start { program: &program, args, folder: &folder, cols: 90, rows: 25 };
+        let file = dir.join("my & file.json");
+        let start = Start { program: &program, file: Some(("--settings", &file)), args, folder: &folder, cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b| drop(send.send(Some(b.to_vec())))), Box::new(move || drop(last.send(None))))?;
         Ok((pty, Seen(receive, String::new()), folder))
     }
@@ -418,7 +427,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (pty, mut seen, folder) = open(dir.path(), &["--resume".into(), "a-1".into()]).unwrap();
         assert!(seen.until("ready"), "{}", seen.1);
-        assert!(seen.1.contains("args [--resume a-1]"), "{}", seen.1);
+        let whole = seen.1.replace(['\r', '\n', '"'], "");
+        assert!(whole.contains(&format!("args [--settings {} --resume a-1]", dir.path().join("my & file.json").display())), "{}", seen.1);
         assert!(cfg!(windows) || seen.1.contains("25 90"), "{}", seen.1);
         assert!(folder.join("here.txt").exists(), "it runs in the chosen folder");
         assert!(crate::procs::running(&[pty.pid]).contains_key(&pty.pid));

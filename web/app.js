@@ -192,7 +192,7 @@ function createRow(session) {
   const act = (run) => () => { const s = find(session.key); if (s) run(s); };
   const name = button("name", act(openSide));
   const tool = el("span", "tag");
-  const kind = el("span", "tag");
+  const kind = el("span", "tag kind");
   const status = el("span", "state");
   const meter = el("span", "meter", el("i", "", el("b")), el("span"));
   const age = el("span", "age");

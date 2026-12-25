@@ -8,14 +8,15 @@ use tauri::webview::InvokeRequest;
 use tauri::WebviewWindow;
 
 /// Behaves like a session that asks one question: it writes the same two files, and waits for
-/// one key. `claude agents` and `claude rm` answer like the real ones.
+/// one key. `claude agents` and `claude rm` answer like the real ones. Like the real one, it writes
+/// a question down before the answer only when a hook wants to hear about it.
 const CLAUDE_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in
 agents) echo '[{"id":"ab12cd34","sessionId":"old","kind":"background","state":"blocked","cwd":"/w/old","name":"old one"}]'; exit ;;
 stop | rm) echo "$2" > "$CLAUDE_CONFIG_DIR/$1"; exit ;;
 esac
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/any"
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","options":[{"label":"Red"},{"label":"Green"}]}]}}]}}' > "$CLAUDE_CONFIG_DIR/projects/any/s1.jsonl"
+[ "$1" = --settings ] && grep -q PreToolUse "$2" && echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","options":[{"label":"Red"},{"label":"Green"}]}]}}]}}' > "$CLAUDE_CONFIG_DIR/projects/any/s1.jsonl"
 echo "{\"pid\":$$,\"sessionId\":\"s1\",\"cwd\":\"$PWD\",\"status\":\"waiting\",\"waitingFor\":\"input needed\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
 stty -icanon
 echo "$*" > "$CLAUDE_CONFIG_DIR/args"
@@ -57,7 +58,7 @@ fn open_answer_and_stop() {
     fs::write(&claude, CLAUDE_STAND_IN).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&claude).status().unwrap();
     // The only test in this program, so nothing else reads these at the same time.
-    for (name, value) in [("CLAUDE_CONFIG_DIR", &config), ("AGENT_HUB_CLAUDE", &claude), ("AGENT_HUB_DATA_DIR", &base.join("data")), ("CODEX_HOME", &base.join("codex"))] {
+    for (name, value) in [("CLAUDE_CONFIG_DIR", &config), ("BELLBOARD_CLAUDE", &claude), ("BELLBOARD_DATA_DIR", &base.join("data")), ("CODEX_HOME", &base.join("codex"))] {
         std::env::set_var(name, value);
     }
     let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
@@ -94,7 +95,8 @@ fn open_answer_and_stop() {
     assert_eq!(answer("t1", 2), Ok(Value::Null));
     assert_eq!(until("the key arrives", || fs::read_to_string(config.join("key")).ok().filter(|k| !k.is_empty())), "2");
     assert_eq!(answer("t1", 1), Err(json!("gone")), "a second click must not answer the next question");
-    assert_eq!(fs::read_to_string(config.join("args")).unwrap(), "\n", "nothing is added to the command");
+    let args = format!("--settings {}\n", base.join("data").join("claude-session.json").display());
+    assert_eq!(fs::read_to_string(config.join("args")).unwrap(), args, "nothing else is added to the command");
 
     assert!(!may_quit(app.handle()), "an agent is running in this window");
     let stop = |key: &str, remove: bool| call(&window, "stop", json!({ "key": key, "remove": remove, "force": false, "window": false }));

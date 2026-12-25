@@ -6,8 +6,8 @@ import { join } from "node:path";
 
 const base = process.argv[2];
 const windows = process.platform === "win32";
-const env = { ...process.env, CLAUDE_CONFIG_DIR: base, AGENT_HUB_CLAUDE: join(base, windows ? "fake-claude.cmd" : "fake-claude") };
-const out = execFileSync("cargo", ["run", "--release", "--locked", "-q", "-p", "agent-hub-core", "--example", "snapshot"], { env, encoding: "utf8" });
+const env = { ...process.env, CLAUDE_CONFIG_DIR: base, BELLBOARD_CLAUDE: join(base, windows ? "fake-claude.cmd" : "fake-claude") };
+const out = execFileSync("cargo", ["run", "--release", "--locked", "-q", "-p", "bellboard-core", "--example", "snapshot"], { env, encoding: "utf8" });
 const board = JSON.parse(out);
 const sessions = board.groups.flatMap((g) => g.sessions.map((s) => ({ ...s, project: g.project })));
 const demo = sessions.filter((s) => s.key.startsWith("claude:")).map((s) => `${s.name || "-"} | ${s.status}`);

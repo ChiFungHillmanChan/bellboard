@@ -1,5 +1,5 @@
-//! Prints what the board would show, as JSON: `cargo run -p agent-hub-core --example snapshot`
-use agent_hub_core::{claude::ClaudeAdapter, cli::*, monitor::Monitor, others::OtherTools, procs::*, tools::*, types::*};
+//! Prints what the board would show, as JSON: `cargo run -p bellboard-core --example snapshot`
+use bellboard_core::{claude::ClaudeAdapter, cli::*, monitor::Monitor, others::OtherTools, procs::*, tools::*, types::*};
 use std::{env, path::PathBuf, sync::Arc, time::*};
 
 fn main() {
@@ -7,7 +7,7 @@ fn main() {
     let from_env = |name: &str, default: PathBuf| env::var_os(name).map_or(default, PathBuf::from);
     let folder = from_env("CLAUDE_CONFIG_DIR", home.join(".claude"));
     let programs = Programs::new(&home, login_shell_path());
-    let claude = env::var_os("AGENT_HUB_CLAUDE").map(PathBuf::from).or_else(|| programs.find("claude"));
+    let claude = env::var_os("BELLBOARD_CLAUDE").map(PathBuf::from).or_else(|| programs.find("claude"));
     let tools: Vec<ToolInfo> = TOOLS.iter().map(|t| ToolInfo { id: t.id, name: t.name, installed: programs.find(t.program).is_some() }).collect();
     let cli = Arc::new(CliSource::new({
         let home = home.clone();
