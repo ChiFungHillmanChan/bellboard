@@ -530,7 +530,7 @@ function renderAccounts() {
   sync($("limits"), used.length ? used : [null], (a) => a?.id ?? "", (a) => (a ? createMeter(el("em")) : el("span")), (node, a) => {
     if (!a) return put(node, t("accounts.h"));
     drawLimit(node, a.most);
-    put(node.children[1], toolOf(a).replace("Claude Code", "Claude"));
+    put(node.children[1], toolOf({ tool: a.tool, account: a.name }).replace("Claude Code", "Claude"));
     put(node.children[2], `${Math.round(a.most)}%`);
   });
   $("limits").title = t("accounts.h");

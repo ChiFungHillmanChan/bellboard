@@ -268,7 +268,7 @@ try {
   });
 
   // Two accounts of one tool and one of another.
-  const accounts = `const limit = (minutes, percent) => ({ minutes, percent, resetsAt: Date.now() / 1000 + 4000 });
+  const accounts = `window.limit = (minutes, percent) => ({ minutes, percent, resetsAt: Date.now() / 1000 + 4000 });
     const A = (id, chosen, more) => ({ id, tool: id.split("@")[0], name: id.split("@")[1] ?? "", chosen, signedIn: true, plan: "max", email: "", limits: [], at: Date.now(), ...more });
     window.madeAccounts = [A("claude", true, { limits: [limit(300, 42.6), limit(10080, 91)] }), A("claude@work", false, { email: "<b>me@example.com</b>" }), A("codex", true, { limits: [limit(10080, 14)] })];`;
 
@@ -282,6 +282,8 @@ try {
     assert.equal(await run(`return $$(".account")[1].textContent.includes("<b>me@example.com</b>")`), true, "text, not HTML");
     await run(`$$(".account input")[1].click()`);
     assert.deepEqual(await called("choose_account"), [{ tool: "claude", name: "work" }]);
+    await run(`madeAccounts[0].chosen = false; Object.assign(madeAccounts[1], { chosen: true, limits: [limit(300, 20)] }); push(); await wait(50)`);
+    assert.deepEqual(await run(`return $$("#limits .meter").map((m) => m.textContent)`), ["Claude · work20%", "Codex14%"], "whose numbers these are");
     await run(`on["accounts-asked"]({}); await wait(20)`);
     assert.equal(await run(`return $$("#accounts")[0].open`), true, "from the icon's menu");
     await click("#search");

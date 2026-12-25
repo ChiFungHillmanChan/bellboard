@@ -1,7 +1,7 @@
 //! The icon in the menu bar (Mac) or the notification area (Windows). It stays when the window
 //! is closed, so agents can go on and still be heard.
 
-use crate::words::{tool_name, Words};
+use crate::words::{account_name, Words};
 use crate::{bring_up, lock, Hub};
 use bellboard_core::transcript::one_line;
 use bellboard_core::types::{AccountInfo, Lamp, Session, Snapshot};
@@ -81,7 +81,8 @@ fn title(waiting: usize, snapshot: &Snapshot) -> Option<String> {
     let mut parts: Vec<String> = (waiting > 0).then(|| waiting.to_string()).into_iter().collect();
     if snapshot.settings.bar_usage {
         let accounts = snapshot.accounts.iter().filter(|a| a.chosen);
-        parts.extend(accounts.filter_map(|a| Some(format!("{} {}%", tool_name(a.tool).replace("Claude Code", "Claude"), fullest(a)?))));
+        let name = |a: &AccountInfo| account_name(a).replace("Claude Code", "Claude");
+        parts.extend(accounts.filter_map(|a| Some(format!("{} {}%", name(a), fullest(a)?))));
     }
     (!parts.is_empty()).then(|| parts.join("  "))
 }

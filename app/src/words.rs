@@ -9,6 +9,11 @@ pub fn tool_name(tool: &str) -> &str {
     by_id(tool).map_or(tool, |t| t.name)
 }
 
+/// "Claude Code · work", or only the tool for the usual account.
+pub fn account_name(a: &AccountInfo) -> String {
+    if a.name.is_empty() { tool_name(a.tool).to_string() } else { format!("{} · {}", tool_name(a.tool), a.name) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Words {
     pub zh: bool,
@@ -45,14 +50,13 @@ impl Words {
 
     /// "Claude Code · work   5 h 43%, 7 d 20%"
     pub fn account(self, a: &AccountInfo) -> String {
-        let name = if a.name.is_empty() { tool_name(a.tool).to_string() } else { format!("{} · {}", tool_name(a.tool), a.name) };
         let limits: Vec<String> = a.usage.limits.iter().map(|l| self.limit(l)).collect();
         let says = match a.usage.signed_in {
             Some(false) => self.pick("未登入", "not signed in"),
             _ if limits.is_empty() => self.pick("未有用量", "use not known yet"),
             _ => limits.join(&self.pick("，", ", ")),
         };
-        format!("{name}   {says}")
+        format!("{}   {says}", account_name(a))
     }
 
     fn limit(self, l: &Limit) -> String {
