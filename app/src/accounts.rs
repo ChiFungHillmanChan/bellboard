@@ -21,7 +21,9 @@ impl Hub {
     /// Sees which account folders there are now.
     pub fn find_accounts(&self) {
         let list = lock(&self.accounts).list();
-        *lock(&self.shared) = list;
+        let before = std::mem::replace(&mut *lock(&self.shared), list.clone());
+        // What a tool has said counts for that folder only, and now it can be another one.
+        lock(&self.usages).retain(|id, _| before.iter().filter(|a| a.id() == *id).all(|a| list.contains(a)));
     }
 
     pub fn account(&self, tool: &str, name: &str) -> Result<Account, &'static str> {

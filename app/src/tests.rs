@@ -243,6 +243,12 @@ fn open_answer_and_stop() {
     call(&window, "terminal_close", json!({ "id": id })).unwrap();
     until("it has ended", nothing_runs);
     assert_eq!(old(), Value::Null, "it is back with the usual one");
+    let hub = app.state::<Hub>();
+    assert!(lock(&hub.usages).contains_key("claude@work"));
+    fs::remove_dir_all(&theirs).unwrap();
+    hub.find_accounts();
+    let known = |id: &str| lock(&hub.usages).contains_key(id);
+    assert_eq!((known("claude"), known("claude@work")), (true, false), "what was said about a folder goes with it");
 
     // The same one twice: the board does not know its id yet, and two programs must not write it.
     let day = base.join("codex/sessions/2026/12/20");

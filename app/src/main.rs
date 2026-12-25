@@ -635,6 +635,9 @@ fn look_around<R: Runtime>(app: AppHandle<R>) {
     if ask_shell() {
         look();
     }
+    // Not before it is known which folders the accounts have.
+    let handle = app.clone();
+    std::thread::spawn(move || accounts::watch(handle));
     loop {
         std::thread::sleep(SLOW_REFRESH);
         ask_shell();
@@ -778,8 +781,6 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
 
     let handle = app.handle().clone();
     std::thread::spawn(move || look_around(handle));
-    let handle = app.handle().clone();
-    std::thread::spawn(move || accounts::watch(handle));
     let handle = app.handle().clone();
     std::thread::spawn(move || watch(handle, Monitor::new(vec![Box::new(claude), Box::new(others)], home, &claude_dir), woken));
     Ok(())
