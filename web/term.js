@@ -15,7 +15,7 @@ const font = 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospa
 function create() {
   const box = el("div", "term");
   $("terms").append(box);
-  const term = new window.Terminal({ theme, fontFamily: font, fontSize: 12.5, scrollback: 8000, cursorBlink: true, macOptionIsMeta: true, allowProposedApi: true });
+  const term = new window.Terminal({ theme, fontFamily: font, fontSize: 12.5, scrollback: 8000, cursorBlink: true, allowProposedApi: true });
   term.open(box);
   // Windows has one key for "copy" and "stop": it copies when something is selected.
   term.attachCustomKeyEventHandler((event) => {
@@ -42,13 +42,17 @@ export function fit() {
 }
 new ResizeObserver(fit).observe($("terms"));
 
-/** `what` is { new: { tool, folder } } or { continue: { key } }. Answers the terminal's number. */
+/** `what` is { new: { tool, folder } } or { continue: { key } }. Answers the terminal's number.
+ *  It stays out of sight until `showTerminal`: the user may be typing in another one. */
 export async function openHere(what, about) {
-  $("terms").hidden = false;
-  for (const { box } of terminals.values()) box.hidden = true;
+  const area = $("terms");
+  const { hidden } = area;
+  area.hidden = false; // only for a moment, to measure
   const entry = { ...create(), ...about };
   const { cols, rows } = size(entry) ?? { cols: 100, rows: 30 };
   entry.term.resize(cols, rows);
+  entry.box.hidden = true;
+  area.hidden = hidden;
   const output = new Channel();
   output.onmessage = (bytes) => entry.term.write(new Uint8Array(bytes));
   try {
@@ -68,7 +72,11 @@ export function showTerminal(id) {
   shown = id;
   $("terms").hidden = id === null;
   for (const [n, { box }] of terminals) box.hidden = n !== id;
-  if (id !== null) requestAnimationFrame(() => { fit(); terminals.get(id)?.term.focus(); });
+  if (id !== null) requestAnimationFrame(() => {
+    fit();
+    // What is being typed in a search must not go to an agent.
+    if (shown === id && !document.activeElement?.matches("input, select")) terminals.get(id)?.term.focus();
+  });
 }
 
 export function ended(id) {
@@ -91,6 +99,7 @@ export function onScreen(id, text) {
   const buffer = terminals.get(id)?.term.buffer.active;
   if (!buffer) return false;
   const rows = [];
-  for (let i = Math.max(0, buffer.length - 200); i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? "");
+  // Only what can be seen when it is scrolled down: an older question may be further up.
+  for (let i = buffer.baseY; i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? "");
   return screenHas(rows.join("\n"), text);
 }

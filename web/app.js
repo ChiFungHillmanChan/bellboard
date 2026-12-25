@@ -64,7 +64,7 @@ async function stop(s) {
   const answer = await confirmed({ title: t(`confirm.${words}H`, nameOf(s)), text: t(`confirm.${words}`), yes: t(words), check: outside ? t("confirm.window") : null });
   if (!answer) return;
   trouble = null;
-  const run = (force) => invoke("stop", { key: s.key, force, window: answer.checked });
+  const run = (force) => invoke("stop", { key: s.key, remove: stalled, force, window: answer.checked });
   try {
     await run(false);
   } catch (error) {
@@ -74,19 +74,33 @@ async function stop(s) {
   }
 }
 
+const moving = new Set(); // sessions on their way into this window
+
 /** Goes on with a session in a terminal of this window. */
-async function bringHere(s) {
+async function bringHere({ key }) {
+  let s = find(key);
+  if (!s || moving.has(key)) return;
   if (s.terminal) return openSide(s);
   // A background session has no window of its own, so nothing has to end first.
   if (!s.job && !(await confirmed({ title: t("confirm.hereH", nameOf(s)), text: t("confirm.here"), yes: t("continueHere") }))) return;
+  s = find(key);
+  if (!s) return fail(key, "gone");
+  if (s.terminal) return openSide(s);
+  moving.add(key);
   trouble = null;
-  openSide(s);
+  side.open(s);
+  side.current.starting = true;
+  render();
+  // It can take seconds. Someone who looks at something else by then stays there.
+  const waiting = () => side.current.starting && side.current.key === key;
   try {
-    side.open(s, await openHere({ continue: { key: s.key } }, { tool: s.tool, folder: s.cwd }));
+    const id = await openHere({ continue: { key } }, { tool: s.tool, folder: s.cwd });
+    if (waiting()) side.open(s, id);
   } catch (error) {
-    side.open(s, null);
-    fail(s.key, error);
+    if (waiting()) side.current.starting = false;
+    fail(key, error);
   }
+  moving.delete(key);
   render();
 }
 
@@ -109,12 +123,20 @@ $("side-stop").addEventListener("click", () => {
 });
 
 // ---- questions
-const sent = new Set(); // answered from here, and not yet gone from the board
+const sent = new Map(); // questions answered from here, and when
+/** An answer that did not arrive brings the question back. */
+const isSent = (ask) => sent.has(ask?.id) && (beat?.at ?? 0) < sent.get(ask.id) + 3000;
+// The cards have just moved, so a second click could land on another question.
+const settle = { shown: "", until: 0 };
+
 async function answer(s, choice) {
-  const first = s.ask.kind === "permission" ? s.ask.text.split("\n")[0] : s.ask.questions[0].text;
+  trouble = null;
   // The key must reach the question that the user has just read, so it has to be on the screen.
-  if (!onScreen(s.terminal, first)) return openSide(s);
-  sent.add(s.ask.id);
+  if (!onScreen(s.terminal, s.ask.shown)) {
+    openSide(s);
+    return fail(s.key, "notSeen");
+  }
+  sent.set(s.ask.id, Date.now());
   render();
   await invoke("answer", { key: s.key, ask: s.ask.id, choice }).catch((error) => { sent.delete(s.ask.id); fail(s.key, error); });
 }
@@ -140,7 +162,7 @@ function updateAsk(node, s) {
   if (node.dataset.now === now) return;
   node.dataset.now = now;
   const words = (cls, text) => { const n = el("div", cls); put(n, text); return n; };
-  const act = (cls, text, run) => { const b = button(cls, () => { const live = find(s.key); if (live) run(live); }); put(b, text); return b; };
+  const act = (cls, text, run) => { const b = button(cls, () => { const live = find(s.key); if (live && performance.now() > settle.until) run(live); }); put(b, text); return b; };
   p.body.replaceChildren();
   p.actions.replaceChildren();
   if (ask?.kind === "permission") p.body.append(words("request", ask.text));
@@ -293,8 +315,10 @@ function render() {
   $("search").placeholder = t("search");
   $("search").setAttribute("aria-label", t("search"));
   for (const node of document.querySelectorAll("[data-label]")) { node.title = t(node.dataset.label); node.setAttribute("aria-label", node.title); }
-  const waiting = all.filter((s) => lampOf(s) === "waiting" && !sent.has(s.ask?.id));
-  for (const id of sent) if (!all.some((s) => s.ask?.id === id)) sent.delete(id);
+  const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s.ask));
+  const cards = JSON.stringify([notice, waiting.map((s) => [s.key, s.ask ?? s.doing?.text, s.terminal])]);
+  if (settle.shown !== cards) Object.assign(settle, { shown: cards, until: performance.now() + 600 });
+  for (const id of sent.keys()) if (!all.some((s) => s.ask?.id === id)) sent.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
   sync($("limits"), state?.limits ?? [], (l) => l.tool, () => el("span", "meter", el("i", "", el("b")), el("span")), (node, l) => {
     node.dataset.level = l.percent > 90 ? "full" : l.percent > 70 ? "high" : "fine";
@@ -405,7 +429,8 @@ $("new-form").addEventListener("submit", async (event) => {
     else {
       $("new").close(); // the terminal has to be visible to know its size
       side.prepare();
-      side.open(null, await openHere({ new: { tool: chosen, folder: typed } }, { tool: chosen, folder }));
+      const id = await openHere({ new: { tool: chosen, folder: typed } }, { tool: chosen, folder });
+      if (side.current.starting && side.current.key === null) side.open(null, id);
       render();
     }
     recent = [folder, ...recent.filter((f) => f !== folder)].slice(0, 6);
@@ -429,6 +454,12 @@ document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") { event.preventDefault(); openNew(); }
   if (event.key === "Escape") $("menu").open = false;
 });
+
+// A reload would lose the screens of the terminals that run here.
+addEventListener("keydown", (event) => {
+  if (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) event.preventDefault();
+});
+addEventListener("contextmenu", (event) => { if (!event.target.closest?.("input")) event.preventDefault(); });
 
 // Listen first, then ask for what was sent before this page was ready.
 await listen("state", ({ payload }) => { onState(payload); render(); });

@@ -117,9 +117,26 @@ pub fn ancestors(pid: u32) -> Vec<(u32, std::path::PathBuf)> {
         system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, details);
         let Some(p) = system.process(pid) else { break };
         found.push((pid.as_u32(), p.exe().map(|e| e.to_path_buf()).unwrap_or_default()));
-        next = p.parent();
+        next = p.parent().or_else(|| parent_of(pid.as_u32()).map(Pid::from_u32));
     }
     found
+}
+
+/// sysinfo does not say this for a program of another user, and macOS puts `login`, which runs
+/// as root, between a terminal app and its shell.
+#[cfg(target_os = "macos")]
+fn parent_of(pid: u32) -> Option<u32> {
+    // `struct proc_bsdshortinfo` in <sys/proc_info.h>: 64 bytes, first the pid and its parent.
+    const SHORT_INFO: std::ffi::c_int = 13;
+    let mut info = [0u32; 16];
+    let size = size_of_val(&info) as std::ffi::c_int;
+    // SAFETY: the size is that of the buffer.
+    let got = unsafe { libc::proc_pidinfo(pid as _, SHORT_INFO, 0, info.as_mut_ptr().cast(), size) };
+    (got == size && info[0] == pid && info[1] > 0).then_some(info[1])
+}
+#[cfg(not(target_os = "macos"))]
+fn parent_of(_: u32) -> Option<u32> {
+    None
 }
 
 /// Files that these processes have open right now. Empty where the system does not say.

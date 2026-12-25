@@ -32,6 +32,7 @@ All of them can be opened, used and stopped in Agent Hub. Good to know:
 - Codex and Antigravity do not record that they wait for an approval, so the board shows them as working at that moment.
 - When it is not certain which session belongs to which program, the board says "open" instead of guessing.
 - The tools in the last row were added by the name of their command, and most have not been tried with the real program yet. If one does not show up, please open an issue.
+- Agents that run inside Agent Hub end with it. It asks first, except when you quit from the Dock or log out.
 - On Windows a program cannot be asked to end from outside, so Stop ends it at once. The conversation up to that point is kept.
 
 ## Install
@@ -49,6 +50,7 @@ npx @tauri-apps/cli@2 build
 ```sh
 cargo test                            # the core, and the app's commands
 node --test tests/web/*.test.js       # the page
+node tests/page.mjs                   # the page in Chrome: clicks and keys reach the right agent
 cargo run -p agent-hub                # the app
 node tests/demo-home.mjs              # a folder of fake sessions; the file explains how to use it
 ```

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use agent_hub_core::claude::ClaudeAdapter;
+use agent_hub_core::claude::{asks_now, ClaudeAdapter};
 use agent_hub_core::cli::{login_shell_path, run_claude_agents, CliSource, NOT_INSTALLED};
 use agent_hub_core::control::{background, end, place_of, Background};
 use agent_hub_core::launch::open_in_terminal;
@@ -14,7 +14,7 @@ use agent_hub_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, TOOLS};
 use agent_hub_core::types::{AskKind, Beat, Session, Settings, Snapshot, ToolInfo};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -25,6 +25,8 @@ use tauri::{App, AppHandle, Builder, Emitter, Manager, Runtime, State, UserAtten
 
 /// `claude agents`, and which tools are installed.
 const SLOW_REFRESH: Duration = Duration::from_secs(30);
+/// A question that is still there this long after an answer did not get it, and may be answered again.
+const ANSWER_AGAIN: Duration = Duration::from_secs(3);
 
 struct Hub {
     settings: Mutex<SettingsStore>,
@@ -34,11 +36,12 @@ struct Hub {
     /// For the small scripts that open a terminal window.
     scratch: PathBuf,
     home: PathBuf,
+    claude_dir: PathBuf,
     cli: Arc<CliSource>,
     /// The terminals inside this window, by their number.
     terminals: Mutex<(u32, HashMap<u32, (Pty, Terminal)>)>,
-    /// Questions that were answered from here, so a second click cannot answer the next one.
-    answered: Mutex<HashSet<String>>,
+    /// Questions that were answered from here, and when: a second click must not answer the next.
+    answered: Mutex<HashMap<String, Instant>>,
     /// Ends the wait between two refreshes early.
     wake: Mutex<Sender<()>>,
 }
@@ -114,14 +117,16 @@ enum What {
 /// Opens a terminal inside the window and returns its number.
 #[tauri::command(async)]
 fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u16, rows: u16, output: Channel<InvokeResponseBody>) -> Result<u32, &'static str> {
-    let (tool, folder, args, key) = match what {
-        What::New { tool, folder } => (tool, hub.folder(&folder)?, vec![], None),
+    let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
+    let (program, folder, args, key) = match what {
+        What::New { tool, folder } => (find(&tool)?, hub.folder(&folder)?, vec![], None),
         What::Continue { key } => {
             let s = hub.session(&key).ok_or("gone")?;
-            let folder = hub.folder(&s.cwd)?;
+            // Everything that can be missing comes first: after that the other one is ended.
+            let (program, folder) = (find(s.tool)?, hub.folder(&s.cwd)?);
             let words = match (s.tool, s.job, s.session_id) {
                 (CLAUDE, Some(job), _) => ["attach".to_string(), job],
-                (tool, None, Some(id)) => {
+                (tool, None, Some(id)) if s.record.is_some() => {
                     let word = [(CLAUDE, "--resume"), (CODEX, "resume"), (ANTIGRAVITY, "--conversation")].into_iter().find(|(t, _)| *t == tool);
                     let word = word.ok_or("cannotContinue")?.1;
                     if s.pid.is_some_and(|pid| !end(pid, s.started_at, false)) {
@@ -131,10 +136,9 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
                 }
                 _ => return Err("cannotContinue"),
             };
-            (s.tool.to_string(), folder, words.to_vec(), Some(key))
+            (program, folder, words.to_vec(), Some(key))
         }
     };
-    let program = hub.program(&tool).ok_or("notInstalled")?;
     let programs = lock(&hub.programs).clone();
     // Held until the terminal is on the list, so its end cannot come first.
     let mut terminals = lock(&hub.terminals);
@@ -178,16 +182,18 @@ fn terminal_close(hub: State<Hub>, id: u32) {
     }
 }
 
-/// Ends a session. `window`: close the terminal window that it leaves empty as well.
+/// Ends a session, or takes one that ended long ago off Claude's list: `remove`, which is what
+/// the user agreed to. `window`: close the terminal window that it leaves empty as well.
 #[tauri::command(async)]
-fn stop(hub: State<Hub>, key: &str, force: bool, window: bool) -> Result<(), String> {
+fn stop(hub: State<Hub>, key: &str, remove: bool, force: bool, window: bool) -> Result<(), String> {
     let Some(s) = hub.session(key) else { return Ok(()) };
+    if remove && (s.job.is_none() || s.pid.is_some()) {
+        return Err("changed".into());
+    }
     if let Some(job) = &s.job {
         let claude = hub.program(CLAUDE).ok_or("notInstalled")?;
         let programs = lock(&hub.programs).clone();
-        // One whose program is gone cannot be stopped, only taken off Claude's list.
-        let what = if s.pid.is_some() { Background::Stop } else { Background::Remove };
-        background(what, &claude, &programs, &hub.home, job)?;
+        background(if remove { Background::Remove } else { Background::Stop }, &claude, &programs, &hub.home, job)?;
         hub.cli.refresh();
     } else if let Some(id) = s.terminal {
         terminal_close(hub.clone(), id);
@@ -223,10 +229,10 @@ fn talk(hub: State<Hub>, key: &str, seen: Option<Stamp>) -> Option<(Stamp, Vec<T
 
 /// Answers with the one key that the agent's own menu takes: a number, or Esc for "no". Only in
 /// a terminal of this window, and only while the agent still asks the same thing.
-#[tauri::command]
+#[tauri::command(async)]
 fn answer(hub: State<Hub>, key: &str, ask: &str, choice: u8) -> Result<(), &'static str> {
     let s = hub.session(key).ok_or("gone")?;
-    let now = s.ask.filter(|a| a.id == ask && a.simple).ok_or("gone")?;
+    let now = asks_now(&hub.claude_dir, &s).filter(|now| s.ask.as_ref() == Some(now) && now.id == ask && now.simple).ok_or("gone")?;
     let keys = match (now.kind, choice) {
         (AskKind::Permission, 0) => "\x1b".to_string(),
         (AskKind::Permission, 1) => "1".to_string(),
@@ -235,9 +241,12 @@ fn answer(hub: State<Hub>, key: &str, ask: &str, choice: u8) -> Result<(), &'sta
     };
     let terminals = lock(&hub.terminals);
     let (pty, _) = s.terminal.and_then(|id| terminals.1.get(&id)).ok_or("gone")?;
-    if !lock(&hub.answered).insert(ask.to_string()) {
+    let mut answered = lock(&hub.answered);
+    answered.retain(|_, at| at.elapsed() < ANSWER_AGAIN);
+    if answered.insert(ask.to_string(), Instant::now()).is_some() {
         return Err("gone");
     }
+    drop(answered);
     pty.write(keys.as_bytes()).map_err(|_| "failed")?;
     hub.refresh_now();
     Ok(())
@@ -405,6 +414,7 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
         programs,
         scratch: data_dir.join("launch"),
         home: home.clone(),
+        claude_dir: claude_dir.clone(),
         wake: Mutex::new(wake),
         cli,
         terminals: Mutex::default(),

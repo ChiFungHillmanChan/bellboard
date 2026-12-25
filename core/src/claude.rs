@@ -6,10 +6,11 @@ use crate::monitor::{AgentAdapter, Health};
 use crate::sessions::StatusFiles;
 use crate::subagents::{to_ms, SubagentFolder};
 use crate::transcript::{expected_transcript, read_tail, search_transcript};
-use crate::types::{Doing, Session, Source, Status};
+use crate::types::{Ask, Doing, Session, Source, Status};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// How long before every project folder is searched again for a missing transcript.
@@ -42,6 +43,17 @@ impl ClaudeAdapter {
     }
 }
 
+/// What this session asks at this very moment, read again from its files: the board can be a
+/// second or more behind, and a key must never answer something newer than what was read.
+pub fn asks_now(claude_dir: &Path, s: &Session) -> Option<Ask> {
+    let file = fs::read(claude_dir.join("sessions").join(format!("{}.json", s.pid?))).ok()?;
+    let v: Value = serde_json::from_slice(&file).ok()?;
+    if v["status"] != "waiting" || v["sessionId"].as_str() != s.session_id.as_deref() {
+        return None;
+    }
+    ask_from(v["waitingFor"].as_str().unwrap_or(""), &read_extras(s.record.as_ref()?).pending, s.subagent_running)
+}
+
 impl AgentAdapter for ClaudeAdapter {
     fn list_sessions(&mut self, now: i64) -> Vec<Session> {
         let files = self.files.read(&self.claude_dir.join("sessions"), &mut self.running);
@@ -63,6 +75,10 @@ impl AgentAdapter for ClaudeAdapter {
                 sessions.retain(|s| s.pid.is_none_or(|pid| alive.contains_key(&pid)));
             }
         } else {
+            // The short id that `claude stop` and `claude attach` want is only in this list.
+            for s in sessions.iter_mut().filter(|s| s.kind == "background" && s.job.is_none()) {
+                s.job = cli.list.iter().find(|c| c.key == s.key).and_then(|c| c.job.clone());
+            }
             let extra = cli.list.into_iter().filter(|c| c.pid.is_none() && !sessions.iter().any(|s| s.key == c.key));
             let extra: Vec<Session> = extra.collect();
             sessions.extend(extra);
@@ -143,6 +159,10 @@ mod tests {
         let mut a = make(&home, Ok(r#"[{"sessionId":"s-1","pid":101,"status":"busy"},{"sessionId":"bg-9","pid":null,"status":"blocked","kind":"background"}]"#));
         assert_eq!(keys(&a.list_sessions(NOW)), [("claude:s-1", Source::Files), ("claude:bg-9", Source::Cli)]);
         assert_eq!(a.health(), Health { source: Source::Files, last_error: None });
+
+        home.session(102, json!({ "sessionId": "bg-1", "status": "busy", "kind": "background" }));
+        let mut a = make(&home, Ok(r#"[{"id":"ab12","sessionId":"bg-1","pid":102,"status":"busy","kind":"background"}]"#));
+        assert_eq!(a.list_sessions(NOW)[1].job.as_deref(), Some("ab12"));
     }
 
     #[test]
@@ -207,6 +227,22 @@ mod tests {
 
         fs::write(&path, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"te").unwrap();
         assert_eq!(doing(&mut a), "Bash  bun test");
+    }
+
+    #[test]
+    fn a_newer_question_is_seen_before_the_board_shows_it() {
+        let ask = |id: &str, command: &str| json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": command } }] } });
+        let home = FakeHome::new();
+        home.session(101, json!({ "sessionId": "s-1", "status": "waiting", "waitingFor": "permission prompt", "cwd": "/w" }));
+        let path = home.transcript("/w", "s-1", &[ask("t1", "ls")]);
+        let s = make(&home, Ok("[]")).list_sessions(NOW).remove(0);
+        assert_eq!(s.ask.as_ref().unwrap().id, "t1");
+        assert_eq!(asks_now(&home.claude_dir, &s), s.ask);
+        let done = json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "ok" }] } });
+        append(&path, &format!("{done}\n{}\n", ask("t2", "git push --force")));
+        assert_eq!(asks_now(&home.claude_dir, &s).unwrap().id, "t2");
+        home.session(101, json!({ "sessionId": "s-1", "status": "busy", "cwd": "/w" }));
+        assert_eq!(asks_now(&home.claude_dir, &s), None);
     }
 
     #[test]

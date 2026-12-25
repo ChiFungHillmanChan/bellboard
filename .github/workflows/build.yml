@@ -34,6 +34,8 @@ jobs:
         run: cargo test --locked -p agent-hub
       - name: Test the page
         run: node --test tests/web/format.test.js tests/web/i18n.test.js tests/web/sync.test.js
+      - name: Click and type in the page
+        run: node tests/page.mjs
       - name: Open a real terminal window
         run: cargo test --locked -p agent-hub-core -- --ignored
       - name: Read fake sessions with the real code

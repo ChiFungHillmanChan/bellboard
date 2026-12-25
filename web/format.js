@@ -55,5 +55,8 @@ const letters = (text) => text.replace(/[^\p{L}\p{N}]/gu, "");
 /** Whether a terminal's screen shows this text, whatever its line breaks and frames. */
 export function screenHas(screen, text) {
   const wanted = letters(text).slice(0, 60);
-  return wanted.length > 0 && letters(screen).includes(wanted);
+  if (wanted.length >= 12) return letters(screen).includes(wanted);
+  // A short one, like "ls", is also a part of other words, so there it has to stand by itself.
+  const exact = text.trim().replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+  return wanted.length > 0 && new RegExp(`(^|[^\\p{L}\\p{N}])${exact}($|[^\\p{L}\\p{N}])`, "mu").test(screen);
 }

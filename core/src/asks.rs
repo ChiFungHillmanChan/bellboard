@@ -74,9 +74,12 @@ pub fn ask_from(waiting_for: &str, pending: &[Pending], subagents_running: usize
     if waiting_for.starts_with("permission") {
         let ([one], 0) = (pending, subagents_running) else { return None };
         let text = request(&one.name, &one.input);
-        let simple = !NOT_HERE.contains(&one.name.as_str()) && text.chars().count() <= MAX_TEXT;
-        let text = text.chars().take(MAX_TEXT).collect();
-        return simple.then(|| Ask { id: one.id.clone(), kind: AskKind::Permission, tool: one.name.clone(), text, questions: vec![], simple });
+        if NOT_HERE.contains(&one.name.as_str()) || text.chars().count() > MAX_TEXT {
+            return None;
+        }
+        let shown = shown(&one.name, &one.input).unwrap_or_default();
+        let simple = !shown.is_empty();
+        return Some(Ask { id: one.id.clone(), kind: AskKind::Permission, tool: one.name.clone(), text, questions: vec![], shown, simple });
     }
     let one = pending.iter().rev().find(|p| p.name == "AskUserQuestion")?;
     let text = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_string();
@@ -91,16 +94,34 @@ pub fn ask_from(waiting_for: &str, pending: &[Pending], subagents_running: usize
         .collect();
     // One key picks one answer. Several questions, or several answers, need the real menu.
     let simple = matches!(&questions[..], [q] if !q.multi && (1..=9).contains(&q.choices.len()));
-    Some(Ask { id: one.id.clone(), kind: AskKind::Question, tool: one.name.clone(), text: String::new(), questions, simple })
+    Some(Ask { id: one.id.clone(), kind: AskKind::Question, tool: one.name.clone(), text: String::new(), shown: questions.first()?.text.clone(), questions, simple })
+}
+
+fn command<'a>(name: &str, input: &'a Value) -> Option<&'a str> {
+    input["command"].as_str().filter(|_| matches!(name, "Bash" | "PowerShell"))
 }
 
 /// The whole request. Nobody should have to allow something that was cut short.
 fn request(name: &str, input: &Value) -> String {
-    if let (true, Some(command)) = (matches!(name, "Bash" | "PowerShell"), input["command"].as_str()) {
-        return command.to_string();
-    }
     let show = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
-    input.as_object().into_iter().flatten().map(|(k, v)| format!("{k}: {}", show(v))).collect::<Vec<_>>().join("\n")
+    let command = command(name, input);
+    let fields = input.as_object().into_iter().flatten().filter(|(k, _)| command.is_none() || !matches!(k.as_str(), "command" | "description"));
+    let fields = fields.map(|(k, v)| format!("{k}: {}", show(v))).collect::<Vec<_>>().join("\n");
+    match command {
+        // "Outside the sandbox" and the like change what is being allowed.
+        Some(command) if !fields.is_empty() => format!("{command}\n\n{fields}"),
+        Some(command) => command.to_string(),
+        None => fields,
+    }
+}
+
+/// What the menu of this tool is known to show. Other tools are answered in the terminal.
+fn shown(name: &str, input: &Value) -> Option<String> {
+    if let Some(command) = command(name, input) {
+        return command.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string);
+    }
+    let path = input["file_path"].as_str().filter(|_| matches!(name, "Edit" | "Write"))?;
+    path.rsplit(['/', '\\']).next().map(str::to_string)
 }
 
 #[cfg(test)]
@@ -150,8 +171,14 @@ mod tests {
         for (name, input) in [("ExitPlanMode", json!({ "plan": "x" })), ("Agent", json!({})), ("Bash", json!({ "command": "x".repeat(7_000) }))] {
             assert_eq!(ask_from("permission prompt", &extras(&[uses("t1", name, input)]).pending, 0), None, "{name}");
         }
-        let edit = extras(&[uses("t1", "Edit", json!({ "file_path": "/a", "new_string": "b" }))]).pending;
-        assert_eq!(ask_from("permission prompt", &edit, 0).unwrap().text, "file_path: /a\nnew_string: b");
+        let edit = extras(&[uses("t1", "Edit", json!({ "file_path": "/w/a.ts", "new_string": "b" }))]).pending;
+        let ask = ask_from("permission prompt", &edit, 0).unwrap();
+        assert_eq!((ask.text.as_str(), ask.shown.as_str(), ask.simple), ("file_path: /w/a.ts\nnew_string: b", "a.ts", true));
+        let open = json!({ "command": "\n npm test", "description": "Test", "dangerouslyDisableSandbox": true });
+        let ask = ask_from("permission prompt", &extras(&[uses("t1", "Bash", open)]).pending, 0).unwrap();
+        assert_eq!((ask.text.as_str(), ask.shown.as_str()), ("\n npm test\n\ndangerouslyDisableSandbox: true", "npm test"));
+        let ask = ask_from("permission prompt", &extras(&[uses("t1", "mcp__mail__send", json!({ "to": "me" }))]).pending, 0).unwrap();
+        assert_eq!((ask.text.as_str(), ask.simple), ("to: me", false), "it is shown, but its menu is not known");
     }
 
     #[test]

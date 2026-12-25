@@ -48,14 +48,19 @@ pub fn open_in_terminal(program: &Path, programs: &Programs, folder: &Path, scra
     Err(std::io::Error::other("no terminal app opened"))
 }
 
+/// cmd.exe cannot work in such a folder, and would open in the Windows folder instead.
+#[cfg(windows)]
+pub(crate) fn on_network(folder: &Path) -> bool {
+    folder.to_string_lossy().replace('/', "\\").starts_with(r"\\")
+}
+
 /// The folder is passed as the working folder, never as text for cmd.exe to interpret. The
 /// program is a full path: cmd.exe would otherwise prefer a file of that name in the folder.
 #[cfg(windows)]
 pub fn open_in_terminal(program: &Path, programs: &Programs, folder: &Path, _scratch: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-    if folder.to_string_lossy().replace('/', "\\").starts_with(r"\\") {
-        // cmd.exe would open in the Windows folder instead.
+    if on_network(folder) {
         return Err(std::io::Error::other("network folders are not supported"));
     }
     let mut command = Command::new("cmd.exe");
@@ -103,7 +108,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::create_dir_all(&bin).unwrap();
         let file = bin.join(if cfg!(windows) { "my-agent.cmd" } else { "my-agent" });
-        std::fs::write(&file, if cfg!(windows) { "@echo ran>seen.txt\r\n@exit\r\n" } else { "#!/bin/sh\necho ran > seen.txt\n" }).unwrap();
+        std::fs::write(&file, if cfg!(windows) { "@echo ran>seen.txt\r\n@exit\r\n" } else { "#!/bin/sh\necho $$ > pid.txt\necho ran > seen.txt\nsleep 4\n" }).unwrap();
         #[cfg(unix)]
         Command::new("chmod").arg("+x").arg(&file).status().unwrap();
         // A file with the same name in the folder must not run instead.
@@ -115,5 +120,11 @@ mod tests {
             std::fs::read_to_string(folder.join("seen.txt")).ok().filter(|text| !text.is_empty())
         });
         assert_eq!(seen.as_deref().map(str::trim), Some("ran"));
+        #[cfg(target_os = "macos")]
+        {
+            let pid = std::fs::read_to_string(folder.join("pid.txt")).unwrap().trim().parse().unwrap();
+            let place = crate::control::place_of(pid).expect("the window it runs in is found");
+            assert!(place.app.ends_with(".app") && place.tty.starts_with("/dev/tty"), "{place:?}");
+        }
     }
 }

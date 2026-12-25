@@ -83,8 +83,8 @@ pub struct Monitor {
     home: PathBuf,
     folder: String,
     roots: HashMap<String, (String, i64)>,
-    /// The terminal that a process runs in, looked up once.
-    owners: HashMap<u32, Option<u32>>,
+    /// The terminal that a process runs in, and how far below it. Looked up once.
+    owners: HashMap<u32, Option<(u32, usize)>>,
     terminals: Vec<Terminal>,
     vitals: Vitals,
     snapshot: Option<Snapshot>,
@@ -102,16 +102,28 @@ impl Monitor {
             self.owners.clear();
         }
         self.owners.retain(|pid, _| sessions.iter().any(|s| s.pid == Some(*pid)));
-        for s in sessions.iter_mut().filter(|_| !terminals.is_empty()) {
-            let by_key = || terminals.iter().find(|t| t.key.as_ref() == Some(&s.key)).map(|t| t.id);
+        // An agent can start another one. The terminal belongs to the first: stopping the second
+        // must not close it.
+        let mut nearest: HashMap<u32, (usize, usize)> = HashMap::new();
+        for (i, s) in sessions.iter().enumerate().filter(|_| !terminals.is_empty()) {
+            let Some(pid) = s.pid else { continue };
             // On Windows an npm install is a child of the cmd.exe that the terminal started.
-            let by_pid = s.pid.and_then(|pid| {
-                *self.owners.entry(pid).or_insert_with(|| {
-                    let above = ancestors(pid);
-                    terminals.iter().find(|t| above.iter().any(|(p, _)| *p == t.pid)).map(|t| t.id)
-                })
+            let owner = *self.owners.entry(pid).or_insert_with(|| {
+                let above = ancestors(pid);
+                terminals.iter().find_map(|t| Some((t.id, above.iter().position(|(p, _)| *p == t.pid)?)))
             });
-            s.terminal = by_pid.or_else(by_key);
+            if let Some((id, depth)) = owner.filter(|(id, depth)| nearest.get(id).is_none_or(|(d, _)| depth < d)) {
+                nearest.insert(id, (depth, i));
+            }
+        }
+        for (id, (_, i)) in &nearest {
+            sessions[*i].terminal = Some(*id);
+        }
+        // `claude attach` shows a background session, whose program runs somewhere else.
+        for t in terminals.iter().filter(|t| !nearest.contains_key(&t.id)) {
+            if let Some(s) = sessions.iter_mut().find(|s| s.job.is_some() && t.key.as_ref() == Some(&s.key)) {
+                s.terminal = Some(t.id);
+            }
         }
     }
 
@@ -218,6 +230,27 @@ mod tests {
         list.lock().unwrap()[0].status = Status::Busy;
         assert_eq!(m.refresh(3, settings, &[], &[]).unwrap().counts.working, 1);
         assert!(m.refresh(4, Settings { refresh_ms: 5000, ..settings }, &[], &[]).is_some(), "a settings change is visible");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_belongs_to_one_session() {
+        use std::io::{BufRead, BufReader};
+        let mut outer = std::process::Command::new("/bin/sh").args(["-c", "sleep 30 & echo $!; wait"]).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(outer.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let inner: u32 = line.trim().parse().unwrap();
+        let mut job = s("job", "/a", "busy", None, None);
+        job.job = Some("ab12".into());
+        let list = vec![s("inner", "/a", "busy", Some(inner), Some(1)), s("outer", "/a", "busy", Some(outer.id()), Some(2)), s("moved", "/a", "idle", Some(1), Some(3)), job];
+        let terminals = [(1, outer.id(), "claude:x"), (2, 99_999_998, "claude:moved"), (3, 99_999_999, "claude:job")];
+        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, key: Some(key.into()) });
+        let mut m = Monitor::new(vec![Box::new(Fake(Arc::new(Mutex::new(list)), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
+        let seen = m.refresh(1, Settings::default(), &[], &terminals).unwrap();
+        crate::control::end(inner, None, true);
+        let _ = (outer.kill(), outer.wait());
+        let seen: Vec<_> = seen.groups[0].sessions.iter().map(|s| (s.session_id.as_deref().unwrap(), s.terminal)).collect();
+        assert_eq!(seen, [("inner", None), ("outer", Some(1)), ("moved", None), ("job", Some(3))]);
     }
 
     #[test]

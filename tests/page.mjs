@@ -1,0 +1,182 @@
+// Drives the real page in Chrome, with a stand-in for the Rust side, through the moments where a
+// click or a key could reach the wrong agent.
+//   node tests/page.mjs        (CHROME=<path> for a Chrome in an unusual place)
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+
+const web = join(import.meta.dirname, "..", "web");
+const places = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "/usr/bin/google-chrome"];
+const program = places.find((path) => path && existsSync(path));
+assert.ok(program, "Chrome was not found");
+
+// `calls`: what the page asked of the Rust side. `replies`: what that answers.
+const stub = `
+window.calls = []; window.on = {}; window.replies = {}; window.channels = [];
+class Channel { constructor() { channels.push(this); } }
+window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }, core: { Channel, invoke: (command, args) => {
+  if (command !== "talk") calls.push([command, JSON.parse(JSON.stringify({ ...args, output: undefined }))]);
+  return replies[command] ? replies[command](args) : Promise.resolve(command === "get_state" ? [null, null] : null);
+} } };
+const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
+const push = (...list) => {
+  on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0 }, settings: { lang: "en", refreshMs: 1000 }, tools: [{ id: "claude", name: "Claude Code", installed: true }], limits: [], source: "files", lastError: null } });
+};
+const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const $$ = (what) => [...document.querySelectorAll(what)];
+const show = (i, text) => channels[i].onmessage(new TextEncoder().encode(text.replaceAll("\\n", "\\r\\n")));
+let made = 0;
+replies.open_here = async () => ++made;
+/** Shows a session in a terminal of this window. */
+const bring = async (i) => { $$(".row .name")[i].click(); await wait(50); $$("#side-here")[0].click(); await wait(150); };
+`;
+const types = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" };
+const server = http.createServer((request, response) => {
+  const path = request.url === "/" ? "/index.html" : request.url;
+  if (!existsSync(join(web, path))) return response.writeHead(404).end();
+  const file = readFileSync(join(web, path));
+  response.writeHead(200, { "content-type": types[extname(path)] ?? "text/plain" });
+  response.end(path === "/index.html" ? String(file).replace("<script src=", () => `<script>${stub}</script><script src=`) : file);
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+
+const profile = mkdtempSync(join(tmpdir(), "agent-hub-page-"));
+const chrome = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--disable-background-networking", "--window-size=1280,820", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const late = setTimeout(() => { console.error("no answer from Chrome in time"); chrome.kill(); process.exit(1); }, 90_000);
+const address = await new Promise((done) => {
+  let text = "";
+  chrome.stderr.on("data", (data) => { text += data; const found = /ws:\/\/\S+/.exec(text); if (found) done(found[0]); });
+});
+const socket = new WebSocket(address);
+await new Promise((done) => { socket.onopen = done; });
+let count = 0;
+const open = new Map();
+socket.onmessage = ({ data }) => { const m = JSON.parse(data); open.get(m.id)?.(m.result ?? m); open.delete(m.id); };
+let sessionId;
+const send = (method, params = {}) => new Promise((done) => { open.set(++count, done); socket.send(JSON.stringify({ id: count, method, params, sessionId })); });
+const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
+
+const run = async (code) => {
+  const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true });
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+  return result.value;
+};
+const click = async (what, times = 1) => {
+  const [x, y] = await run(`const r = $$(${JSON.stringify(what)})[0].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+  for (let clickCount = 1; clickCount <= times; clickCount++) for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
+};
+const press = async (keys) => { for (const key of keys) await send("Input.dispatchKeyEvent", { type: "keyDown", text: key, key, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) }); };
+const called = (name) => run(`await wait(150); return calls.filter(([c]) => c === "${name}").map(([, args]) => args)`);
+
+async function scene(name, play) {
+  await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+  for (let i = 0; i < 100 && !(await run(`return Boolean(window.on?.["quit-asked"])`).catch(() => false)); i++) await new Promise((done) => setTimeout(done, 50));
+  await play();
+  console.log(`ok  ${name}`);
+}
+
+let failed = null;
+try {
+  await scene("a double click on Allow answers one question", async () => {
+    await run(`push({ id: "A", job: "a" }, { id: "B", job: "b" }); await bring(0); await bring(1);
+      show(0, "Bash command\\n npm test\\n1. Yes"); show(1, "Bash command\\n git push --force origin main\\n1. Yes"); await wait(50);
+      push({ id: "A", terminal: 1, ...asks("ta", "Bash", "npm test") }, { id: "B", terminal: 2, ...asks("tb", "Bash", "git push --force origin main") }); await wait(700)`);
+    await click(".ask .btn.go", 2);
+    assert.deepEqual(await called("answer"), [{ key: "claude:A", ask: "ta", choice: 1 }]);
+    await run(`await wait(600)`);
+    await click(".ask .btn.go");
+    assert.equal((await called("answer")).at(-1).ask, "tb", "a later click works");
+  });
+
+  await scene("an edit can be allowed, by its file name", async () => {
+    await run(`push({ id: "A", job: "a" }); await bring(0); show(0, "Edit file\\n src/a.ts\\n 1 - a\\n 1 + b\\nDo you want to make this edit to a.ts?\\n 1. Yes"); await wait(50);
+      push({ id: "A", terminal: 1, ...asks("ta", "Edit", "file_path: /w/shop/src/a.ts\\nnew_string: b", "a.ts") }); await wait(700)`);
+    await click(".ask .btn.go");
+    assert.equal((await called("answer")).length, 1);
+  });
+
+  await scene("no key is sent when the screen shows something else", async () => {
+    await run(`push({ id: "A", job: "a" }); await bring(0); show(0, "Bash(ls)\\n" + "line\\n".repeat(120) + "Bash command\\n run all tools\\n git push --force\\n 1. Yes"); await wait(50);
+      push({ id: "A", terminal: 1, ...asks("ta", "Bash", "ls") }); await wait(700)`);
+    await click(".ask .btn.go");
+    assert.deepEqual(await called("answer"), []);
+    assert.match(await run(`return $$("#side-error")[0].textContent`), /no answer was sent/);
+  });
+
+  await scene("a lost answer brings the question back", async () => {
+    await run(`push({ id: "A", job: "a" }); await bring(0); show(0, "Bash command\\n npm test\\n1. Yes"); await wait(50);
+      window.again = () => push({ id: "A", terminal: 1, ...asks("ta", "Bash", "npm test") }); again(); await wait(700)`);
+    await click(".ask .btn.go");
+    assert.equal(await run(`again(); await wait(100); return $$(".ask").length`), 0);
+    assert.equal(await run(`await wait(3200); again(); await wait(100); return $$(".ask").length`), 1);
+  });
+
+  await scene("a session that arrives does not take over what is being typed", async () => {
+    await run(`push({ id: "T", job: "t" }, { id: "S" }); await bring(0); push({ id: "T", job: "t", terminal: 1 }, { id: "S" });
+      replies.open_here = () => new Promise((done) => { window.finish = () => done(2); });
+      await bring(1); $$("#confirm-yes")[0].click(); await wait(100); $$(".row .name")[0].click(); await wait(150)`);
+    await press("ab");
+    await run(`finish(); await wait(200)`);
+    await press("cd");
+    assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), [[1, "a"], [1, "b"], [1, "c"], [1, "d"]]);
+  });
+
+  await scene("typing in the search is not typed to an agent", async () => {
+    await run(`push({ id: "A", job: "a" }); replies.open_here = () => new Promise((done) => { window.finish = () => done(1); }); await bring(0); $$("#search")[0].focus(); finish(); await wait(200)`);
+    await press("xy");
+    assert.deepEqual(await called("terminal_type"), []);
+    assert.equal(await run(`return $$("#search")[0].value`), "xy");
+  });
+
+  await scene("a double click opens one terminal", async () => {
+    await run(`replies.open_here = () => new Promise((done) => setTimeout(() => done(++made), 300)); push({ id: "J", job: "j", kind: "background", status: "waiting" }); await wait(700)`);
+    await click(".ask .btn.go", 2);
+    await run(`await wait(100); $$("#side-here")[0].click(); await wait(500)`);
+    assert.equal((await called("open_here")).length, 1);
+    assert.equal(await run(`return $$(".term").length`), 1);
+  });
+
+  await scene("stopping is never removing, and a terminal decides whose view it is", async () => {
+    await run(`push({ id: "D", job: "d", kind: "background", status: "unknown", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await wait(50);
+      push({ id: "D", job: "d", kind: "background", status: "blocked", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click()`);
+    assert.deepEqual((await called("stop")).map((c) => c.remove), [false, true]);
+    // After /clear the terminal runs N, and O goes on in another window.
+    await run(`push({ id: "O", job: "o" }); await bring(0); push({ id: "O" }, { id: "N", terminal: 1 }); await wait(50); $$("#side-stop")[0].click(); await wait(50); $$("#confirm-yes")[0].click()`);
+    assert.equal((await called("stop")).at(-1).key, "claude:N");
+  });
+
+  await scene("Option and a number types a character, and a reload is refused", async () => {
+    await run(`push({ id: "A", job: "a" }); await bring(0)`);
+    await send("Input.dispatchKeyEvent", { type: "keyDown", modifiers: 1, key: "#", code: "Digit3", text: "#", unmodifiedText: "3", windowsVirtualKeyCode: 51 });
+    if (process.platform === "darwin") assert.deepEqual((await called("terminal_type")).map((c) => c.text), ["#"]);
+    const kept = `const e = (type, init) => !document.body.dispatchEvent(new type(...init)); return [e(KeyboardEvent, ["keydown", { key: "F5", bubbles: true, cancelable: true }]), e(KeyboardEvent, ["keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true }]), e(MouseEvent, ["contextmenu", { bubbles: true, cancelable: true }])]`;
+    assert.deepEqual(await run(kept), [true, true, true]);
+  });
+
+  await scene("text from a session is never HTML", async () => {
+    const seen = await run(`const x = "<img src=x onerror=window.hacked=1><b>hi</b>";
+      replies.talk = async () => [[1, 1], [{ who: "you", text: x, at: 1 }, { who: "agent", text: "a\\n\`\`\`\\n" + x + "\\n\`\`\`", at: 2 }, { who: "tool", text: x, at: 3 }]];
+      const { ask } = asks("t", x, x);
+      push({ id: x, cwd: x, status: "waiting", doing: { text: x, at: 1 }, ask: { ...ask, questions: [{ text: x, multi: false, choices: [{ label: x, description: x }] }] } });
+      await wait(50); $$(".row .name")[0].click(); await wait(200); return [$$("img").length, window.hacked ?? 0, $$(".turn").length]`);
+    assert.deepEqual(seen, [0, 0, 3]);
+  });
+} catch (error) {
+  failed = error;
+}
+clearTimeout(late);
+socket.close();
+chrome.kill();
+await new Promise((done) => (chrome.exitCode === null && chrome.signalCode === null ? chrome.once("exit", done) : done()));
+server.close();
+server.closeAllConnections();
+rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+if (failed) throw failed;
+console.log("page test passed");
+process.exit(0);

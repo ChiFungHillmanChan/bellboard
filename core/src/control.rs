@@ -73,8 +73,8 @@ pub fn background(what: Background, claude: &Path, programs: &Programs, home: &P
 /// The terminal window that a process runs in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
-    app: String,
-    tty: String,
+    pub(crate) app: String,
+    pub(crate) tty: String,
 }
 
 /// `None` when there is no window, for example inside tmux.

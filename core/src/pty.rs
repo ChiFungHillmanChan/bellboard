@@ -200,10 +200,14 @@ mod system {
         text.into().encode_wide().chain([0]).collect()
     }
 
+    fn is_script(program: &std::path::Path) -> bool {
+        program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd"))
+    }
+
     fn command_line(start: &Start) -> String {
         let program = start.program.display();
         let args: String = start.args.iter().map(|a| format!(" {a}")).collect();
-        if start.program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) {
+        if is_script(start.program) {
             // cmd.exe removes the outer pair of quotes; the inner pair protects the path.
             return format!("cmd.exe /D /S /C \"\"{program}\"{args}\"");
         }
@@ -243,6 +247,9 @@ mod system {
     }
 
     pub fn open(start: &Start, programs: &Programs, mut on_output: OnOutput, on_end: OnEnd) -> io::Result<(u32, Pty, File)> {
+        if is_script(start.program) && crate::launch::on_network(start.folder) {
+            return Err(io::Error::other("network folders are not supported"));
+        }
         let (their_input, input) = pipe()?;
         let (output, their_output) = pipe()?;
         // SAFETY: the two ends we keep are owned by files from here on.

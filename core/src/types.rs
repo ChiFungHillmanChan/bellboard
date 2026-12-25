@@ -96,6 +96,8 @@ pub struct Ask {
     /// For a permission: the whole request.
     pub text: String,
     pub questions: Vec<Question>,
+    /// Words that the agent's own menu shows. A key is sent only when they are on the screen.
+    pub shown: String,
     /// One key answers it. Otherwise it has to be answered in the terminal.
     pub simple: bool,
 }

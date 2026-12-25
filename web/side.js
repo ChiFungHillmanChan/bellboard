@@ -90,29 +90,33 @@ export function render(state, sessions, t, toolName) {
   if (!isOpen()) return;
   let session = sessions.find((s) => s.key === current.key);
   const terminal = terminals.get(current.terminal);
-  // A new agent gets its place on the board a moment after its terminal, and a resumed or
-  // cleared session can come back under another key.
-  if (!session && current.terminal !== null) {
-    session = sessions.find((s) => s.terminal === current.terminal);
-    current.key = session?.key ?? null;
+  // What runs in the terminal that is shown decides: a new agent gets its place on the board a
+  // moment later, and after /clear the old session can go on somewhere else.
+  if (current.terminal !== null) {
+    const own = sessions.find((s) => s.terminal === current.terminal);
+    if (own) session = own;
+    else if (terminal?.ended || session?.terminal) session = undefined;
+    if (own || !session) current.key = session?.key ?? null;
   }
   if (session?.terminal && current.terminal === null) return open(session);
   const lamp = session ? lampOf(session) : "gone";
   const over = !session && !current.starting && (!terminal || terminal.ended);
   document.querySelector(".side-title").dataset.state = lamp;
-  put($("side-name"), session?.name || lastPart(session?.cwd ?? terminal?.folder ?? "") || t("ended"));
+  const folder = session?.cwd ?? terminal?.folder;
+  // Between the end of a session outside and its start here, the name stays.
+  if (session || terminal || current.key === null || over) put($("side-name"), session?.name || lastPart(folder ?? "") || t(over ? "ended" : "starting"));
   put($("side-tool"), toolName(session?.tool ?? terminal?.tool ?? ""));
   $("side-tool").hidden = !$("side-tool").textContent;
   put($("side-state"), over ? t("ended") : session ? t(`state.${session.status === "shell" ? "shell" : lamp}`) : t("starting"));
-  put($("side-folder"), shortPath(session?.cwd ?? terminal?.folder ?? "", state.home));
+  put($("side-folder"), shortPath(folder ?? "", state.home));
   drawMeter($("side-meter"), session?.meter, t);
   $("side-show").hidden = !session?.pid || current.terminal !== null || Boolean(session.job);
-  $("side-here").hidden = !session?.sessionId || current.terminal !== null || !["claude", "codex", "antigravity"].includes(session.tool) || lamp === "stalled";
+  $("side-here").hidden = !session?.sessionId || current.terminal !== null || current.starting || !["claude", "codex", "antigravity"].includes(session.tool) || lamp === "stalled";
   put($("side-here"), t(session?.job ? "openHere" : "continueHere"));
-  $("side-stop").hidden = over;
+  $("side-stop").hidden = over || (current.starting && !session);
   put($("side-stop"), t(lamp === "stalled" ? "remove" : "stop"));
-  $("talk").hidden = current.terminal !== null || current.starting;
-  if (current.terminal === null && !talk.turns.length) put($("talk"), t(over ? "ended" : "noTalk"));
+  $("talk").hidden = current.terminal !== null || (current.starting && current.key === null);
+  if (!$("talk").hidden && !talk.turns.length) put($("talk"), t(over ? "ended" : "noTalk"));
 }
 
 const lastPart = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;

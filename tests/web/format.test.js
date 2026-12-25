@@ -56,4 +56,8 @@ test("a question is on the screen whatever the frame and line breaks", () => {
   assert.equal(screenHas("\u2502 Which col  \u2502\n\u2502 our do you want? \u2502", "Which colour do you want?"), true);
   assert.equal(screenHas("> 1. Red", "Which colour?"), false);
   assert.equal(screenHas("anything", "???"), false, "nothing to compare is not a match");
+  assert.equal(screenHas("Bash command\n\n  ls -la\n", "ls -la"), true);
+  assert.equal(screenHas("tools and calls", "ls"), false, "a short text is not a part of a word");
+  assert.equal(screenHas("Do you want to make this edit to cart.ts?", "cart.ts"), true);
+  assert.equal(screenHas("Do you want to make this edit to cartXts?", "cart.ts"), false);
 });

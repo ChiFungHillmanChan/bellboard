@@ -12,7 +12,7 @@ use tauri::WebviewWindow;
 const CLAUDE_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in
 agents) echo '[{"id":"ab12cd34","sessionId":"old","kind":"background","state":"blocked","cwd":"/w/old","name":"old one"}]'; exit ;;
-rm) echo "$2" > "$CLAUDE_CONFIG_DIR/removed"; exit ;;
+stop | rm) echo "$2" > "$CLAUDE_CONFIG_DIR/$1"; exit ;;
 esac
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/any"
 echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","options":[{"label":"Red"},{"label":"Green"}]}]}}]}}' > "$CLAUDE_CONFIG_DIR/projects/any/s1.jsonl"
@@ -81,17 +81,43 @@ fn open_answer_and_stop() {
     until("it reads its keys", || config.join("args").exists().then_some(()));
     assert_eq!(answer("another", 2), Err(json!("gone")));
     assert_eq!(answer("t1", 3), Err(json!("gone")), "there are two choices");
+    // The agent goes on and asks something else, and the board has not seen it yet.
+    call(&window, "set_settings", json!({ "patch": { "refreshMs": 5000 } })).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let record = config.join("projects/any/s1.jsonl");
+    let before = fs::read_to_string(&record).unwrap();
+    let done = json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "ok" }] } });
+    fs::write(&record, format!("{before}{done}\n{}", before.replace("t1", "t2"))).unwrap();
+    assert_eq!(answer("t1", 2), Err(json!("gone")), "a key must not reach a question that nobody has read");
+    assert_eq!(find("claude:s1").unwrap()["ask"]["id"], "t1", "the board was behind");
+    fs::write(&record, before).unwrap();
     assert_eq!(answer("t1", 2), Ok(Value::Null));
     assert_eq!(until("the key arrives", || fs::read_to_string(config.join("key")).ok().filter(|k| !k.is_empty())), "2");
     assert_eq!(answer("t1", 1), Err(json!("gone")), "a second click must not answer the next question");
     assert_eq!(fs::read_to_string(config.join("args")).unwrap(), "\n", "nothing is added to the command");
 
     assert!(!may_quit(app.handle()), "an agent is running in this window");
-    call(&window, "stop", json!({ "key": "claude:s1", "force": false, "window": false })).unwrap();
+    let stop = |key: &str, remove: bool| call(&window, "stop", json!({ "key": key, "remove": remove, "force": false, "window": false }));
+    assert_eq!(stop("claude:s1", true), Err(json!("changed")), "the user agreed to something else");
+    assert!(!may_quit(app.handle()));
+    stop("claude:s1", false).unwrap();
     until("the terminal is gone", || may_quit(app.handle()).then_some(()));
     until("the session is off the board", || find("claude:s1").is_none().then_some(()));
 
     until("the stalled one is on the board", || find("claude:old"));
-    call(&window, "stop", json!({ "key": "claude:old", "force": false, "window": false })).unwrap();
-    assert_eq!(fs::read_to_string(config.join("removed")).unwrap().trim(), "ab12cd34");
+    stop("claude:old", false).unwrap();
+    assert!(!config.join("rm").exists(), "stopping never removes");
+    stop("claude:old", true).unwrap();
+    assert_eq!(fs::read_to_string(config.join("rm")).unwrap().trim(), "ab12cd34");
+
+    // Moving a session here ends the other program, so not when there is nothing to go on with.
+    let mut outside = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let status = json!({ "pid": outside.id(), "sessionId": "s9", "cwd": work, "status": "idle" });
+    fs::write(config.join("sessions").join(format!("{}.json", outside.id())), status.to_string()).unwrap();
+    call(&window, "set_settings", json!({ "patch": { "refreshMs": 1000 } })).unwrap();
+    until("the outside one is on the board", || find("claude:s9"));
+    assert_eq!(open(json!({ "continue": { "key": "claude:s9" } })), Err(json!("cannotContinue")));
+    assert!(outside.try_wait().unwrap().is_none(), "it is still running");
+    outside.kill().unwrap();
+    outside.wait().unwrap();
 }
