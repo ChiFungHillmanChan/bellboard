@@ -256,7 +256,7 @@ try {
     await run(`on.newer({ payload: { version: "9.9.9", notes: "", percent: 40 } })`);
     assert.deepEqual(await run(`${button}.click(); return [${button}.disabled, ${button}.textContent]`), [true, "Downloading 40%"]);
     assert.equal((await called("update_now")).length, 1, "not twice");
-    await run(`on.newer({ payload: { version: "9.9.9", notes: "", percent: null } }); replies.update_now = ({ end }) => (end ? Promise.reject("updateWrong") : Promise.reject("agentsRun")); calls.length = 0`);
+    await run(`on.newer({ payload: { version: "9.9.9", notes: "", percent: null } }); let more = 1; replies.update_now = ({ end }) => Promise.reject(end && more-- < 1 ? "updateWrong" : "agentsRun"); calls.length = 0`);
     await click("#update");
     assert.deepEqual(await called("update_now"), [{ end: false }], "it waits for the answer");
     await click('#confirm button[value=""]');
@@ -264,6 +264,8 @@ try {
     await run(`on["update-asked"]({})`);
     await click("#confirm-yes");
     assert.deepEqual(await called("update_now"), [{ end: false }, { end: false }, { end: true }]);
+    await click("#confirm-yes");
+    assert.deepEqual((await called("update_now")).slice(3), [{ end: true }], "asked again: another agent was started in the meantime");
     assert.match(await run(`return $$("#notice")[0].textContent`), /signature/);
   });
 

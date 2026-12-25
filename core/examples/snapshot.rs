@@ -4,12 +4,18 @@ use std::{env, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::*};
 
 fn main() {
     let home = PathBuf::from(env::var_os("HOME").or(env::var_os("USERPROFILE")).expect("a home folder"));
-    let from_env = |name: &str, default: PathBuf| env::var_os(name).map_or(default, PathBuf::from);
-    let folder = from_env("CLAUDE_CONFIG_DIR", home.join(".claude"));
-    let programs = Programs::new(&home, login_shell_path());
+    let shell = login_shell().unwrap_or_default();
+    let programs = Programs::new(&home, Some(shell.path).filter(|path| !path.is_empty()));
     let claude = env::var_os("BELLBOARD_CLAUDE").map(PathBuf::from).or_else(|| programs.find("claude"));
     let tools: Vec<ToolInfo> = TOOLS.iter().map(|t| ToolInfo { id: t.id, name: t.name, installed: programs.find(t.program).is_some() }).collect();
-    let accounts = Accounts::open(PathBuf::new(), &home, &folder, &from_env("CODEX_HOME", home.join(".codex"))).list();
+    let accounts = {
+        let mut accounts = Accounts::open(PathBuf::new(), &home);
+        for (tool, variable, theirs) in [(CLAUDE, "CLAUDE_CONFIG_DIR", shell.claude), (CODEX, "CODEX_HOME", shell.codex)] {
+            accounts.told(tool, env::var_os(variable).map(PathBuf::from).or(theirs));
+        }
+        accounts.list()
+    };
+    let folder = accounts[0].folder.clone();
     let clis = Arc::new(Clis::new({
         let (home, claude, programs) = (home.clone(), claude.map(Arc::<Path>::from), Arc::new(programs));
         move |account| {

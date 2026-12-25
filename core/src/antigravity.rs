@@ -44,9 +44,9 @@ impl AntigravityReader {
         let mut records = self.records(oldest);
         // `agy -p` writes no history. With a single process there is no doubt whose it is.
         if let ([only], true) = (&processes[..], records.is_empty()) {
-            records.extend(self.made_since(oldest).pop().map(|(at, id)| Record { id, folder: only.cwd.clone(), created: at, written: at }));
+            records.extend(self.made_since(oldest).pop().map(|(at, id)| Record { id, folder: only.cwd.clone(), created: at, written: at, place: 0 }));
         }
-        link(&mut self.linked, &processes, &records);
+        link(&mut self.linked, &processes, &records, |_, _| true);
         for (process, session) in agents.iter_mut() {
             let Some(id) = self.linked.get(&process.pid).cloned() else { continue };
             let tail = self.tail(&id);
@@ -74,7 +74,7 @@ impl AntigravityReader {
             let Some(id) = id else { continue };
             match records.iter_mut().find(|r| r.id == id) {
                 Some(record) => record.written = prompt.at,
-                None => records.push(Record { id, folder: prompt.folder.clone(), created: prompt.at, written: prompt.at }),
+                None => records.push(Record { id, folder: prompt.folder.clone(), created: prompt.at, written: prompt.at, place: 0 }),
             }
         }
         records

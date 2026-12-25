@@ -4,10 +4,10 @@
 
 **Your accounts and how much is used**
 
-- The icon's menu and the window show the limits of your plans in Claude Code, Codex and Antigravity, and when they start again. On a Mac they can also stand beside the icon in the menu bar (Settings).
+- The icon's menu and the window show the limits of your plans in Claude Code, Codex and Antigravity; the window also says when they start again. On a Mac they can stand beside the icon in the menu bar (Settings).
 - Several accounts for Claude Code and Codex, each in a folder of its own, through the tool's own setting for it. You sign in on the tool's own screen.
 - Choose the account for new agents from the menu, or for one agent when you open it.
-- A Claude Code conversation can go on with another account, after you say yes. Bellboard never changes accounts by itself.
+- A Claude Code conversation can go on with another account, after you say yes, and stays with it. Bellboard never changes accounts by itself.
 
 **New versions with one click**
 

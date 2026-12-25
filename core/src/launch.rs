@@ -12,8 +12,12 @@ use std::process::Command;
 #[cfg(any(target_os = "macos", test))]
 fn script(program: &Path, path: &str, folder: &Path, account: &Account) -> String {
     let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
-    // Set last, so that a start-up file of the shell cannot lead to another account.
-    let variable = account.variable().map(|(name, folder)| format!("/usr/bin/env {name}={} ", quote(&folder.to_string_lossy()))).unwrap_or_default();
+    // Last, so that a start-up file of the shell cannot lead to another account.
+    let variable = match account.variable() {
+        Some((name, Some(folder))) => format!("/usr/bin/env {name}={} ", quote(&folder.to_string_lossy())),
+        Some((name, None)) => format!("/usr/bin/env -u {name} "),
+        None => String::new(),
+    };
     let program_dir = program.parent().unwrap_or(Path::new("/")).to_string_lossy();
     format!(
         r#"#!/bin/sh
@@ -71,9 +75,7 @@ pub fn open_in_terminal(program: &Path, programs: &Programs, folder: &Path, acco
     command.raw_arg(format!("/D /K \"\"{}\"\"", program.display())).current_dir(folder).env("PATH", programs.path_for(program));
     // npm's start files call plain `node`: it must not come from the folder either.
     command.env("NoDefaultCurrentDirectoryInExePath", "1");
-    if let Some((name, folder)) = account.variable() {
-        command.env(name, folder);
-    }
+    account.tell(&mut command);
     command.creation_flags(CREATE_NEW_CONSOLE).spawn().map(|_| ())
 }
 
@@ -102,6 +104,10 @@ mod tests {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(text.contains(&format!("{}\nargs: 0\n/a b:/usr/bin:/bin\n/it's $HOME\n", folder.display())), "{text}");
         assert!(!folder.join("hacked").exists() && !file.exists());
+        // The usual account, although the shell names the folder of another one.
+        std::fs::write(&file, script(&program, "/usr/bin:/bin", &folder, &usual("claude"))).unwrap();
+        let out = Command::new("/bin/sh").arg(&file).env("SHELL", "/bin/fish").env("CLAUDE_CONFIG_DIR", "/wrong").output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).ends_with("/usr/bin:/bin\n\n"), "{out:?}");
     }
 
     /// Opens a real terminal window, so it runs only when asked for: `cargo test -- --ignored`

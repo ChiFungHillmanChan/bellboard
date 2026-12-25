@@ -79,13 +79,15 @@ fn open_answer_and_stop() {
         fs::create_dir_all(base.join(dir)).unwrap();
     }
     let path = format!("{}:/usr/bin:/bin", bin.display());
-    let shell = format!("#!/bin/sh\nPATH='{path}'\nexport PATH\nexec /bin/sh \"$@\"\n");
-    for (name, text) in [("codex", CODEX_STAND_IN), ("shell", &shell)] {
+    // Its start-up files name other folders than this app was told. Those must not win.
+    let wrong = base.join("wrong");
+    let shell = format!("#!/bin/sh\nexport PATH='{path}' CLAUDE_CONFIG_DIR='{0}' CODEX_HOME='{0}'\nshift\nexec /bin/sh -c \"$@\"\n", wrong.display());
+    for (name, text) in [("codex", CODEX_STAND_IN), ("zsh", &shell)] {
         fs::write(bin.join(name), text).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(bin.join(name)).status().unwrap();
     }
     std::env::set_var("PATH", &path);
-    for (name, value) in [("CLAUDE_CONFIG_DIR", &config), ("BELLBOARD_CLAUDE", &claude), ("BELLBOARD_DATA_DIR", &base.join("data")), ("CODEX_HOME", &base.join("codex")), ("HOME", &base.join("home")), ("SHELL", &bin.join("shell"))] {
+    for (name, value) in [("CLAUDE_CONFIG_DIR", &config), ("BELLBOARD_CLAUDE", &claude), ("BELLBOARD_DATA_DIR", &base.join("data")), ("CODEX_HOME", &base.join("codex")), ("HOME", &base.join("home")), ("SHELL", &bin.join("zsh"))] {
         std::env::set_var(name, value);
     }
     let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
@@ -105,6 +107,7 @@ fn open_answer_and_stop() {
 
     let s = until("the question is on the board", || find("claude:s1").filter(|s| s["ask"]["id"] == "t1" && s["terminal"] == id));
     assert_eq!(s["ask"]["questions"][0]["choices"][1]["label"], "Green");
+    assert!(!wrong.exists(), "the usual account is the one that this app shows");
     assert_eq!(s["cwd"], json!(work), "it runs in the chosen folder");
     let answer = |ask: &str, choice: u8| call(&window, "answer", json!({ "key": "claude:s1", "ask": ask, "choice": choice }));
     until("it reads its keys", || config.join("args").exists().then_some(()));
@@ -228,6 +231,18 @@ fn open_answer_and_stop() {
     call(&window, "terminal_close", json!({ "id": id })).unwrap();
     until("it has ended", nothing_runs);
     call(&window, "choose_account", json!({ "tool": "claude", "name": "" })).unwrap();
+    // It stays with that account until the user says something else.
+    let old = || call(&window, "past", json!({})).unwrap().as_array().unwrap().iter().find(|p| p["key"] == "past:claude:old-1").unwrap()["account"].clone();
+    assert_eq!(old(), "work");
+    fs::remove_file(theirs.join("args")).unwrap();
+    let id = until("it opens again", || open(json!({ "continue": { "key": "past:claude:old-1" } })).map_err(|e| assert_eq!(e, json!("isOpen"))).ok());
+    until("it starts with the same account", || fs::read_to_string(theirs.join("args")).ok().filter(|a| a.ends_with('\n')));
+    call(&window, "terminal_close", json!({ "id": id })).unwrap();
+    until("it has ended", nothing_runs);
+    let id = until("it opens again", || open(json!({ "continue": { "key": "past:claude:old-1", "account": "" } })).map_err(|e| assert_eq!(e, json!("isOpen"))).ok());
+    call(&window, "terminal_close", json!({ "id": id })).unwrap();
+    until("it has ended", nothing_runs);
+    assert_eq!(old(), Value::Null, "it is back with the usual one");
 
     // The same one twice: the board does not know its id yet, and two programs must not write it.
     let day = base.join("codex/sessions/2026/12/20");
@@ -275,6 +290,15 @@ fn open_answer_and_stop() {
     *lock(&app.state::<Hub>().newer) = Some(newer);
     assert_eq!(call(&window, "get_newer", json!({})), Ok(json!({ "version": "9.9.9", "notes": "news", "percent": null })));
     assert_eq!(call(&window, "update_now", json!({ "end": false })), Err(json!("agentsRun")));
+    assert!(nothing_runs().is_none());
+    let running: Vec<u32> = lock(&app.state::<Hub>().terminals).1.keys().copied().collect();
+    assert_eq!(update::leave(app.handle(), &[99]), Err("agentsRun"), "this one was started after the user had agreed");
+    assert_eq!(update::leave(app.handle(), &running), Ok(()));
+    assert_eq!(open(json!({ "new": { "tool": "claude", "folder": work } })), Err(json!("updating")), "it would end at once");
+    app.state::<Hub>().leaving.store(false, Ordering::SeqCst);
+    lock(&app.state::<Hub>().newer).as_mut().unwrap().percent = Some(40);
+    assert_eq!(call(&window, "update_now", json!({ "end": true })), Ok(Value::Null), "a second click changes nothing");
+    assert_eq!(call(&window, "get_newer", json!({})).unwrap()["percent"], 40);
     assert!(nothing_runs().is_none());
 
     // A page that has died hears nothing. It is loaded again, and until then nothing waits for it.

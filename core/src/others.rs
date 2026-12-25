@@ -3,12 +3,12 @@
 
 use crate::antigravity::AntigravityReader;
 use crate::codex::CodexReader;
-use crate::monitor::{AgentAdapter, Health};
-use crate::procs::AgentProcess;
+use crate::monitor::{AgentAdapter, Health, Terminal};
+use crate::procs::{ancestors, AgentProcess};
 use crate::subagents::to_ms;
 use crate::tools::{ANTIGRAVITY, CODEX};
 use crate::transcript::Tail;
-use crate::accounts::{Account, Shared};
+use crate::accounts::{id, Account, Shared};
 use crate::usage::Limit;
 use crate::types::{Session, Source, Status};
 use std::collections::HashMap;
@@ -41,12 +41,15 @@ pub(crate) struct Record {
     pub folder: String,
     pub created: i64,
     pub written: i64,
+    /// Which of the folders with records it is in.
+    pub place: usize,
 }
 
 /// Finds out which session each process is on, from folders and times. It keeps an answer
-/// for as long as it holds, and leaves out a process rather than guess.
-pub(crate) fn link(linked: &mut HashMap<u32, String>, agents: &[&AgentProcess], records: &[Record]) {
-    linked.retain(|pid, id| agents.iter().any(|a| a.pid == *pid) && records.iter().any(|r| r.id == *id));
+/// for as long as it holds, and leaves out a process rather than guess. `may`: whether a process
+/// can have a record in a place at all.
+pub(crate) fn link(linked: &mut HashMap<u32, String>, agents: &[&AgentProcess], records: &[Record], may: impl Fn(u32, usize) -> bool) {
+    linked.retain(|pid, id| agents.iter().any(|a| a.pid == *pid) && records.iter().any(|r| r.id == *id && may(*pid, r.place)));
     let mut records: Vec<&Record> = records.iter().collect();
     records.sort_by_key(|r| r.created);
     let written = |id: &String| records.iter().find(|r| r.id == *id).map_or(0, |r| r.written);
@@ -55,7 +58,7 @@ pub(crate) fn link(linked: &mut HashMap<u32, String>, agents: &[&AgentProcess], 
             continue;
         }
         // Someone in this folder who was already running when it was made.
-        let here: Vec<&&AgentProcess> = agents.iter().filter(|a| same_folder(&a.cwd, &record.folder)).collect();
+        let here: Vec<&&AgentProcess> = agents.iter().filter(|a| may(a.pid, record.place) && same_folder(&a.cwd, &record.folder)).collect();
         let could = || here.iter().filter(|a| a.started_at - START_SLACK_MS <= record.created);
         let free = could().filter(|a| !linked.contains_key(&a.pid)).max_by_key(|a| a.started_at);
         // Nobody free: one of them began a new session. It is the one whose old session is quiet.
@@ -69,7 +72,7 @@ pub(crate) fn link(linked: &mut HashMap<u32, String>, agents: &[&AgentProcess], 
         if linked.contains_key(&agent.pid) {
             continue;
         }
-        let free = |r: &&&Record| !linked.values().any(|id| *id == r.id) && same_folder(&r.folder, &agent.cwd);
+        let free = |r: &&&Record| !linked.values().any(|id| *id == r.id) && may(agent.pid, r.place) && same_folder(&r.folder, &agent.cwd);
         let record = records.iter().filter(free).filter(|r| r.written >= agent.started_at - START_SLACK_MS).max_by_key(|r| r.written);
         if let Some(record) = record {
             linked.insert(agent.pid, record.id.clone());
@@ -91,49 +94,33 @@ pub type Scan = Box<dyn FnMut() -> Vec<AgentProcess> + Send>;
 pub struct OtherTools {
     scan: Scan,
     accounts: Shared,
-    codex: Vec<(Account, CodexReader)>,
-    /// The account of a Codex process, once it is certain.
-    owners: HashMap<u32, String>,
+    codex: CodexReader,
+    /// The terminals of this app, by the pid of their program, with their account.
+    terminals: Vec<(u32, String)>,
+    /// The account of each Codex process that runs in one of them. Looked up once.
+    known: HashMap<u32, Option<String>>,
     antigravity: AntigravityReader,
 }
 
 impl OtherTools {
     pub fn new(scan: Scan, accounts: Shared, antigravity_dir: &Path) -> Self {
-        OtherTools { scan, accounts, codex: vec![], owners: HashMap::new(), antigravity: AntigravityReader::new(antigravity_dir.into()) }
+        OtherTools { scan, accounts, codex: CodexReader::default(), terminals: vec![], known: HashMap::new(), antigravity: AntigravityReader::new(antigravity_dir.into()) }
     }
 
-    /// Nothing outside a process says which account it uses, except the files that it has open. One
-    /// that has none open belongs to the first account with a conversation that fits.
-    fn describe_codex(&mut self, mut left: Vec<(&AgentProcess, &mut Session)>, now: i64) {
+    fn describe_codex(&mut self, mut agents: Vec<(&AgentProcess, &mut Session)>, now: i64) {
         let accounts: Vec<Account> = self.accounts.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|a| a.tool == CODEX).cloned().collect();
-        self.codex.retain(|(a, _)| accounts.contains(a));
-        for account in accounts {
-            if !self.codex.iter().any(|(a, _)| *a == account) {
-                let reader = CodexReader::new(&account.folder);
-                self.codex.push((account, reader));
-            }
+        self.codex.look_in(&accounts);
+        self.known.retain(|pid, _| agents.iter().any(|(p, _)| p.pid == *pid));
+        for (process, _) in agents.iter().filter(|_| accounts.len() > 1 && !self.terminals.is_empty()) {
+            let terminals = &self.terminals;
+            self.known.entry(process.pid).or_insert_with(|| {
+                // On Windows an npm install is a child of the cmd.exe that the terminal started.
+                let above = ancestors(process.pid);
+                terminals.iter().find(|(pid, _)| above.iter().any(|(p, _)| p == pid)).map(|(_, name)| name.clone())
+            });
         }
-        self.owners.retain(|pid, _| left.iter().any(|(p, _)| p.pid == *pid));
-        if self.codex.len() > 1 {
-            for (process, _) in &left {
-                if !self.owners.contains_key(&process.pid) {
-                    let owner = self.codex.iter().find(|(_, reader)| reader.owns(process));
-                    self.owners.extend(owner.map(|(a, _)| (process.pid, a.id())));
-                }
-            }
-        }
-        for (account, reader) in &mut self.codex {
-            let (mut mine, mut others): (Vec<_>, Vec<_>) = left.into_iter().partition(|(p, _)| self.owners.get(&p.pid).is_none_or(|owner| *owner == account.id()));
-            reader.describe(&mut mine, now);
-            for (process, session) in mine {
-                if session.session_id.is_some() || self.owners.contains_key(&process.pid) {
-                    session.account.clone_from(&account.name);
-                } else {
-                    others.push((process, session));
-                }
-            }
-            left = others;
-        }
+        let known = self.known.iter().filter_map(|(pid, name)| Some((*pid, name.clone()?))).collect();
+        self.codex.describe(&mut agents, &known, now);
     }
 }
 
@@ -167,6 +154,14 @@ pub(crate) fn row(process: &AgentProcess) -> Session {
 }
 
 impl AgentAdapter for OtherTools {
+    fn see_terminals(&mut self, terminals: &[Terminal]) {
+        let terminals: Vec<(u32, String)> = terminals.iter().filter_map(|t| Some((t.pid, t.account.clone()?))).collect();
+        if self.terminals != terminals {
+            self.terminals = terminals;
+            self.known.clear();
+        }
+    }
+
     fn list_sessions(&mut self, now: i64) -> Vec<Session> {
         let processes = (self.scan)();
         let mut sessions: Vec<Session> = processes.iter().map(row).collect();
@@ -188,7 +183,7 @@ impl AgentAdapter for OtherTools {
     }
 
     fn limits(&self) -> Vec<(String, i64, Vec<Limit>)> {
-        self.codex.iter().filter_map(|(a, reader)| reader.limits.clone().map(|(at, limits)| (a.id(), at, limits))).collect()
+        self.codex.limits.iter().map(|(name, (at, limits))| (id(CODEX, name), *at, limits.clone())).collect()
     }
 }
 
@@ -217,8 +212,8 @@ mod tests {
 
     fn linked(kept: &mut HashMap<u32, String>, agents: &[(u32, i64)], records: &[(&str, i64, i64)]) -> Vec<String> {
         let agents: Vec<AgentProcess> = agents.iter().map(|(pid, at)| AgentProcess { cwd: "/w".into(), ..process(by_id("codex").unwrap(), *pid, *at) }).collect();
-        let records: Vec<Record> = records.iter().map(|(id, created, written)| Record { id: id.to_string(), folder: "/w".into(), created: *created, written: *written }).collect();
-        link(kept, &agents.iter().collect::<Vec<_>>(), &records);
+        let records: Vec<Record> = records.iter().map(|(id, created, written)| Record { id: id.to_string(), folder: "/w".into(), created: *created, written: *written, place: 0 }).collect();
+        link(kept, &agents.iter().collect::<Vec<_>>(), &records, |_, _| true);
         agents.iter().map(|a| kept.get(&a.pid).cloned().unwrap_or_default()).collect()
     }
 

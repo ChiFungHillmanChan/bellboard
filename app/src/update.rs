@@ -7,6 +7,7 @@
 use crate::{end_terminals, lock, refresh_tray, Hub};
 use serde::Serialize;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 use tauri::{async_runtime, AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
@@ -83,33 +84,56 @@ fn must_move(program: &Path) -> bool {
 }
 
 /// Downloads the new version, checks it, puts it in place and starts it. Agents in this window end
-/// with the old one, so only when `end` says that the user has agreed to that; and only after the
-/// download is here and good.
+/// with the old one, so only when `end` says that the user has agreed to that, and only those that
+/// were there then; and only after the download is here and good.
 #[tauri::command]
 pub async fn update_now<R: Runtime>(app: AppHandle<R>, end: bool) -> Result<(), &'static str> {
     if std::env::current_exe().is_ok_and(|program| must_move(&program)) {
         return Err("mustMove");
     }
-    if !end && agents_run(&app) {
+    let hub = app.state::<Hub>();
+    if busy(&app) {
+        return Ok(()); // a second click
+    }
+    let agreed: Vec<u32> = if end { lock(&hub.terminals).1.keys().copied().collect() } else { vec![] };
+    if others_run(&app, &agreed) {
         return Err("agentsRun");
     }
-    if let Some(newer) = lock(&app.state::<Hub>().newer).as_mut().filter(|n| n.percent.is_none()) {
-        newer.percent = Some(0);
-    } else {
-        return Err("updateGone");
-    }
-    let done = replace(&app, end).await;
+    let begins = {
+        let mut newer = lock(&hub.newer);
+        let Some(newer) = newer.as_mut() else { return Err("updateGone") };
+        if newer.percent.replace(0).is_some() {
+            return Ok(());
+        }
+        newer.clone()
+    };
+    show(&app, Some(begins));
+    let done = replace(&app, &agreed).await;
     // Still here, so it did not work. It can be tried again.
-    let newer = lock(&app.state::<Hub>().newer).clone();
+    hub.leaving.store(false, Ordering::SeqCst);
+    let newer = lock(&hub.newer).clone();
     show(&app, newer.map(|n| Newer { percent: None, ..n }));
     done
 }
 
-fn agents_run<R: Runtime>(app: &AppHandle<R>) -> bool {
-    !lock(&app.state::<Hub>().terminals).1.is_empty()
+/// Whether agents run in this window that the user has not agreed to end.
+fn others_run<R: Runtime>(app: &AppHandle<R>, agreed: &[u32]) -> bool {
+    lock(&app.state::<Hub>().terminals).1.keys().any(|id| !agreed.contains(id))
 }
 
-async fn replace<R: Runtime>(app: &AppHandle<R>, end: bool) -> Result<(), &'static str> {
+/// From here on no agent can start in this window. Not when there are others than the user knows of.
+pub(crate) fn leave<R: Runtime>(app: &AppHandle<R>, agreed: &[u32]) -> Result<(), &'static str> {
+    // A terminal that is being opened now looks at this before it is on the list, or is on it.
+    let hub = app.state::<Hub>();
+    let terminals = lock(&hub.terminals);
+    if terminals.1.keys().any(|id| !agreed.contains(id)) {
+        return Err("agentsRun"); // one was started in the meantime
+    }
+    hub.leaving.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+async fn replace<R: Runtime>(app: &AppHandle<R>, agreed: &[u32]) -> Result<(), &'static str> {
     // Asked again: the last look can be a day old, and what it found may have been corrected since.
     let Some(update) = ask(app).await.map_err(|_| "updateLoad")? else { return Err("updateGone") };
     let progress = |percent| show(app, Some(describe(&update, Some(percent))));
@@ -129,9 +153,7 @@ async fn replace<R: Runtime>(app: &AppHandle<R>, end: bool) -> Result<(), &'stat
         Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => "updateWrong",
         _ => "updateLoad",
     })?;
-    if !end && agents_run(app) {
-        return Err("agentsRun"); // one was started in the meantime
-    }
+    leave(app, agreed)?;
     let handle = app.clone();
     let end_them = move || async_runtime::spawn_blocking(move || end_terminals(&handle));
     if cfg!(windows) {

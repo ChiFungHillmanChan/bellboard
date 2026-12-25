@@ -12,8 +12,8 @@ pub struct Start<'a> {
     pub files: &'a [(&'static str, &'a Path)],
     /// Only the tool's own words for "go on with this session", such as `--resume <id>`.
     pub args: &'a [String],
-    /// The variable that names the folder of another account.
-    pub variable: Option<(&'static str, &'a Path)>,
+    /// The variable that names the folder of an account; without a folder it is taken away.
+    pub variable: Option<(&'static str, Option<&'a Path>)>,
     pub folder: &'a Path,
     pub cols: u16,
     pub rows: u16,
@@ -99,10 +99,15 @@ mod system {
         command.arg(if known { "-ilc" } else { "-c" }).arg(RUN);
         command.arg(start.program.parent().unwrap_or(Path::new("/")));
         if let Some((name, folder)) = start.variable {
-            // Set last, so that a start-up file of the shell cannot lead to another account.
-            let mut set = std::ffi::OsString::from(format!("{name}="));
-            set.push(folder);
-            command.arg("/usr/bin/env").arg(set);
+            // Last, so that a start-up file of the shell cannot lead to another account.
+            command.arg("/usr/bin/env");
+            if let Some(folder) = folder {
+                let mut set = std::ffi::OsString::from(format!("{name}="));
+                set.push(folder);
+                command.arg(set);
+            } else {
+                command.arg("-u").arg(name);
+            }
         }
         command.arg(start.program);
         for (word, file) in start.files {
@@ -240,7 +245,7 @@ mod system {
         format!("\"{program}\"{args}")
     }
 
-    fn environment(path: OsString, variable: Option<(&'static str, &std::path::Path)>) -> Vec<u16> {
+    fn environment(path: OsString, variable: Option<(&'static str, Option<&std::path::Path>)>) -> Vec<u16> {
         let ours = ["PATH", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "NO_COLOR"];
         let mut all: Vec<(OsString, OsString)> = std::env::vars_os().filter(|(k, _)| !ours.iter().any(|o| k.eq_ignore_ascii_case(o))).collect();
         all.push(("PATH".into(), path));
@@ -248,7 +253,7 @@ mod system {
         all.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
         if let Some((name, folder)) = variable {
             all.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
-            all.push((name.into(), folder.into()));
+            all.extend(folder.map(|folder| (name.into(), folder.into())));
         }
         all.sort_by_key(|(k, _)| k.to_ascii_uppercase());
         let mut block: Vec<u16> = vec![];
@@ -440,7 +445,7 @@ mod tests {
         let last = send.clone();
         let mut listener = crate::signals::Listener::default();
         let file = dir.join("my & file.json");
-        let start = Start { program: &program, files: &[("--settings", &file)], args, variable: Some(("BELLBOARD_TEST", dir)), folder: &folder, cols: 90, rows: 25 };
+        let start = Start { program: &program, files: &[("--settings", &file)], args, variable: Some(("BELLBOARD_TEST", Some(dir))), folder: &folder, cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b| {
             drop(send.send(Some(b.to_vec())));
             listener.hear(b)
@@ -490,7 +495,7 @@ mod tests {
             }
             answer
         });
-        let start = Start { program: &program, files: &[], args: &[], variable: None, folder: dir.path(), cols: 90, rows: 25 };
+        let start = Start { program: &program, files: &[], args: &[], variable: Some(("BELLBOARD_TEST", None)), folder: dir.path(), cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![]), on_output, Box::new(|| {})).unwrap();
         let says = said.recv_timeout(Duration::from_secs(30)).expect("the report arrives");
         pty.close();

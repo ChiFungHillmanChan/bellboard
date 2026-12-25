@@ -2,6 +2,7 @@
 //! On macOS the system says which record a process has open. Elsewhere they are matched by
 //! folder and time.
 
+use crate::accounts::{real, Account};
 use crate::others::{link, stamp, status_of, Stamp, START_SLACK_MS};
 use crate::procs::{open_files, AgentProcess};
 use crate::subagents::{QUIET_MS, SHOW_MAX};
@@ -35,12 +36,17 @@ struct Record {
     path: PathBuf,
     written: i64,
     head: Head,
+    /// Which of the folders it is in.
+    place: usize,
 }
 
 type OpenFiles = Box<dyn Fn(&[u32]) -> Vec<PathBuf> + Send>;
 
 pub struct CodexReader {
-    sessions_dir: PathBuf,
+    /// Where the accounts keep their records. Accounts can share a folder through a link.
+    places: Vec<(Vec<String>, PathBuf)>,
+    /// The account of a process, once it is certain.
+    owners: HashMap<u32, String>,
     heads: HashMap<PathBuf, Head>,
     records: Vec<Record>,
     listed_at: Option<i64>,
@@ -48,38 +54,52 @@ pub struct CodexReader {
     linked: HashMap<u32, String>,
     tails: HashMap<PathBuf, (Stamp, Tail)>,
     meters: HashMap<PathBuf, (Stamp, Option<Meter>)>,
-    /// How much of the plan is used, from the newest record that says so.
-    pub limits: Option<(i64, Vec<Limit>)>,
+    /// How much of the plan of each account is used, from its newest record that says so.
+    pub limits: HashMap<String, (i64, Vec<Limit>)>,
     open_files: OpenFiles,
 }
 
-impl CodexReader {
-    pub fn new(codex_dir: &Path) -> Self {
+impl Default for CodexReader {
+    fn default() -> Self {
         CodexReader {
-            sessions_dir: codex_dir.join("sessions"),
+            places: vec![],
+            owners: HashMap::new(),
             heads: HashMap::new(),
             records: vec![],
             listed_at: None,
             linked: HashMap::new(),
             tails: HashMap::new(),
             meters: HashMap::new(),
-            limits: None,
+            limits: HashMap::new(),
             open_files: Box::new(open_files),
         }
     }
+}
 
-    /// Whether this process has a file open in this folder. Then it certainly belongs here.
-    pub fn owns(&self, process: &AgentProcess) -> bool {
-        let Ok(folder) = fs::canonicalize(&self.sessions_dir) else { return false };
-        (self.open_files)(&process.pids).iter().any(|file| file.starts_with(&folder))
+impl CodexReader {
+    pub fn look_in(&mut self, accounts: &[Account]) {
+        let mut places: Vec<(Vec<String>, PathBuf)> = vec![];
+        for account in accounts {
+            let folder = account.folder.join("sessions");
+            match places.iter_mut().find(|(_, there)| real(there) == real(&folder)) {
+                Some((names, _)) => names.push(account.name.clone()),
+                None => places.push((vec![account.name.clone()], folder)),
+            }
+        }
+        if self.places != places {
+            *self = CodexReader { places, open_files: std::mem::replace(&mut self.open_files, Box::new(open_files)), ..CodexReader::default() };
+        }
     }
 
-    /// Fills in what each Codex process is doing. `agents` pairs a process with its row.
-    pub fn describe(&mut self, agents: &mut [(&AgentProcess, &mut Session)], now: i64) {
+    /// Fills in what each Codex process is doing. `agents` pairs a process with its row. `known`:
+    /// the accounts of processes that this app has started itself.
+    pub fn describe(&mut self, agents: &mut [(&AgentProcess, &mut Session)], known: &HashMap<u32, String>, now: i64) {
         if agents.is_empty() {
-            *self = CodexReader { sessions_dir: std::mem::take(&mut self.sessions_dir), open_files: std::mem::replace(&mut self.open_files, Box::new(open_files)), ..CodexReader::new(Path::new("")) };
+            *self = CodexReader { places: std::mem::take(&mut self.places), open_files: std::mem::replace(&mut self.open_files, Box::new(open_files)), ..CodexReader::default() };
             return;
         }
+        self.owners.retain(|pid, _| agents.iter().any(|(p, _)| p.pid == *pid));
+        self.owners.extend(known.iter().map(|(pid, name)| (*pid, name.clone())));
         if self.listed_at.is_none_or(|at| (now - at).abs() >= LIST_MS) {
             self.listed_at = Some(now);
             let oldest = agents.iter().map(|(p, _)| p.started_at).min().unwrap_or(now) - START_SLACK_MS;
@@ -87,12 +107,18 @@ impl CodexReader {
             self.link(agents);
         }
         for (process, session) in agents.iter_mut() {
+            let owner = self.owners.get(&process.pid);
+            session.account = owner.cloned().unwrap_or_default();
             // Codex starts a record with the first prompt. Until then it is only open.
             let Some(id) = self.linked.get(&process.pid) else { continue };
-            let Some((path, head)) = self.records.iter().find(|r| r.head.id == *id).map(|r| (r.path.clone(), r.head.clone())) else { continue };
+            let Some(record) = self.records.iter().find(|r| r.head.id == *id && self.may(process.pid, r.place)) else { continue };
+            if owner.is_none() {
+                session.account = self.places[record.place].0.first().cloned().unwrap_or_default();
+            }
+            let (path, head) = (record.path.clone(), record.head.clone());
             let tail = self.tail(&path);
             session.status = status_of(&tail);
-            session.meter = self.meter(&path);
+            session.meter = self.meter(&path, &session.account);
             session.record = Some(path);
             session.doing = tail.doing;
             session.cwd = head.cwd;
@@ -105,14 +131,19 @@ impl CodexReader {
         }
     }
 
+    /// Whether this process can have a record in this place.
+    fn may(&self, pid: u32, place: usize) -> bool {
+        self.owners.get(&pid).is_none_or(|owner| self.places[place].0.contains(owner))
+    }
+
     fn list(&mut self, oldest: i64) {
         self.records.clear();
         let folders = |dirs: Vec<PathBuf>| -> Vec<PathBuf> {
             dirs.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()).map(|e| e.path()).collect()
         };
-        let days = folders(folders(folders(vec![self.sessions_dir.clone()])));
-        for file in days.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()) {
-            let path = file.path();
+        let days = self.places.iter().enumerate().flat_map(|(place, (_, dir))| folders(folders(folders(vec![dir.clone()]))).into_iter().map(move |day| (place, day)));
+        let files: Vec<(usize, PathBuf)> = days.flat_map(|(place, day)| fs::read_dir(day).into_iter().flatten().flatten().map(move |file| (place, file.path()))).collect();
+        for (place, path) in files {
             if path.extension().is_none_or(|e| e != "jsonl") {
                 continue;
             }
@@ -125,7 +156,7 @@ impl CodexReader {
                 },
             };
             self.heads.insert(path.clone(), head.clone());
-            self.records.push(Record { path, written, head });
+            self.records.push(Record { path, written, head, place });
         }
         let listed: HashSet<&PathBuf> = self.records.iter().map(|r| &r.path).collect();
         self.heads.retain(|path, _| listed.contains(path));
@@ -138,6 +169,11 @@ impl CodexReader {
         let mut unsure: Vec<&AgentProcess> = vec![];
         for (process, _) in agents {
             let open: HashSet<PathBuf> = (self.open_files)(&process.pids).into_iter().collect();
+            // Nothing outside a process says which account it uses, except the files that it has open.
+            if self.places.len() > 1 && !self.owners.contains_key(&process.pid) {
+                let place = self.places.iter().find(|(names, dir)| names.len() == 1 && open.iter().any(|file| file.starts_with(real(dir))));
+                self.owners.extend(place.map(|(names, _)| (process.pid, names[0].clone())));
+            }
             let real = |path: &Path| fs::canonicalize(path).is_ok_and(|real| open.contains(&real));
             // A subagent's record is open as well, and so can be an earlier session's.
             let record = if open.is_empty() { None } else { self.records.iter().filter(own).filter(|r| real(&r.path)).max_by_key(|r| r.head.created) };
@@ -152,10 +188,10 @@ impl CodexReader {
             .records
             .iter()
             .filter(free)
-            .map(|r| crate::others::Record { id: r.head.id.clone(), folder: r.head.cwd.clone(), created: r.head.created, written: r.written })
+            .map(|r| crate::others::Record { id: r.head.id.clone(), folder: r.head.cwd.clone(), created: r.head.created, written: r.written, place: r.place })
             .collect();
         let mut guesses: HashMap<u32, String> = self.linked.iter().filter(|(pid, _)| unsure.iter().any(|p| p.pid == **pid)).map(|(pid, id)| (*pid, id.clone())).collect();
-        link(&mut guesses, &unsure, &records);
+        link(&mut guesses, &unsure, &records, |pid, place| self.may(pid, place));
         self.linked.retain(|pid, _| agents.iter().any(|(p, _)| p.pid == *pid) && !unsure.iter().any(|p| p.pid == *pid));
         self.linked.extend(guesses);
     }
@@ -174,7 +210,7 @@ impl CodexReader {
         tail
     }
 
-    fn meter(&mut self, path: &Path) -> Option<Meter> {
+    fn meter(&mut self, path: &Path, account: &str) -> Option<Meter> {
         let now = stamp(path)?;
         if let Some((_, meter)) = self.meters.get(path).filter(|(at, _)| *at == now) {
             return *meter;
@@ -183,8 +219,8 @@ impl CodexReader {
         let counts = || entries.iter().rev().map(|e| &e["payload"]).filter(|p| p["type"] == "token_count");
         let meter = counts().find_map(|p| Some(Meter { used: p["info"]["last_token_usage"]["total_tokens"].as_u64()?, window: p["info"]["model_context_window"].as_u64() }));
         let limits = counts().map(|p| recorded_limits(&p["rate_limits"])).find(|list| !list.is_empty());
-        if let Some(limits) = limits.filter(|_| self.limits.as_ref().is_none_or(|(at, _)| *at <= now.1)) {
-            self.limits = Some((now.1, limits));
+        if let Some(limits) = limits.filter(|_| self.limits.get(account).is_none_or(|(at, _)| *at <= now.1)) {
+            self.limits.insert(account.into(), (now.1, limits));
         }
         let meter = meter.or(self.meters.get(path).and_then(|(_, before)| *before));
         self.meters.insert(path.to_path_buf(), (now, meter));
@@ -330,7 +366,8 @@ fn tool_script(name: &str, input: &str) -> String {
 mod tests {
     use super::*;
     use crate::others::row;
-    use crate::tools::by_id;
+    use crate::testkit::usual;
+    use crate::tools::{by_id, CODEX};
     use crate::types::Status;
     use serde_json::json;
 
@@ -340,13 +377,23 @@ mod tests {
     impl Codex {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let mut reader = CodexReader::new(dir.path());
-            reader.open_files = Box::new(|_| vec![]);
+            let mut reader = CodexReader { open_files: Box::new(|_| vec![]), ..CodexReader::default() };
+            reader.look_in(&[Account { folder: dir.path().into(), ..usual(CODEX) }]);
             Codex(dir, reader)
+        }
+        /// With a second account, in "lab".
+        fn and_lab() -> Self {
+            let mut codex = Codex::new();
+            let folder = codex.0.path().to_path_buf();
+            codex.1.look_in(&[Account { folder: folder.clone(), ..usual(CODEX) }, Account { name: "lab".into(), folder: folder.join("lab"), ..usual(CODEX) }]);
+            codex
         }
         /// `minute` is when it was created, after ten o'clock.
         fn record(&self, id: &str, minute: u32, cwd: &str, extra: Value, lines: &[Value]) -> PathBuf {
-            let day = self.0.path().join("sessions/2026/12/25");
+            self.record_in("", id, minute, cwd, extra, lines)
+        }
+        fn record_in(&self, account: &str, id: &str, minute: u32, cwd: &str, extra: Value, lines: &[Value]) -> PathBuf {
+            let day = self.0.path().join(account).join("sessions/2026/12/25");
             fs::create_dir_all(&day).unwrap();
             let time = format!("2026-12-25T10:{minute:02}:00.000Z");
             let mut meta = json!({ "id": id, "session_id": id, "timestamp": time, "cwd": cwd, "source": "cli" });
@@ -362,8 +409,15 @@ mod tests {
         fn see(&mut self, processes: &[AgentProcess], now: i64) -> Vec<Session> {
             let mut rows: Vec<Session> = processes.iter().map(row).collect();
             let mut pairs: Vec<_> = processes.iter().zip(rows.iter_mut()).collect();
-            self.1.describe(&mut pairs, now);
+            self.1.describe(&mut pairs, &HashMap::new(), now);
             rows
+        }
+        /// The accounts and the conversations. `known`: what this app has started itself.
+        fn whose(&mut self, processes: &[AgentProcess], known: &[(u32, &str)], now: i64) -> Vec<(String, String)> {
+            let mut rows: Vec<Session> = processes.iter().map(row).collect();
+            let known = known.iter().map(|(pid, name)| (*pid, name.to_string())).collect();
+            self.1.describe(&mut processes.iter().zip(rows.iter_mut()).collect::<Vec<_>>(), &known, now);
+            rows.into_iter().map(|s| (s.account, s.session_id.unwrap_or_default())).collect()
         }
     }
     fn process(pid: u32, minute: i64, cwd: &str) -> AgentProcess {
@@ -391,7 +445,7 @@ mod tests {
             "rate_limits": { "primary": { "used_percent": 14.0, "window_minutes": 10_080, "resets_at": 1_798_323_587 } } } });
         codex.record("a", 1, "/w/shop", json!({}), &[event("task_started"), count]);
         assert_eq!(codex.see(&[process(7, 0, "/w/shop")], now() + 2_500)[0].meter, Some(Meter { used: 50_000, window: Some(200_000) }));
-        assert_eq!(codex.1.limits.as_ref().map(|(_, l)| (l.len(), l[0].percent, l[0].minutes)), Some((1, 14.0, 10_080)));
+        assert_eq!(codex.1.limits.get("").map(|(_, l)| (l.len(), l[0].percent, l[0].minutes)), Some((1, 14.0, 10_080)));
 
         codex.record("a", 1, "/w/shop", json!({}), &[event("task_started"), run, event("task_complete"), event("token_count")]);
         let s = &codex.see(&[process(7, 0, "/w/shop")], now() + 5_000)[0];
@@ -416,6 +470,42 @@ mod tests {
         let ids = |rows: Vec<Session>| rows.into_iter().map(|s| s.session_id.unwrap_or_default()).collect::<Vec<_>>();
         let rows = codex.see(&[process(1, 0, "/w/shop"), process(2, 5, "/w/shop"), process(3, 6, "/w/notes")], now());
         assert_eq!(ids(rows), ["first", "second", "other-folder"]);
+    }
+
+    #[test]
+    fn two_accounts_in_one_folder_keep_their_own_conversations() {
+        let is = |account: &str, id: &str| (account.to_string(), id.to_string());
+        // The usual one was opened first, and got its first prompt last. No files can be seen open.
+        let both = [process(1, 0, "/w/shop"), process(2, 5, "/w/shop")];
+        let mut codex = Codex::and_lab();
+        codex.record_in("lab", "of-lab", 6, "/w/shop", json!({}), &[]);
+        assert_eq!(codex.whose(&both, &[], now()), [is("", ""), is("lab", "of-lab")]);
+        codex.record("of-usual", 10, "/w/shop", json!({}), &[]);
+        assert_eq!(codex.whose(&both, &[], now() + 5_000), [is("", "of-usual"), is("lab", "of-lab")]);
+        // The usual one had a conversation here and has ended. One of the lab's never shows that.
+        let mut codex = Codex::and_lab();
+        codex.record("of-usual", 1, "/w/shop", json!({}), &[]);
+        let lab = [process(3, 0, "/w/shop")];
+        assert_eq!(codex.whose(&lab, &[(3, "lab")], now()), [is("lab", "")]);
+        // An open file says it too, also when it was thought to be something else before.
+        let mut codex = Codex::and_lab();
+        codex.record("of-usual", 1, "/w/shop", json!({}), &[]);
+        assert_eq!(codex.whose(&lab, &[], now()), [is("", "of-usual")]);
+        let open = codex.record_in("lab", "of-lab", 2, "/w/shop", json!({}), &[]).canonicalize().unwrap();
+        codex.1.open_files = Box::new(move |_| vec![open.clone()]);
+        assert_eq!(codex.whose(&lab, &[], now() + 5_000), [is("lab", "of-lab")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accounts_that_share_their_records_through_a_link() {
+        let mut codex = Codex::new();
+        codex.record("a", 1, "/w/shop", json!({}), &[]);
+        let base = codex.0.path().to_path_buf();
+        fs::create_dir(base.join("lab")).unwrap();
+        std::os::unix::fs::symlink(base.join("sessions"), base.join("lab/sessions")).unwrap();
+        codex.1.look_in(&[Account { folder: base.clone(), ..usual(CODEX) }, Account { name: "lab".into(), folder: base.join("lab"), ..usual(CODEX) }]);
+        assert_eq!(codex.whose(&[process(7, 0, "/w/shop")], &[(7, "lab")], now()), [("lab".to_string(), "a".to_string())]);
     }
 
     #[test]

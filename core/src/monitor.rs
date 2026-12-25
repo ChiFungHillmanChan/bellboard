@@ -25,6 +25,8 @@ pub struct Health {
 
 /// A way of finding sessions: one for Claude Code, one for all the other tools.
 pub trait AgentAdapter: Send {
+    /// The terminals of this app. What runs in them is certain, and need not be guessed.
+    fn see_terminals(&mut self, _: &[Terminal]) {}
     fn list_sessions(&mut self, now: i64) -> Vec<Session>;
     fn health(&self) -> Health;
     /// Limits that a tool wrote down by itself: the id of the account, when, and what.
@@ -103,7 +105,8 @@ fn make_keys_unique(sessions: &mut [Session]) {
 pub struct Monitor {
     adapters: Vec<Box<dyn AgentAdapter>>,
     home: PathBuf,
-    folder: String,
+    /// Where Claude Code of the usual account keeps its files, for a board without any agents.
+    pub folder: String,
     roots: HashMap<String, (String, i64)>,
     /// The terminal that a process runs in, and how far below it. Looked up once.
     owners: HashMap<u32, Option<(u32, usize)>>,
@@ -162,6 +165,7 @@ impl Monitor {
 
     /// Returns the new snapshot only when something visible changed.
     pub fn refresh(&mut self, now: i64, settings: Settings, tools: &[ToolInfo], accounts: Vec<AccountInfo>, terminals: &[Terminal]) -> Option<Snapshot> {
+        self.adapters.iter_mut().for_each(|a| a.see_terminals(terminals));
         let mut sessions: Vec<Session> = self.adapters.iter_mut().flat_map(|a| a.list_sessions(now)).collect();
         make_keys_unique(&mut sessions);
         self.find_terminals(&mut sessions, terminals);

@@ -11,12 +11,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 /// The accounts that there are now, for everything that looks at their folders.
 pub type Shared = Arc<Mutex<Vec<Account>>>;
 
 const LONGEST_NAME: usize = 24;
+/// As many as the list of past conversations can show.
+const MOST_MOVED: usize = crate::history::MOST;
 
 struct Way {
     tool: &'static str,
@@ -43,6 +46,8 @@ pub struct Account {
     /// Empty for the usual one.
     pub name: String,
     pub folder: PathBuf,
+    /// The user's own settings name this folder for the tool.
+    pub told: bool,
 }
 
 impl Account {
@@ -51,15 +56,30 @@ impl Account {
         id(self.tool, &self.name)
     }
 
-    /// Nothing for the usual account: Claude Code on a Mac looks for its sign-in somewhere else
-    /// as soon as the variable is there, also when it names the usual folder.
-    pub fn variable(&self) -> Option<(&'static str, &Path)> {
-        way(self.tool).filter(|_| !self.name.is_empty()).map(|w| (w.variable, self.folder.as_path()))
+    /// The variable of this tool and what it has to be; without a folder it must not be there at
+    /// all. Claude Code on a Mac looks for its sign-in somewhere else as soon as it is there, also
+    /// when it names the usual folder.
+    pub fn variable(&self) -> Option<(&'static str, Option<&Path>)> {
+        way(self.tool).map(|w| (w.variable, (self.told || !self.name.is_empty()).then_some(self.folder.as_path())))
+    }
+
+    /// The same for a program that is started without a shell in between.
+    pub fn tell(&self, command: &mut Command) {
+        match self.variable() {
+            Some((name, Some(folder))) => command.env(name, folder),
+            Some((name, None)) => command.env_remove(name),
+            None => command,
+        };
     }
 }
 
 pub fn id(tool: &str, name: &str) -> String {
     if name.is_empty() { tool.into() } else { format!("{tool}@{name}") }
+}
+
+/// The folder itself, when this is a link to it.
+pub(crate) fn real(folder: &Path) -> PathBuf {
+    fs::canonicalize(folder).unwrap_or_else(|_| folder.into())
 }
 
 fn good(name: &str) -> bool {
@@ -73,21 +93,43 @@ struct Saved {
     added: Vec<String>,
     /// The account that new agents of a tool use.
     chosen: BTreeMap<String, String>,
+    /// Conversations that the user has moved to another account than the one whose folder they
+    /// are in, by their id. The newest last.
+    moved: Vec<(String, String)>,
 }
 
 /// Which accounts there are, and which one a new agent gets.
 pub struct Accounts {
     file: PathBuf,
     home: PathBuf,
-    usual: Vec<(&'static str, PathBuf)>,
+    /// What the user's own settings say about the folder of each tool.
+    told: HashMap<&'static str, Told>,
     saved: Saved,
 }
 
+enum Told {
+    /// The usual account is in this folder.
+    Folder(PathBuf),
+    /// It is the folder of one of the other accounts, so that is the one the user works with.
+    Account(String),
+}
+
 impl Accounts {
-    /// `usual`: the folder of each tool as this app itself was told, by the same variables.
-    pub fn open(file: PathBuf, home: &Path, claude_dir: &Path, codex_dir: &Path) -> Self {
+    pub fn open(file: PathBuf, home: &Path) -> Self {
         let saved = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Accounts { file, home: home.into(), usual: vec![(CLAUDE, claude_dir.into()), (CODEX, codex_dir.into())], saved }
+        Accounts { file, home: home.into(), told: HashMap::new(), saved }
+    }
+
+    /// The folder that the user's own settings name for a tool. What this app itself was started
+    /// with counts first, and then what their shell says: an app from the Dock is told nothing.
+    pub fn told(&mut self, tool: &str, folder: Option<PathBuf>) {
+        let (Some(way), Some(folder)) = (way(tool), folder.filter(|f| f.is_absolute())) else { return };
+        let name = folder.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(way.folder)?.strip_prefix('-'));
+        let told = match name.filter(|n| good(n) && folder.parent() == Some(&self.home)) {
+            Some(name) => Told::Account(name.into()),
+            None => Told::Folder(folder),
+        };
+        self.told.entry(way.tool).or_insert(told);
     }
 
     /// The usual account of each tool first, then the others by name.
@@ -95,14 +137,19 @@ impl Accounts {
         let mut names: Vec<String> = fs::read_dir(&self.home).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
         names.sort();
         let mut list = vec![];
-        for (tool, usual) in &self.usual {
-            let Some(way) = way(tool) else { continue };
-            list.push(Account { tool, name: String::new(), folder: usual.clone() });
+        for way in WAYS {
+            let tool = way.tool;
+            let told = self.told.get(tool).and_then(|told| if let Told::Folder(folder) = told { Some(folder.clone()) } else { None });
+            let usual = Account { tool, name: String::new(), told: told.is_some(), folder: told.unwrap_or_else(|| self.home.join(way.folder)) };
+            // Two names for one folder are one account.
+            let mut there = vec![real(&usual.folder)];
+            list.push(usual);
             for name in names.iter().filter_map(|n| n.strip_prefix(way.folder)?.strip_prefix('-')).filter(|n| good(n)) {
                 let folder = self.folder(way, name);
-                let real = self.saved.added.contains(&id(tool, name)) || way.signs.iter().any(|sign| folder.join(sign).exists());
-                if real && folder.is_dir() && folder != *usual {
-                    list.push(Account { tool, name: name.into(), folder });
+                let used = self.saved.added.contains(&id(tool, name)) || way.signs.iter().any(|sign| folder.join(sign).exists());
+                if used && folder.is_dir() && !there.contains(&real(&folder)) {
+                    there.push(real(&folder));
+                    list.push(Account { tool, name: name.into(), folder, told: false });
                 }
             }
         }
@@ -113,9 +160,11 @@ impl Accounts {
         self.home.join(format!("{}-{name}", way.folder))
     }
 
-    /// The one of these that new agents of this tool use.
+    /// The one of these that new agents of this tool use. Without a choice it is the one that the
+    /// user gets in their own terminal.
     pub fn chosen<'a>(&self, list: &'a [Account], tool: &str) -> Option<&'a Account> {
-        let name = self.saved.chosen.get(tool).map_or("", String::as_str);
+        let own = || if let Some(Told::Account(name)) = self.told.get(tool) { name.as_str() } else { "" };
+        let name = self.saved.chosen.get(tool).map_or_else(own, String::as_str);
         let find = |name: &str| list.iter().find(|a| a.tool == tool && a.name == name);
         find(name).or_else(|| find(""))
     }
@@ -128,8 +177,8 @@ impl Accounts {
             AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: self.chosen(list, a.tool) == Some(a), usage }
         });
         // A folder that something else has left behind, without anyone signed in, is no account.
-        let real = |i: &AccountInfo| i.usage.signed_in != Some(false) && (usages.contains_key(&i.id) || !asks);
-        info.filter(|i| i.name.is_empty() || i.chosen || self.saved.added.contains(&i.id) || real(i)).collect()
+        let used = |i: &AccountInfo| i.usage.signed_in != Some(false) && (usages.contains_key(&i.id) || !asks);
+        info.filter(|i| i.name.is_empty() || i.chosen || self.saved.added.contains(&i.id) || used(i)).collect()
     }
 
     pub fn choose(&mut self, tool: &str, name: &str) -> Result<(), &'static str> {
@@ -155,7 +204,28 @@ impl Accounts {
         fs::create_dir(&folder).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { "accountThere" } else { "failed" })?;
         self.saved.added.push(id(tool, name));
         self.save().map_err(|_| "failed")?;
-        Ok(Account { tool: way.tool, name: name.into(), folder })
+        Ok(Account { tool: way.tool, name: name.into(), folder, told: false })
+    }
+
+    /// The user went on with a conversation. `account`: another one than where it is kept, or
+    /// nothing when it is there again.
+    pub fn moved(&mut self, conversation: &str, account: Option<&str>) {
+        let before = self.saved.moved.len();
+        self.saved.moved.retain(|(id, _)| id != conversation);
+        if let Some(name) = account {
+            self.saved.moved.push((conversation.into(), name.into()));
+            let many = self.saved.moved.len().saturating_sub(MOST_MOVED);
+            self.saved.moved.drain(..many);
+        } else if self.saved.moved.len() == before {
+            return;
+        }
+        let _ = self.save(); // it still holds until the app ends
+    }
+
+    /// The account that this conversation was moved to, if it is still there.
+    pub fn moved_to<'a>(&self, list: &'a [Account], tool: &str, conversation: &str) -> Option<&'a Account> {
+        let (_, name) = self.saved.moved.iter().find(|(id, _)| id == conversation)?;
+        list.iter().find(|a| a.tool == tool && a.name == *name)
     }
 
     fn save(&self) -> io::Result<()> {
@@ -174,7 +244,7 @@ mod tests {
 
     fn there(dir: &tempfile::TempDir) -> Accounts {
         let home = dir.path();
-        Accounts::open(home.join("data/accounts.json"), home, &home.join(".claude"), &home.join(".codex"))
+        Accounts::open(home.join("data/accounts.json"), home)
     }
 
     fn ids(a: &Accounts) -> Vec<String> {
@@ -194,19 +264,44 @@ mod tests {
         let accounts = there(&dir);
         assert_eq!(ids(&accounts), ["claude", "claude@work", "codex", "codex@lab"], "a folder of some other program is not an account");
         let all = accounts.list();
-        assert_eq!(all[0].variable(), None, "the usual account starts the way it does in a terminal");
-        assert_eq!(all[1].variable(), Some(("CLAUDE_CONFIG_DIR", dir.path().join(".claude-work").as_path())));
-        assert_eq!(all[3].variable(), Some(("CODEX_HOME", dir.path().join(".codex-lab").as_path())));
+        assert_eq!(all[0].variable(), Some(("CLAUDE_CONFIG_DIR", None)), "a start-up file of the shell must not lead to another account");
+        assert_eq!(all[1].variable(), Some(("CLAUDE_CONFIG_DIR", Some(dir.path().join(".claude-work").as_path()))));
+        assert_eq!(all[3].variable(), Some(("CODEX_HOME", Some(dir.path().join(".codex-lab").as_path()))));
     }
 
     #[test]
-    fn the_usual_folder_is_not_listed_twice() {
+    fn the_folder_that_the_users_own_settings_name() {
         let dir = tempfile::tempdir().unwrap();
-        let work = dir.path().join(".claude-work");
+        let (work, moved) = (dir.path().join(".claude-work"), dir.path().join("settings/claude"));
         fs::create_dir(&work).unwrap();
         fs::write(work.join(".claude.json"), "{}").unwrap();
-        let accounts = Accounts::open(dir.path().join("accounts.json"), dir.path(), &work, &dir.path().join(".codex"));
-        assert_eq!(ids(&accounts), ["claude", "codex"]);
+        // It is one of the other accounts: both are there, and new agents use that one.
+        let mut accounts = there(&dir);
+        accounts.told(CLAUDE, None);
+        accounts.told(CLAUDE, Some("not/absolute".into()));
+        accounts.told(CLAUDE, Some(work.clone()));
+        let list = accounts.list();
+        assert_eq!(ids(&accounts), ["claude", "claude@work", "codex"]);
+        assert_eq!((list[0].variable(), accounts.chosen(&list, CLAUDE)), (Some(("CLAUDE_CONFIG_DIR", None)), Some(&list[1])));
+        accounts.choose(CLAUDE, "").unwrap();
+        assert_eq!(accounts.chosen(&list, CLAUDE), Some(&list[0]), "unless the user has chosen");
+        // Any other folder is where the usual account lives. What was heard first stays.
+        let mut accounts = there(&dir);
+        accounts.told(CLAUDE, Some(moved.clone()));
+        accounts.told(CLAUDE, Some("/elsewhere".into()));
+        assert_eq!(accounts.list()[0].variable(), Some(("CLAUDE_CONFIG_DIR", Some(moved.as_path()))));
+        assert_eq!(ids(&accounts), ["claude", "claude@work", "codex"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_names_for_one_folder_are_one_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let usual = dir.path().join(".claude");
+        fs::create_dir(&usual).unwrap();
+        fs::write(usual.join(".claude.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&usual, dir.path().join(".claude-same")).unwrap();
+        assert_eq!(ids(&there(&dir)), ["claude", "codex"]);
     }
 
     #[test]
@@ -224,6 +319,23 @@ mod tests {
         assert_eq!(accounts.choose(CLAUDE, "nobody"), Err("noAccount"));
         fs::remove_dir(&added.folder).unwrap();
         assert_eq!(chosen(&there(&dir), CLAUDE), "claude", "its folder is gone");
+    }
+
+    #[test]
+    fn a_conversation_that_was_moved_stays_with_its_new_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut accounts = there(&dir);
+        accounts.add(CLAUDE, "work").unwrap();
+        let list = accounts.list();
+        let to = |accounts: &Accounts, id: &str| accounts.moved_to(&list, CLAUDE, id).map(|a| a.name.clone());
+        accounts.moved("a", Some("work"));
+        accounts.moved("b", Some("gone"));
+        assert_eq!((to(&there(&dir), "a").as_deref(), to(&there(&dir), "b"), to(&there(&dir), "c")), (Some("work"), None, None), "also after a new start");
+        accounts.moved("a", None);
+        assert_eq!(to(&there(&dir), "a"), None);
+        (0..MOST_MOVED + 5).for_each(|i| accounts.saved.moved.push((format!("x{i}"), "work".into())));
+        accounts.moved("last", Some("work"));
+        assert_eq!((accounts.saved.moved.len(), to(&accounts, "last").as_deref(), to(&accounts, "x0")), (MOST_MOVED, Some("work"), None));
     }
 
     #[test]

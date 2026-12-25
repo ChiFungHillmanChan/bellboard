@@ -32,13 +32,13 @@ You also need at least one of the [tools below](#tools). When a new version is o
 
 ## Accounts and use
 
-- **How much is used:** the icon's menu and the window show the limits of your plans in Claude Code, Codex and Antigravity, and when they start again. On a Mac you can also have them beside the icon in the menu bar.
+- **How much is used:** the icon's menu and the window show the limits of your plans in Claude Code, Codex and Antigravity; the window also says when they start again. On a Mac you can have them beside the icon in the menu bar as well.
 - **Several accounts:** for Claude Code and Codex you can add another account, for example to keep work and private apart. Each has a folder of its own, such as `~/.claude-work`, through the tool's own setting for it: [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/authentication.md#log-in-with-multiple-accounts) or [`CODEX_HOME`](https://learn.chatgpt.com/docs/config-file/config-advanced). You sign in on the tool's own screen. Folders with such names that you have already are found.
-- **Changing accounts:** choose the account for new agents in the icon's menu or in the window, or for one agent when you open it. A Claude Code conversation can go on with another account, after you say yes.
+- **Changing accounts:** choose the account for new agents in the icon's menu or in the window, or for one agent when you open it. A Claude Code conversation can go on with another account, after you say yes, and stays with it. If you delete the folder of the account you chose, new agents get the usual one again.
 
 Bellboard never reads, copies or moves a sign-in, and never changes accounts by itself. Several accounts are not a way around a maker's limits; the terms of each maker apply.
 
-Claude Code tells its limits only to the sessions themselves, so its numbers appear after the first answer in a session that was opened in Bellboard.
+Claude Code tells its limits only to the sessions themselves, so its numbers appear after the first answer in a session that was opened in Bellboard. A project with a status line of its own gives none; on Windows that is also so when you have one yourself.
 
 ## On your phone
 

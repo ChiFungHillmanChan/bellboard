@@ -8,7 +8,7 @@
 //! No sign-in is ever read here. What a program does not say is not known, and shown as such.
 
 use crate::accounts::Account;
-use crate::cli::{answer_within, hide_console, stop};
+use crate::cli::{answer_within, behind, stop_all};
 use crate::tools::Programs;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -111,10 +111,10 @@ fn command(program: &Path, programs: &Programs, home: &Path, account: Option<&Ac
     let mut command = Command::new(program);
     command.args(args).current_dir(home).env("PATH", programs.path_for(program));
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    if let Some((name, folder)) = account.and_then(Account::variable) {
-        command.env(name, folder);
+    if let Some(account) = account {
+        account.tell(&mut command);
     }
-    hide_console(&mut command);
+    behind(&mut command);
     command
 }
 
@@ -168,7 +168,7 @@ pub fn ask_codex(codex: &Path, programs: &Programs, home: &Path, account: &Accou
         Some(())
     };
     let _ = talk();
-    stop(&mut child);
+    stop_all(&mut child);
     (usage != Usage::default()).then_some(usage)
 }
 
@@ -238,7 +238,7 @@ sleep 60
         std::fs::write(&codex, script).unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
         let programs = Programs::from_dirs(vec!["/usr/bin".into(), "/bin".into()]);
-        let account = Account { tool: crate::tools::CODEX, name: "lab".into(), folder: dir.path().join(".codex-lab") };
+        let account = Account { tool: crate::tools::CODEX, name: "lab".into(), folder: dir.path().join(".codex-lab"), told: false };
         let started = Instant::now();
         let usage = ask_codex(&codex, &programs, dir.path(), &account, 77).unwrap();
         assert_eq!(usage, Usage { signed_in: Some(true), plan: "pro".into(), email: ".codex-lab".into(), limits: vec![limit("", 300, 7.0, Some(9))], at: Some(77) });

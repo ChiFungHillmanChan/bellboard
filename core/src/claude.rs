@@ -9,7 +9,7 @@ use crate::subagents::{to_ms, SubagentFolder};
 use crate::tools::CLAUDE;
 use crate::transcript::{expected_transcript, read_tail, search_transcript};
 use crate::types::{Ask, Doing, Session, Source, Status};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -100,7 +100,9 @@ impl AgentAdapter for ClaudeAccounts {
             }
             sessions
         });
-        sessions.collect()
+        // Accounts can share a folder through a link, and then each of them finds the same agent.
+        let mut seen = HashSet::new();
+        sessions.filter(|s| (s.pid.is_none() && s.session_id.is_none()) || seen.insert((s.pid, s.session_id.clone(), s.job.clone()))).collect()
     }
 
     /// Of the usual account: another one that has never been used is nothing to be warned about.
@@ -267,6 +269,9 @@ mod tests {
         assert_eq!(seen, [("claude:s-1", "", None), ("claude@work:s-2", "work", Some(&began))], "it stays in the file where it began");
         accounts.lock().unwrap().pop();
         assert_eq!(keys(&a.list_sessions(NOW)), [("claude:s-1", Source::Files)], "its folder is gone");
+        // One that shares the folder of the usual one through a link.
+        accounts.lock().unwrap().push(account("same", &home));
+        assert_eq!(keys(&a.list_sessions(NOW)), [("claude:s-1", Source::Files)]);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::tools::Programs;
 use crate::types::{Session, Source};
 use serde_json::Value;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -33,64 +33,106 @@ pub fn run_claude_agents(claude: &Path, programs: &Programs, home: &Path, accoun
     let mut command = Command::new(claude);
     command.args(["agents", "--json"]).current_dir(home).env("PATH", programs.path_for(claude));
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    if let Some((name, folder)) = account.variable() {
-        command.env(name, folder);
-    }
-    hide_console(&mut command);
+    account.tell(&mut command);
+    behind(&mut command);
     match answer_within(command, TIMEOUT)? {
         (true, text) => Ok(text),
         (false, _) => Err("`claude agents --json` failed".into()),
     }
 }
 
-/// The PATH the user has in a terminal. macOS gives apps a much shorter one.
+/// What the user has in a terminal, and an app does not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shell {
+    /// macOS gives apps a much shorter one.
+    pub path: String,
+    /// The folders that their start-up files name for Claude Code and for Codex.
+    pub claude: Option<PathBuf>,
+    pub codex: Option<PathBuf>,
+}
+
 #[cfg(unix)]
-pub fn login_shell_path() -> Option<String> {
+pub fn login_shell() -> Option<Shell> {
+    // Nothing else of their environment comes in here: there can be passwords in it.
+    const ASK: &str = r#"printf '\n@PATH@%s\n' "$PATH"; /usr/bin/env | /usr/bin/grep -E '^(CLAUDE_CONFIG_DIR|CODEX_HOME)='; printf '@END@\n'"#;
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
     let mut command = Command::new(shell);
-    command.args(["-ilc", "printf '\\n@PATH@%s\\n' \"$PATH\""]);
-    path_from(command, TIMEOUT)
+    command.args(["-ilc", ASK]);
+    shell_from(command, TIMEOUT)
 }
 
 /// Start-up files may print things of their own, and may leave a program running that keeps
-/// the output open: the answer is complete with its own line.
+/// the output open: the answer is complete with its last line.
 #[cfg(unix)]
-fn path_from(mut command: Command, timeout: Duration) -> Option<String> {
+fn shell_from(mut command: Command, timeout: Duration) -> Option<Shell> {
     use std::io::{BufRead, BufReader};
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let lines = BufReader::new(child.stdout.take()?).lines();
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let path = lines.map_while(Result::ok).find_map(|line| line.strip_prefix("@PATH@").map(str::to_string));
-        let _ = send.send(path);
+        let mut shell: Option<Shell> = None;
+        for line in lines.map_while(Result::ok) {
+            if let Some(path) = line.strip_prefix("@PATH@") {
+                shell = Some(Shell { path: path.into(), ..Shell::default() });
+            }
+            let Some(shell) = &mut shell else { continue };
+            let folder = |name: &str| line.strip_prefix(name).filter(|f| !f.is_empty()).map(PathBuf::from);
+            shell.claude = shell.claude.take().or_else(|| folder("CLAUDE_CONFIG_DIR="));
+            shell.codex = shell.codex.take().or_else(|| folder("CODEX_HOME="));
+            if line == "@END@" {
+                break;
+            }
+        }
+        let _ = send.send(shell);
     });
-    let path = receive.recv_timeout(timeout).ok().flatten();
+    let shell = receive.recv_timeout(timeout).ok().flatten();
     stop(&mut child);
-    path
+    shell
 }
 #[cfg(not(unix))]
-pub fn login_shell_path() -> Option<String> {
+pub fn login_shell() -> Option<Shell> {
     None
 }
 
-/// Without this a black console window would flash up on Windows every 30 seconds.
+/// For a tool that is only asked something. Without this a black console window would flash up on
+/// Windows every 30 seconds. Elsewhere it gets a group of its own, for `stop_all`.
 #[cfg(windows)]
-pub(crate) fn hide_console(command: &mut Command) {
+pub(crate) fn behind(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 #[cfg(not(windows))]
-pub(crate) fn hide_console(_: &mut Command) {}
+pub(crate) fn behind(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: allowed between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+}
 
-pub(crate) fn stop(child: &mut Child) {
+/// Ends a tool that was started `behind`, and what it has started itself: an npm install is node
+/// running the real program.
+pub(crate) fn stop_all(child: &mut Child) {
+    // SAFETY: nobody has waited for the child yet, so the number is still its own.
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    stop(child);
+}
+
+fn stop(child: &mut Child) {
     // An npm install on Windows is cmd.exe running node: end both, not only cmd.exe.
     #[cfg(windows)]
     {
         let mut kill = Command::new("taskkill");
         kill.args(["/T", "/F", "/PID", &child.id().to_string()]);
         kill.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        hide_console(&mut kill);
+        behind(&mut kill);
         let _ = kill.status();
     }
     let _ = child.kill();
@@ -114,7 +156,7 @@ pub(crate) fn answer_within(mut command: Command, timeout: Duration) -> Result<(
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => {
-                stop(&mut child);
+                stop_all(&mut child);
                 return Err(format!("{name} did not answer within {} s", timeout.as_secs()));
             }
         }
@@ -136,7 +178,7 @@ pub struct CliState {
 /// One `CliSource` for each account.
 pub struct Clis {
     make: Box<dyn Fn(&Account) -> RunCli + Send + Sync>,
-    open: Mutex<HashMap<String, Arc<CliSource>>>,
+    open: Mutex<HashMap<String, (Account, Arc<CliSource>)>>,
 }
 
 impl Clis {
@@ -146,7 +188,10 @@ impl Clis {
 
     pub fn of(&self, account: &Account) -> Arc<CliSource> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        open.entry(account.id()).or_insert_with(|| Arc::new(CliSource::new((self.make)(account)))).clone()
+        // Its folder can turn out to be another one.
+        open.retain(|_, (of, _)| of.id() != account.id() || of == account);
+        let (_, source) = open.entry(account.id()).or_insert_with(|| (account.clone(), Arc::new(CliSource::new((self.make)(account)))));
+        source.clone()
     }
 }
 
@@ -206,9 +251,19 @@ mod tests {
             answer_within(c, Duration::from_millis(ms))
         };
         assert_eq!(sh("printf '[]'", 5_000), Ok((true, "[]".into())));
-        assert!(login_shell_path().is_some_and(|path| path.contains("/usr/bin")));
+        assert!(login_shell().is_some_and(|shell| shell.path.contains("/usr/bin")));
         assert_eq!(sh("printf no; exit 3", 5_000), Ok((false, "no".into())));
         assert!(sh("exec sleep 5", 200).unwrap_err().contains("did not answer"));
+        // One that hangs ends with everything it has started.
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("pid");
+        let mut npm = Command::new("/bin/sh");
+        npm.arg("-c").arg(format!("sleep 30 & echo $! > '{}'; wait", note.display())).stdout(Stdio::piped());
+        behind(&mut npm);
+        assert!(answer_within(npm, Duration::from_millis(400)).is_err());
+        let below: u32 = std::fs::read_to_string(note).unwrap().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!crate::procs::running(&[below]).contains_key(&below), "{below} is still there");
         // More output than a pipe holds must not hang.
         assert_eq!(sh("head -c 300000 /dev/zero | tr '\\0' x", 5_000).unwrap().1.len(), 300_000);
         assert!(run_claude_agents(Path::new("/nope/claude"), &Programs::default(), Path::new("/"), &crate::testkit::usual(crate::tools::CLAUDE)).unwrap_err().contains("could not start"));
@@ -218,9 +273,9 @@ mod tests {
     #[test]
     fn the_shells_path_does_not_wait_for_what_start_up_files_leave_running() {
         let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", "echo welcome; sleep 5 & printf '\\n@PATH@/a:/b c\\n'"]);
+        shell.args(["-c", "echo CODEX_HOME=/no; sleep 5 & printf '\\n@PATH@/a:/b c\\nCLAUDE_CONFIG_DIR=/x y\\nCODEX_HOME=\\n@END@\\n'"]);
         let started = Instant::now();
-        assert_eq!(path_from(shell, Duration::from_secs(4)).as_deref(), Some("/a:/b c"));
+        assert_eq!(shell_from(shell, Duration::from_secs(4)), Some(Shell { path: "/a:/b c".into(), claude: Some("/x y".into()), codex: None }));
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

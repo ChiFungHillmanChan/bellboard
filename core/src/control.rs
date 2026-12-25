@@ -41,7 +41,7 @@ fn signal(pid: u32, force: bool) {
 fn signal(pid: u32, _force: bool) {
     let mut command = Command::new("taskkill");
     command.args(["/T", "/F", "/PID", &pid.to_string()]);
-    crate::cli::hide_console(&mut command);
+    crate::cli::behind(&mut command);
     let _ = command.output();
 }
 
@@ -61,11 +61,9 @@ pub fn background(what: Background, claude: &Path, programs: &Programs, home: &P
     }
     let mut command = Command::new(claude);
     command.args([if what == Background::Stop { "stop" } else { "rm" }, job]).current_dir(home).env("PATH", programs.path_for(claude));
-    if let Some((name, folder)) = account.variable() {
-        command.env(name, folder);
-    }
+    account.tell(&mut command);
     command.stdin(std::process::Stdio::null());
-    crate::cli::hide_console(&mut command);
+    crate::cli::behind(&mut command);
     let out = command.output().map_err(|e| e.to_string())?;
     if out.status.success() {
         return Ok(());

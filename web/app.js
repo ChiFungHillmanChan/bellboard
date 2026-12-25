@@ -607,11 +607,12 @@ function renderNewer() {
 async function update() {
   if (!newer || newer.percent !== null) return;
   failure = null;
-  for (const end of [false, true]) {
+  // Asked again when more agents were started while the new version was on its way.
+  for (let end = false; ; end = true) {
     try {
       return await invoke("update_now", { end });
     } catch (error) {
-      if (error !== "agentsRun" || end) {
+      if (error !== "agentsRun") {
         failure = reason(error);
         return render();
       }

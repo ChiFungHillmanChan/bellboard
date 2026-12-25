@@ -17,7 +17,8 @@ key=${BELLBOARD_UPDATE_KEY:-$HOME/.tauri/bellboard.key}
 stop() { echo "stopped: $1" >&2; exit 1; }
 # Another project's key can be in the environment. Only the file above is ever used.
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PATH TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-sign() { ${BELLBOARD_TAURI:-npx @tauri-apps/cli@2} signer sign -f "$key" -p "" "$1" >/dev/null; }
+# The same version as in the build: a newer one that nobody has looked at must not see the key.
+sign() { ${BELLBOARD_TAURI:-npx --yes @tauri-apps/cli@2.10.1} signer sign -f "$key" -p "" "$1" >/dev/null; }
 
 [ -z "$(git status --porcelain)" ] || stop "there are changes that are not committed"
 [ "$(gh run view "$run" --json headSha,conclusion --jq '.headSha + " " + .conclusion')" = "$commit success" ] || stop "run $run is not a green build of $commit"
@@ -25,7 +26,7 @@ grep -q "^## $version\$" CHANGELOG.md || stop "CHANGELOG.md says nothing about $
 xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1 || stop "the notary profile '$profile' cannot be read; is this Mac unlocked?"
 identity=$(security find-identity -v -p codesigning | sed -n 's/.*) \([0-9A-F]\{40\}\) "Developer ID Application.*/\1/p' | head -1)
 [ -n "$identity" ] || stop "no Developer ID Application certificate"
-[ -f "$key" ] || stop "no key for updates at $key"
+[ -s "$key" ] && [ -s "$key.pub" ] || stop "no key for updates at $key and $key.pub"
 [ "$(cat "$key.pub")" = "$(node -p 'require("./app/tauri.conf.json").plugins.updater.pubkey')" ] || stop "the key for updates is not the one in app/tauri.conf.json"
 
 out=target/release-$version-$run

@@ -8,9 +8,8 @@
 use crate::usage::{claude_limits, Limit};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 /// The first argument with which this app is a status line instead of a window.
 pub const WORD: &str = "status-line";
@@ -52,6 +51,23 @@ fn quoted(path: &str) -> Option<String> {
     Some(format!("'{}'", path.replace('\'', r"'\''")))
 }
 
+/// The limits in `notes` belong to whoever is signed in to that account. Once that is someone
+/// else, they go. Whose they were is kept only as a number that says nothing by itself.
+pub fn signed_in(notes: &Path, email: &str) {
+    let who = email.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    let (who, file) = (format!("{who:016x}"), notes.with_extension("who"));
+    let before = fs::read_to_string(&file).ok();
+    if before.as_ref() == Some(&who) {
+        return;
+    }
+    // Without anyone before, they come from the session in which this person has just signed in.
+    if before.is_some() {
+        let _ = fs::remove_file(notes);
+    }
+    let _ = notes.parent().map(fs::create_dir_all);
+    let _ = fs::write(file, who);
+}
+
 /// What the limits were, and when, in milliseconds.
 pub fn read(notes: &Path) -> Option<(i64, Vec<Limit>)> {
     let v = read_json(notes)?;
@@ -66,12 +82,17 @@ pub fn run(args: impl Iterator<Item = std::ffi::OsString>, now: i64) -> i32 {
     let _ = std::io::stdin().take(MOST).read_to_end(&mut said);
     write_down(&said, notes, now);
     let line = read_json(own).and_then(|v| v["statusLine"]["command"].as_str().map(str::to_string));
-    line.map_or(0, |line| show(&line, &said))
+    line.map_or(0, |line| go_on_as(&line, &said))
 }
 
 fn write_down(said: &[u8], notes: &Path, now: i64) -> Option<()> {
     let v: Value = serde_json::from_slice(said).ok()?;
-    let limits = v.get("rate_limits").filter(|l| !claude_limits(l).is_empty())?;
+    let known = |name: &&str| v["rate_limits"][*name]["used_percentage"].is_number();
+    let limit = |name: &str| (name.to_string(), json!({ "used_percentage": v["rate_limits"][name]["used_percentage"], "resets_at": v["rate_limits"][name]["resets_at"].as_i64() }));
+    let limits: serde_json::Map<String, Value> = ["five_hour", "seven_day"].iter().filter(|name| known(name)).map(|name| limit(name)).collect();
+    if limits.is_empty() {
+        return None;
+    }
     fs::create_dir_all(notes.parent()?).ok()?;
     // Two sessions can do this at the same moment.
     let draft = notes.with_extension(format!("{}.new", std::process::id()));
@@ -79,21 +100,43 @@ fn write_down(said: &[u8], notes: &Path, now: i64) -> Option<()> {
     fs::rename(&draft, notes).ok()
 }
 
-/// The user's own status line, with the same input, straight to the same output.
-fn show(line: &str, said: &[u8]) -> i32 {
-    let child = Command::new("/bin/sh").arg("-c").arg(line).stdin(Stdio::piped()).spawn();
-    let Ok(mut child) = child else { return 1 };
-    if let Some(mut input) = child.stdin.take() {
-        let _ = input.write_all(said); // one that does not read it ends early, and that is fine
+/// Becomes the user's own status line, with the same input and the same output. It takes the place
+/// of this program, so whatever ends this one ends theirs too.
+#[cfg(unix)]
+fn go_on_as(line: &str, said: &[u8]) -> i32 {
+    use std::os::unix::process::CommandExt;
+    if let Ok(mut command) = users_own(line, said) {
+        let _failed = command.exec();
     }
-    child.wait().ok().and_then(|status| status.code()).unwrap_or(1)
+    1
+}
+/// It was not there when the session began: `setting` leaves such a session alone on Windows.
+#[cfg(not(unix))]
+fn go_on_as(_: &str, _: &[u8]) -> i32 {
+    0
+}
+
+#[cfg(unix)]
+fn users_own(line: &str, said: &[u8]) -> std::io::Result<std::process::Command> {
+    use std::io::{Seek, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    // From a file without a name: nobody has to stay to pass it on, and nothing is left behind.
+    let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let path = std::env::temp_dir().join(format!("bellboard-{}-{time}", std::process::id()));
+    let mut input = fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+    fs::remove_file(&path)?;
+    input.write_all(said)?;
+    input.rewind()?;
+    let mut command = std::process::Command::new("/bin/sh");
+    command.arg("-c").arg(line).stdin(input);
+    Ok(command)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SAID: &str = r#"{"session_id":"s","rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1800000000}},"cost":{"total_cost_usd":1}}"#;
+    const SAID: &str = r#"{"session_id":"s","rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1800000000,"by":"cost"},"seven_day":{},"cost":7},"cost":{"total_cost_usd":1}}"#;
 
     #[test]
     fn only_the_limits_are_written_down() {
@@ -133,8 +176,27 @@ mod tests {
     fn the_users_own_line_gets_the_same_words() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
-        assert_eq!(show(&format!("cat > '{}'; exit 3", out.display()), SAID.as_bytes()), 3);
+        let run = |line: &str, said: &[u8]| users_own(line, said).unwrap().status().unwrap().code();
+        assert_eq!(run(&format!("cat > '{}'; exit 3", out.display()), SAID.as_bytes()), Some(3));
         assert_eq!(fs::read_to_string(out).unwrap(), SAID);
-        assert_eq!(show("true", &vec![b'x'; 300_000]), 0, "one that reads nothing");
+        assert_eq!(run("true", &vec![b'x'; 300_000]), Some(0), "one that reads nothing");
+    }
+
+    #[test]
+    fn someone_else_signs_in_to_the_same_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("usage/claude-lab.json");
+        // A new account: the first answer comes before this app has asked who it is.
+        write_down(SAID.as_bytes(), &notes, 5).unwrap();
+        signed_in(&notes, "ann@example.com");
+        assert_eq!(read(&notes).unwrap().0, 5);
+        signed_in(&notes, "ann@example.com");
+        assert!(read(&notes).is_some());
+        signed_in(&notes, "bob@example.com");
+        assert_eq!(read(&notes), None, "these were not Bob's");
+        write_down(SAID.as_bytes(), &notes, 9).unwrap();
+        signed_in(&notes, "bob@example.com");
+        assert_eq!(read(&notes).unwrap().0, 9);
+        assert!(!fs::read_to_string(notes.with_extension("who")).unwrap().contains("bob"));
     }
 }

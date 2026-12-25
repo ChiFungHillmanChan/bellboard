@@ -1,7 +1,7 @@
 //! Conversations from before, to find one again and go on with it. Only their files are read:
 //! the end of each for its name, never the whole of it.
 
-use crate::accounts::Account;
+use crate::accounts::{real, Account};
 use crate::antigravity;
 use crate::codex;
 use crate::others::{stamp, Stamp};
@@ -57,12 +57,16 @@ impl History {
         let inside = |dirs: Vec<PathBuf>| -> Vec<PathBuf> { dirs.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()).map(|e| e.path()).collect() };
         let mut names = HashMap::new();
         let mut files: Vec<(&Account, PathBuf, Stamp)> = vec![];
+        // Accounts can share their conversations through a link. Those are listed once.
+        let mut roots = HashSet::new();
         for account in accounts {
+            let root = account.folder.join(if account.tool == CLAUDE { "projects" } else { "sessions" });
+            let first = roots.insert(real(&root));
             let paths = match account.tool {
-                CLAUDE => inside(inside(vec![account.folder.join("projects")])),
+                CLAUDE if first => inside(inside(vec![root])),
                 CODEX => {
                     names.extend(codex_names(&account.folder.join("session_index.jsonl")));
-                    inside(inside(inside(inside(vec![account.folder.join("sessions")]))))
+                    if first { inside(inside(inside(inside(vec![root])))) } else { continue }
                 }
                 _ => continue,
             };
@@ -221,6 +225,16 @@ mod tests {
         written(&usual, 5);
         home.write("work/projects/-w/s-1.jsonl", &[at(user_text("hi again"), "/w")]);
         assert_eq!(home.list(), [row("past:claude@work:s-1", "hi again", "/w"), row("past:claude:s-1", "hi", "/w")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accounts_that_share_their_conversations_through_a_link() {
+        let mut home = Home::new();
+        home.fake.transcript("/w", "s-1", &[at(user_text("hi"), "/w")]);
+        fs::create_dir(home.rest.path().join("work")).unwrap();
+        std::os::unix::fs::symlink(home.fake.claude_dir.join("projects"), home.rest.path().join("work/projects")).unwrap();
+        assert_eq!(home.list(), [row("past:claude:s-1", "hi", "/w")]);
     }
 
     #[test]
