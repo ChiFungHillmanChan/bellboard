@@ -161,15 +161,27 @@ try {
 
   const menu = "Would you like to run the following command?\\n\\n $ rm -rf dist\\n\\n› 1. Yes, proceed (y)\\n  2. No, and tell Codex what to do differently (esc)\\n\\n Press enter to confirm or esc to cancel";
   const codex = (number, kind = "permission") => `push({ id: "C", tool: "codex", terminal: 1, status: "waiting", says: { state: "blocked", need: "${kind}", text: "", number: ${number} } })`;
+  const another = `show(0, "\\u001b[2J\\u001b[HWould you like to run the following command?\\n $ git push --force\\n\\n› 1. Yes, proceed (y)\\n  2. No (esc)\\n\\n Press enter to confirm or esc to cancel")`;
   await scene("the menu of Codex is answered from the card, once, and only while it is there", async () => {
     await run(`push({ id: "C", job: "c", tool: "codex" }); await bring(0); show(0, "${menu}"); await wait(50); ${codex(4)}; await wait(700)`);
     assert.match(await run(`return $$(".ask .request")[0].textContent`), /rm -rf dist/);
     await click(".ask .choice", 2);
     assert.deepEqual(await called("pick"), [{ key: "claude:C", number: 4, choice: 1 }]);
-    await run(`${codex(6)}; await wait(700); show(0, "\\u001b[2J\\u001b[HWould you like to run the following command?\\n $ git push --force\\n\\n› 1. Yes, proceed (y)\\n  2. No (esc)\\n\\n Press enter to confirm or esc to cancel"); await wait(60)`);
+    // `hidden` stops the redraw of every second, so the card is still the old one.
+    await run(`${codex(6)}; await wait(700); Object.defineProperty(document, "hidden", { value: true, configurable: true }); ${another}; await wait(60)`);
     await click(".ask .choice");
     assert.equal((await called("pick")).length, 1, "the screen has changed since it was read");
     assert.match(await run(`return $$("#side-error")[0].textContent`), /no answer was sent/);
+  });
+
+  await scene("a menu that changes under the pointer is not answered by the click that was meant for the old one", async () => {
+    await run(`push({ id: "C", job: "c", tool: "codex" }); await bring(0); show(0, "${menu}"); await wait(50); ${codex(4)}; await wait(700); ${another}; await wait(60); ${codex(4)}`);
+    assert.match(await run(`return $$(".ask .request")[0].textContent`), /git push --force/);
+    await click(".ask .choice");
+    assert.deepEqual(await called("pick"), []);
+    await run(`await wait(700)`);
+    await click(".ask .choice");
+    assert.equal((await called("pick")).length, 1, "once it can have been read, it works");
   });
 
   await scene("a question that cannot be read has no buttons, only the way to its terminal", async () => {

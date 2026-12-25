@@ -151,6 +151,10 @@ async function answer(s, choice) {
   await invoke("answer", { key: s.key, ask: s.ask.id, choice }).catch((error) => { sent.delete(s.ask.id); fail(s.key, error); });
 }
 
+/** The menu on the screen of an agent that waits. Codex takes the number at once. Other menus may
+ *  not, so those are answered in the terminal. */
+const menuFor = (s) => (s.tool === "codex" && s.terminal && s.says && !s.ask ? menuOn(s.terminal) : null);
+
 /** Presses a number in the menu that is on the terminal's screen, if it is still the same one. */
 async function pick(s, menu, choice) {
   trouble = null;
@@ -180,8 +184,7 @@ function updateAsk(node, s) {
   const here = Boolean(s.terminal);
   put(p.what, ask?.kind === "permission" ? t("ask.permission", ask.tool) : ask ? "" : says?.need ? t(`ask.need.${says.need}`) : t(here ? "ask.otherHere" : "ask.other"));
   put(p.wait, s.since ? t("waitingFor", span(Date.now() - s.since)) : "");
-  // Codex takes the number at once. Other menus may not, so those are answered in the terminal.
-  const menu = here && !ask && says && s.tool === "codex" ? menuOn(s.terminal) : null;
+  const menu = menuFor(s);
   const direct = here && ask?.simple;
   // Built again only when it asks something else, so a button is never replaced under the mouse.
   const now = JSON.stringify([ask ?? [says, menu, s.doing?.text], here, lang, s.pid]);
@@ -439,7 +442,7 @@ function render() {
   for (const node of document.querySelectorAll("[data-label]")) { node.title = t(node.dataset.label); node.setAttribute("aria-label", node.title); }
   // Who has waited longest comes first, and a new one never pushes the others down.
   const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
-  const cards = JSON.stringify([notice, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, s.doing?.text], s.terminal])]);
+  const cards = JSON.stringify([notice, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal])]);
   if (settle.shown !== cards) Object.assign(settle, { shown: cards, until: performance.now() + 600 });
   for (const id of sent.keys()) if (!all.some((s) => askId(s) === id)) sent.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
