@@ -235,6 +235,17 @@ try {
     assert.equal(await run(`$$(".tool input")[1].click(); await wait(50); return $$("#phone-check")[0].hidden`), true, "Codex has its own way");
   });
 
+  await scene("the phone command is sent only when it stands alone", async () => {
+    const turnOn = async (line) => {
+      await run(`calls.length = 0; push({ id: "A", terminal: 1 }); replies.to_phone = async ({ step }) => { if (step === "type") show(0, "\\u001b[2J\\u001b[H> old\\n${line}/remote-control"); }; await wait(50); $$("#side-phone")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await wait(2600)`);
+      return (await called("to_phone")).map((c) => c.step);
+    };
+    await run(`push({ id: "A", job: "a" }); await bring(0)`);
+    assert.deepEqual(await turnOn("❯ delete the old"), ["type", "undo"]);
+    assert.match(await run(`return $$("#side-error")[0].textContent`), /nothing was sent/);
+    assert.deepEqual(await turnOn("❯ "), ["type", "enter"]);
+  });
+
   await scene("text from a session is never HTML", async () => {
     const seen = await run(`const x = "<img src=x onerror=window.hacked=1><b>hi</b>";
       replies.talk = async () => [[1, 1], [{ who: "you", text: x, at: 1 }, { who: "agent", text: "a\\n\`\`\`\\n" + x + "\\n\`\`\`", at: 2 }, { who: "tool", text: x, at: 3 }]];

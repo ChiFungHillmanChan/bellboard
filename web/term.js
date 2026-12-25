@@ -1,7 +1,7 @@
 // The terminals inside this window. Each one shows a real program that runs in a real terminal
 // on the Rust side; here are only its picture and its keys.
 import { $, el } from "./dom.js";
-import { menuOf, screenHas } from "./format.js";
+import { menuOf, promptHas, screenHas } from "./format.js";
 
 const { invoke, Channel } = window.__TAURI__.core;
 const mac = navigator.userAgent.includes("Macintosh");
@@ -106,3 +106,4 @@ function screen(id) {
 export const onScreen = (id, text) => screenHas(screen(id).join("\n"), text);
 
 export const menuOn = (id) => menuOf(screen(id));
+export const typedAlone = (id, text) => promptHas(screen(id), text);

@@ -86,12 +86,14 @@ jobs:
           Start-Sleep 3
           if ($app.HasExited) { throw "the window closed without a question" }
           Save-Screen windows-closing
+          $null = (New-Object -ComObject WScript.Shell).AppActivate($app.Id)
+          Start-Sleep 1
           [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
           Start-Sleep 3
+          Save-Screen windows-background
           $app.Refresh()
           if ($app.HasExited) { throw "it did not stay in the background" }
           if ($app.MainWindowHandle -ne 0) { throw "the window is still there" }
-          Save-Screen windows-background
           # Opened again: the second one ends, and the window of the first is back.
           $again = Start-Process -FilePath target\release\bellboard.exe -PassThru
           if (-not $again.WaitForExit(8000)) { throw "two are running" }

@@ -2,7 +2,7 @@
 //! is closed, so agents can go on and still be heard.
 
 use crate::words::Words;
-use crate::{bring_up, Hub};
+use crate::{bring_up, lock, Hub};
 use bellboard_core::transcript::one_line;
 use bellboard_core::types::{Lamp, Session, Snapshot};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -29,17 +29,28 @@ pub fn make<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             }
         }
     });
-    tray.menu(&menu(app, &app.state::<Hub>().words(), &[], 0)?).build(app)?;
+    let words = app.state::<Hub>().words();
+    tray.menu(&menu(app, &words, &lines(&words, &[], 0))?).build(app)?;
     Ok(())
 }
+
+/// The language, and each line: what it does when it is chosen, and its words.
+pub type Shown = (Words, Vec<(Option<String>, String)>);
 
 pub fn update<R: Runtime>(app: &AppHandle<R>, words: &Words, snapshot: &Snapshot) {
     let Some(tray) = app.tray_by_id(ID) else { return };
     let mut waiting: Vec<&Session> = snapshot.groups.iter().flat_map(|g| &g.sessions).filter(|s| s.lamp() == Lamp::Waiting).collect();
     waiting.sort_by_key(|s| s.since.unwrap_or(0));
-    if let Ok(menu) = menu(app, words, &waiting, snapshot.counts.working) {
+    // Only when it has changed: a new menu closes the one that the user has open.
+    let shown = Some((*words, lines(words, &waiting, snapshot.counts.working)));
+    let hub = app.state::<Hub>();
+    if *lock(&hub.menu) == shown {
+        return;
+    }
+    if let Some(Ok(menu)) = shown.as_ref().map(|(words, lines)| menu(app, words, lines)) {
         let _ = tray.set_menu(Some(menu));
     }
+    *lock(&hub.menu) = shown;
     let _ = tray.set_tooltip(Some(format!("Bellboard: {}", words.waiting(waiting.len()))));
     if cfg!(target_os = "macos") {
         let _ = tray.set_title((!waiting.is_empty()).then(|| waiting.len().to_string()));
@@ -48,17 +59,26 @@ pub fn update<R: Runtime>(app: &AppHandle<R>, words: &Words, snapshot: &Snapshot
     }
 }
 
-fn menu<R: Runtime>(app: &AppHandle<R>, words: &Words, waiting: &[&Session], working: usize) -> tauri::Result<Menu<R>> {
-    let menu = Menu::new(app)?;
-    let note = |text: String| MenuItem::new(app, text, false, None::<&str>);
-    menu.append(&note(words.waiting(waiting.len()))?)?;
+fn lines(words: &Words, waiting: &[&Session], working: usize) -> Vec<(Option<String>, String)> {
+    let mut lines = vec![(None, words.waiting(waiting.len()))];
     for s in waiting.iter().take(LONGEST_LIST) {
         // "&" marks a shortcut in a menu, so a real one is written twice.
-        let label = format!("{}   {}", words.name(&s.name, &s.cwd, s.tool), s.ask_line()).replace('&', "&&");
-        menu.append(&MenuItem::with_id(app, format!("{GO}{}", s.key), one_line(&label, 70), true, None::<&str>)?)?;
+        let label = format!("{}   {}", words.name(&s.name, &s.cwd, s.tool), s.ask_line());
+        lines.push((Some(format!("{GO}{}", s.key)), one_line(&label, 70).replace('&', "&&")));
     }
     if working > 0 {
-        menu.append(&note(words.working(working))?)?;
+        lines.push((None, words.working(working)));
+    }
+    lines
+}
+
+fn menu<R: Runtime>(app: &AppHandle<R>, words: &Words, lines: &[(Option<String>, String)]) -> tauri::Result<Menu<R>> {
+    let menu = Menu::new(app)?;
+    for (id, text) in lines {
+        match id {
+            Some(id) => menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?,
+            None => menu.append(&MenuItem::new(app, text, false, None::<&str>)?)?,
+        }
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "open", words.open(), true, None::<&str>)?)?;

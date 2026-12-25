@@ -26,8 +26,10 @@ sleep 60
 "#;
 
 /// Reports its state the way the real one does: it asks, and the first key is the answer.
+/// One that goes on with an older conversation only rings the bell, like tools that do not report.
 const CODEX_STAND_IN: &str = r#"#!/bin/sh
 stty -icanon -echo
+[ "$1" = resume ] && printf '\a' && dd bs=1 count=1 2>/dev/null > "$CODEX_HOME/bell" && sleep 60
 printf '\033]7501;state=blocked:app=codex:kind=permission\033\\'
 dd bs=1 count=1 2>/dev/null > "$CODEX_HOME/key"
 printf '\033]7501;state=working:app=codex\033\\'
@@ -87,6 +89,7 @@ fn open_answer_and_stop() {
     let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
     start(&mut app).unwrap();
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    let nothing_runs = || lock(&app.state::<Hub>().terminals).1.is_empty().then_some(());
     let find = |key: &str| {
         let state = call(&window, "get_state", json!({})).unwrap();
         let groups = state[0]["groups"].as_array().cloned().unwrap_or_default();
@@ -121,12 +124,17 @@ fn open_answer_and_stop() {
     let args = format!("--settings {}\n", base.join("data").join("claude-session.json").display());
     assert_eq!(fs::read_to_string(config.join("args")).unwrap(), args, "nothing else is added to the command");
 
+    assert!(may_quit(app.handle()), "without a page nobody can be asked, and the app must not be stuck");
+    call(&window, "page_language", json!({ "zh": false })).unwrap();
     assert!(!may_quit(app.handle()), "an agent is running in this window");
+    call(&window, "heard", json!({})).unwrap();
     let stop = |key: &str, remove: bool| call(&window, "stop", json!({ "key": key, "remove": remove, "force": false, "window": false }));
     assert_eq!(stop("claude:s1", true), Err(json!("changed")), "the user agreed to something else");
-    assert!(!may_quit(app.handle()));
+    assert!(nothing_runs().is_none());
+    std::thread::sleep(PAGE_ANSWERS + Duration::from_millis(500));
+    assert!(lock(&app.state::<Hub>().page).is_some(), "the page has answered, so it is left alone");
     stop("claude:s1", false).unwrap();
-    until("the terminal is gone", || may_quit(app.handle()).then_some(()));
+    until("the terminal is gone", nothing_runs);
     until("the session is off the board", || find("claude:s1").is_none().then_some(()));
 
     until("the stalled one is on the board", || find("claude:old"));
@@ -166,7 +174,7 @@ fn open_answer_and_stop() {
     until("it goes on", || codex().filter(|s| s["status"] == "busy"));
     assert_eq!(fs::read_to_string(base.join("codex/key")).unwrap(), "2");
     call(&window, "terminal_close", json!({ "id": id })).unwrap();
-    until("Codex has ended", || may_quit(app.handle()).then_some(()));
+    until("Codex has ended", nothing_runs);
 
     // A conversation from before, once it is not open any more.
     fs::remove_file(config.join("args")).unwrap();
@@ -181,7 +189,34 @@ fn open_answer_and_stop() {
     let args = until("it starts", || fs::read_to_string(config.join("args")).ok().filter(|a| a.ends_with('\n')));
     assert!(args.ends_with(" --resume old-1\n"), "{args}");
     call(&window, "terminal_close", json!({ "id": id })).unwrap();
-    until("it has ended", || may_quit(app.handle()).then_some(()));
+    until("it has ended", nothing_runs);
+
+    // The same one twice: the board does not know its id yet, and two programs must not write it.
+    let day = base.join("codex/sessions/2026/12/20");
+    fs::create_dir_all(&day).unwrap();
+    let meta = json!({ "timestamp": "2026-12-20T10:00:00Z", "type": "session_meta", "payload": { "id": "old-2", "session_id": "old-2", "timestamp": "2026-12-20T10:00:00Z", "cwd": work, "source": "cli" } });
+    let said = json!({ "type": "event_msg", "payload": { "type": "item_completed", "item": { "type": "UserMessage", "content": [{ "text": "hello" }] } } });
+    fs::write(day.join("rollout-old-2.jsonl"), format!("{meta}\n{said}\n")).unwrap();
+    call(&window, "past", json!({})).unwrap();
+    let again = json!({ "continue": { "key": "past:codex:old-2" } });
+    let id = open(again.clone()).unwrap();
+    assert_eq!(open(again.clone()), Err(json!("isOpen")));
+    // It rings its bell only, so an answer from here has to end the call.
+    let codex = || {
+        let state = call(&window, "get_state", json!({})).unwrap();
+        let groups = state[0]["groups"].as_array().cloned().unwrap_or_default();
+        groups.iter().flat_map(|g| g["sessions"].as_array().unwrap().clone()).find(|s| s["terminal"] == id)
+    };
+    let rings = until("it rings", || codex().filter(|s| s["status"] == "waiting"));
+    call(&window, "pick", json!({ "key": rings["key"], "number": rings["says"]["number"], "choice": 1 })).unwrap();
+    until("the key arrives", || fs::read_to_string(base.join("codex/bell")).ok().filter(|k| k == "1"));
+    until("it does not wait any more", || codex().filter(|s| s["status"] != "waiting"));
+    call(&window, "terminal_close", json!({ "id": id })).unwrap();
+    until("it has ended", nothing_runs);
+    // The board needs a moment to see that it has ended, and says no until then.
+    let id = until("it opens again", || open(again.clone()).map_err(|e| assert_eq!(e, json!("isOpen"))).ok());
+    call(&window, "terminal_close", json!({ "id": id })).unwrap();
+    until("it has ended", nothing_runs);
 
     // The phone: a word for the tool itself at the start, and its own command later.
     call(&window, "set_settings", json!({ "patch": { "refreshMs": 1000 } })).unwrap();
@@ -190,12 +225,19 @@ fn open_answer_and_stop() {
     let args = until("it starts", || fs::read_to_string(config.join("args")).ok().filter(|a| a.ends_with('\n')));
     assert!(args.ends_with(" --remote-control\n"), "{args}");
     until("it is idle", || find("claude:s1").filter(|s| s["status"] == "idle" && s["terminal"].is_number()));
-    call(&window, "to_phone", json!({ "key": "claude:s1" })).unwrap();
+    let phone = |step: &str| call(&window, "to_phone", json!({ "key": "claude:s1", "step": step }));
+    phone("type").unwrap();
+    phone("enter").unwrap();
     assert_eq!(until("it is typed", || fs::read_to_string(config.join("phone")).ok().filter(|p| p.len() == 16)), "/remote-control\n");
+
+    // A page that has died hears nothing. It is loaded again, and until then nothing waits for it.
+    assert!(!may_quit(app.handle()));
+    until("the page is given up", || lock(&app.state::<Hub>().page).is_none().then_some(()));
+    assert!(may_quit(app.handle()));
 
     // Closing the window. Without a page nobody could be asked, so it just closes.
     lock(&app.state::<Hub>().terminals).1.values().for_each(|(pty, ..)| pty.close());
-    until("all have ended", || may_quit(app.handle()).then_some(()));
+    until("all have ended", nothing_runs);
     assert!(close_asked(app.handle()));
     call(&window, "page_language", json!({ "zh": true })).unwrap();
     assert!(!close_asked(app.handle()), "the page asks first");

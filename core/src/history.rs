@@ -144,6 +144,9 @@ fn antigravity_past(dir: &Path) -> Vec<Past> {
             None => list.extend(past(ANTIGRAVITY, &id, &text, &folder, at, Path::new(""))),
         }
     }
+    // The other tools need their place on the list, and each record is a look at the disk.
+    list.sort_by(|a, b| (b.at, &b.key).cmp(&(a.at, &a.key)));
+    list.truncate(MOST);
     list.retain_mut(|p| {
         p.record = antigravity::transcript(dir, &p.session_id);
         p.record.is_file()
@@ -238,6 +241,21 @@ mod tests {
         home.write(&file("e"), &[meta("e", json!("cli"))]);
         home.write("codex/session_index.jsonl", &[json!({ "id": "b", "thread_name": "Old name" }), json!({ "id": "b", "thread_name": "New name" })]);
         assert_eq!(home.list(), [row("past:codex:a", "Add a test", "/w/api"), row("past:codex:b", "New name", "/w/api")]);
+    }
+
+    #[test]
+    fn many_of_one_tool_do_not_hide_the_others() {
+        let mut home = Home::new();
+        let many = 2 * MOST as i64 + 1;
+        let line = |n: i64| json!({ "display": "hello", "timestamp": n, "workspace": "/w", "conversationId": format!("c-{n}") });
+        home.write("agy/history.jsonl", &(0..many).map(line).collect::<Vec<_>>());
+        for n in 0..many {
+            home.write(&format!("agy/brain/c-{n}/.system_generated/logs/transcript.jsonl"), &[]);
+        }
+        home.fake.transcript("/w", "s-1", &[at(user_text("hi"), "/w")]);
+        let list = home.list();
+        assert_eq!((list.len(), list[0].0.as_str()), (MOST, "past:claude:s-1"));
+        assert_eq!(list[1].0, format!("past:antigravity:c-{}", many - 1), "the newest ones");
     }
 
     #[test]

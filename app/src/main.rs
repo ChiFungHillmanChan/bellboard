@@ -22,6 +22,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -53,6 +54,8 @@ mod system {
 const SLOW_REFRESH: Duration = Duration::from_secs(30);
 /// Tools whose makers let a session go on in their own phone app. This app opens no way in itself.
 const HAS_PHONE: &[&str] = &[CLAUDE, ANTIGRAVITY];
+/// A living page answers at once, also when it is busy or hidden.
+const PAGE_ANSWERS: Duration = Duration::from_secs(4);
 /// A question that is still there this long after an answer did not get it, and may be answered again.
 const ANSWER_AGAIN: Duration = Duration::from_secs(3);
 
@@ -78,6 +81,11 @@ struct Hub {
     terminals: Mutex<Terminals>,
     /// The language of the page. Nothing until the page has started.
     page: Mutex<Option<Words>>,
+    /// How many questions went to the page, and how many of them it has heard.
+    asked: AtomicU64,
+    heard: AtomicU64,
+    /// What the icon's menu shows now.
+    menu: Mutex<Option<tray::Shown>>,
     /// Agents with a notification that is still on the screen.
     told: Mutex<HashSet<String>>,
     /// Questions that were answered from here, and when: a second click must not answer the next.
@@ -119,9 +127,14 @@ impl Hub {
 
     /// Whether this conversation is open somewhere now.
     fn is_open(&self, tool: &str, id: &str) -> bool {
+        // One that was just started here may not be on the board yet, or not by its own id.
+        let names = [format!("{tool}:{id}"), format!("past:{tool}:{id}")];
+        let here: Vec<u32> = lock(&self.terminals).1.values().filter(|(_, t, _)| t.key.as_ref().is_some_and(|key| names.contains(key))).map(|(_, t, _)| t.id).collect();
         let latest = lock(&self.latest);
-        let mut sessions = latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions);
-        sessions.any(|s| s.tool == tool && s.session_id.as_deref() == Some(id))
+        let sessions: Vec<_> = latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).filter(|s| s.tool == tool && s.session_id.is_some()).collect();
+        // It has gone on to another conversation since.
+        let left = |terminal: &u32| sessions.iter().any(|s| s.terminal == Some(*terminal) && s.session_id.as_deref() != Some(id));
+        sessions.iter().any(|s| s.session_id.as_deref() == Some(id)) || here.iter().any(|terminal| !left(terminal))
     }
 
     fn program(&self, tool: &str) -> Option<PathBuf> {
@@ -338,19 +351,31 @@ fn past(hub: State<Hub>) -> Vec<Past> {
     past.1.clone()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Step {
+    Type,
+    /// The page has seen that the command stands alone in the line.
+    Enter,
+    /// Something of the user's was there already. It stays.
+    Undo,
+}
+
 /// Types the tool's own command for its phone app. Only when it waits for the user to type: in
 /// the middle of a question it would be an answer.
 #[tauri::command(async)]
-fn to_phone(hub: State<Hub>, key: &str) -> Result<(), &'static str> {
+fn to_phone(hub: State<Hub>, key: &str, step: Step) -> Result<(), &'static str> {
+    const COMMAND: &str = "/remote-control";
     let s = hub.session(key).filter(|s| HAS_PHONE.contains(&s.tool)).ok_or("gone")?;
-    if s.lamp() != Lamp::Idle {
-        return Err("notIdle");
-    }
     let id = s.terminal.ok_or("gone")?;
-    // Its own list of commands opens first, and needs a moment before Enter means this one.
-    for keys in ["/remote-control", "\r"] {
-        terminal_type(hub.clone(), id, keys);
-        std::thread::sleep(Duration::from_millis(400));
+    // The board can be some seconds old; what the program reports itself is not.
+    let says = lock(&hub.terminals).1.get(&id).and_then(|(.., listening)| lock(listening).says());
+    let busy = s.lamp() != Lamp::Idle || says.is_some_and(|says| !matches!(says.state, Said::Idle | Said::Done));
+    match step {
+        Step::Undo => terminal_type(hub, id, &"\x7f".repeat(COMMAND.len())),
+        _ if busy => return Err("notIdle"),
+        Step::Type => terminal_type(hub, id, COMMAND),
+        Step::Enter => terminal_type(hub, id, "\r"),
     }
     Ok(())
 }
@@ -386,7 +411,11 @@ fn pick(hub: State<Hub>, key: &str, number: u64, choice: u8) -> Result<(), &'sta
         return Err("gone");
     }
     hub.answer_once(format!("{id}:{number}"))?;
-    pty.write(choice.to_string().as_bytes()).map_err(|_| "failed")
+    let key = choice.to_string();
+    pty.write(key.as_bytes()).map_err(|_| "failed")?;
+    lock(listening).typed(&key);
+    hub.refresh_now();
+    Ok(())
 }
 
 /// The page has started, or changed its language.
@@ -440,15 +469,41 @@ fn quit<R: Runtime>(app: AppHandle<R>, hub: State<Hub>) {
     app.exit(0);
 }
 
+/// The page has got a question.
+#[tauri::command(async)]
+fn heard(hub: State<Hub>) {
+    hub.heard.store(hub.asked.load(Ordering::SeqCst), Ordering::SeqCst);
+}
+
+/// Lets the page ask the user something. A page that has died hears nothing, and then the window
+/// could never be closed: it is loaded again, and does not count until it has started.
+fn ask_page<R: Runtime>(app: &AppHandle<R>, event: &str, about: impl serde::Serialize + Clone) {
+    let number = app.state::<Hub>().asked.fetch_add(1, Ordering::SeqCst) + 1;
+    let _ = app.emit(event, about);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(PAGE_ANSWERS);
+        let hub = app.state::<Hub>();
+        if hub.heard.load(Ordering::SeqCst) < number {
+            *lock(&hub.page) = None;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.reload();
+            }
+        }
+    });
+}
+
 /// `true` when the app may close now. Otherwise the page asks first, because agents that run
 /// inside this window end with it.
 fn may_quit<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let open = lock(&app.state::<Hub>().terminals).1.len();
-    if open > 0 {
-        bring_up(app, None);
-        let _ = app.emit("quit-asked", open);
+    let hub = app.state::<Hub>();
+    let open = lock(&hub.terminals).1.len();
+    if open == 0 || lock(&hub.page).is_none() {
+        return true;
     }
-    open == 0
+    bring_up(app, None);
+    ask_page(app, "quit-asked", open);
+    false
 }
 
 /// The window's own close button.
@@ -460,7 +515,7 @@ fn close_asked<R: Runtime>(app: &AppHandle<R>) -> bool {
         _ if lock(&hub.page).is_none() => true,
         OnClose::Quit => may_quit(app),
         OnClose::Stay | OnClose::Ask => {
-            let _ = app.emit("close-asked", choice);
+            ask_page(app, "close-asked", choice);
             false
         }
     }
@@ -644,6 +699,9 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
         cli,
         terminals: Mutex::default(),
         page: Mutex::default(),
+        asked: AtomicU64::new(0),
+        heard: AtomicU64::new(0),
+        menu: Mutex::default(),
         told: Mutex::default(),
         answered: Mutex::default(),
     });
@@ -672,6 +730,7 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             pick,
             past,
             to_phone,
+            heard,
             page_language,
             hide,
             quit

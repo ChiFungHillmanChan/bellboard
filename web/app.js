@@ -3,7 +3,7 @@ import { clock, daysAgo, duration, freshness, lampOf, matches, recapOf, shortPat
 import { pickLang, t as translate, TEXT } from "./i18n.js";
 import * as side from "./side.js";
 import { sync } from "./sync.js";
-import { menuOn, onScreen, openHere } from "./term.js";
+import { menuOn, onScreen, openHere, typedAlone } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -122,7 +122,17 @@ $("side-phone").addEventListener("click", async () => {
   const s = find(side.current.key);
   if (!s || !(await confirmed({ title: t("confirm.phoneH", nameOf(s)), text: t(`confirm.phone.${s.tool}`), yes: t("confirm.phoneYes"), calm: true }))) return;
   trouble = null;
-  invoke("to_phone", { key: s.key }).catch((error) => fail(s.key, error));
+  const step = (name) => invoke("to_phone", { key: s.key, step: name });
+  try {
+    await step("type");
+    // Enter only when the command stands alone: something half typed must not be sent with it.
+    for (let i = 0; i < 20 && !typedAlone(s.terminal, "/remote-control"); i++) await new Promise((done) => setTimeout(done, 100));
+    if (typedAlone(s.terminal, "/remote-control")) return await step("enter");
+    await step("undo");
+    fail(s.key, "notAlone");
+  } catch (error) {
+    fail(s.key, error);
+  }
 });
 $("side-stop").addEventListener("click", () => {
   const s = find(side.current.key);
@@ -599,6 +609,7 @@ await listen("state", ({ payload }) => { onState(payload); render(); });
 await listen("beat", ({ payload }) => { beat = payload; renderBeat(); side.readTalk(); });
 await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); render(); });
 await listen("quit-asked", async ({ payload }) => {
+  invoke("heard");
   if (await confirmed({ title: t("confirm.quitH", payload), text: t("confirm.quit"), yes: t("quit") })) invoke("quit");
 });
 await listen("go-to", ({ payload }) => {
@@ -607,6 +618,7 @@ await listen("go-to", ({ payload }) => {
   if (s) openSide(s);
 });
 await listen("close-asked", async ({ payload }) => {
+  invoke("heard");
   if (payload === "stay") return invoke("hide");
   const dialog = $("closing");
   if (dialog.open) return;

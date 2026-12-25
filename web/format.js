@@ -75,11 +75,25 @@ export function menuOf(rows) {
   // The line under a menu that still waits. An answered one further up has none.
   const under = rows.slice(i).filter((row) => row.trim());
   if (choices.length < 2 || !/^\s*press enter to confirm/i.test(under[0] ?? "") || under.length > 2) return null;
-  let top = first - 1;
-  while (top >= 0 && !/^\s*(Would you like|Do you want) /.test(rows[top])) top--;
-  if (top < 0) return null;
+  // What is asked can hold such a line too, and would then hide everything above it. The fields
+  // stand under the real heading, so one above it means that the heading is somebody's words.
+  const above = rows.slice(0, first);
+  const top = above.findIndex((row) => /^\s*(Would you like|Do you want) /.test(row));
+  const unsure = (row, i) => (i > top && /^\s*(Would you like|Do you want) /.test(row)) || (i < top && /^\s*(Thread|Environment|Reason|Permission rule|Input|Server): /.test(row));
+  if (top < 0 || above.some(unsure)) return null;
+  if (above.some((row, i) => i > top && /\[… .*lines\]/.test(row))) return null; // Codex left some out
   const text = rows.slice(top, first).map((row) => row.trim()).join("\n").replace(/\n{2,}/g, "\n").trim();
   return { text, choices: choices.map((c) => c.replace(/\s*\((?:[a-z]|esc|enter)\)$/, "")) };
+}
+
+/** Whether this is all that stands in the line where a tool lets the user type: the last one that
+ *  begins with its sign, perhaps in a frame. Lists and menus are further in; one that offers
+ *  anything else would get the next key. */
+export function promptHas(rows, text) {
+  const at = rows.findLastIndex((row) => /^([│|]\s?)?[❯›>]/.test(row));
+  if (at < 0 || rows[at].replace(/^([│|]\s?)?[❯›>]/, "").replace(/[\s│|]*$/, "").trim() !== text) return false;
+  const offered = rows.slice(at + 1).map((row) => /^\s+[❯›>]\s*(.*)$/.exec(row)?.[1]);
+  return offered.every((label) => label === undefined || label.startsWith(text));
 }
 
 /** The day of a time, counted back from now: 0 is today. */
