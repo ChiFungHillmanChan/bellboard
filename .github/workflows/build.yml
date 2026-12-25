@@ -30,6 +30,8 @@ jobs:
           key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Test the core
         run: cargo test --locked -p agent-hub-core
+      - name: Test the app's commands
+        run: cargo test --locked -p agent-hub
       - name: Test the page
         run: node --test tests/web/format.test.js tests/web/i18n.test.js tests/web/sync.test.js
       - name: Open a real terminal window

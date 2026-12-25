@@ -4,15 +4,23 @@
     "windows": [
       {
         "title": "Agent Hub",
-        "width": 1080,
-        "height": 760,
-        "minWidth": 480,
-        "minHeight": 400,
+        "width": 1280,
+        "height": 820,
+        "minWidth": 560,
+        "minHeight": 420,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "trafficLightPosition": { "x": 20, "y": 27 },
+        "trafficLightPosition": {
+          "x": 20,
+          "y": 27
+        },
         "transparent": true,
-        "windowEffects": { "effects": ["sidebar"], "state": "followsWindowActiveState" }
+        "windowEffects": {
+          "effects": [
+            "sidebar"
+          ],
+          "state": "followsWindowActiveState"
+        }
       }
     ]
   }

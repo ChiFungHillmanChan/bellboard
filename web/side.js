@@ -1,0 +1,131 @@
+// The right half: one session, as its own terminal or as a conversation to read.
+import { $, el, put } from "./dom.js";
+import { lampOf, shortPath } from "./format.js";
+import { sync } from "./sync.js";
+import { ended, forget, showTerminal, terminals } from "./term.js";
+
+const { invoke } = window.__TAURI__.core;
+/** What is shown: a session's key, a terminal's number, or both. */
+export const current = { key: null, terminal: null, starting: false };
+let talk = { key: null, stamp: null, turns: [] };
+let asking = false;
+
+export const isOpen = () => current.key !== null || current.terminal !== null || current.starting;
+
+/** Makes room for a terminal that is about to start: its size has to be known first. */
+export function prepare() {
+  open(null, null);
+  current.starting = true;
+}
+
+export function open(session, terminal = session?.terminal ?? null) {
+  current.key = session?.key ?? null;
+  current.terminal = terminal;
+  current.starting = false;
+  if (talk.key !== current.key) {
+    talk = { key: current.key, stamp: null, turns: [] };
+    $("talk").replaceChildren();
+  }
+  put($("side-error"), "");
+  $("side").hidden = false;
+  $("split").classList.add("open");
+  showTerminal(terminal);
+  readTalk();
+}
+
+export function close() {
+  if (terminals.get(current.terminal)?.ended) forget(current.terminal);
+  current.key = current.terminal = null;
+  current.starting = false;
+  $("split").classList.remove("open");
+  $("side").hidden = true;
+  showTerminal(null);
+}
+
+export function terminalEnded(id) {
+  ended(id);
+  if (current.terminal !== id) forget(id);
+}
+
+/** Asks for the conversation again; the answer is empty when nothing was added. */
+export async function readTalk() {
+  if (asking || !current.key || current.terminal !== null) return;
+  asking = true;
+  const key = current.key;
+  const next = await invoke("talk", { key, seen: talk.key === key ? talk.stamp : null }).catch(() => null);
+  asking = false;
+  if (key !== current.key) return readTalk();
+  if (!next) return;
+  talk = { key, stamp: next[0], turns: next[1] };
+  drawTalk();
+}
+
+/** ``` blocks in a fixed-width font, the rest as it was written. */
+function fill(node, text) {
+  const parts = text.split(/^```.*$/m);
+  node.replaceChildren(...parts.map((part, i) => el(i % 2 ? "pre" : "p", "", part.replace(/^\n+|\n+$/g, ""))).filter((n) => n.textContent));
+}
+
+function drawTalk() {
+  const box = $("talk");
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60 || !box.childElementCount;
+  // A turn keeps its place in the list, so reading further up is not disturbed.
+  const seen = new Map();
+  const items = talk.turns.map((turn) => {
+    const id = `${turn.at}:${turn.who}:${turn.text.length}`;
+    seen.set(id, (seen.get(id) ?? 0) + 1);
+    return { ...turn, id: `${id}:${seen.get(id)}` };
+  });
+  if (!box.childElementCount) box.textContent = ""; // the "nothing yet" line
+  sync(box, items, (turn) => turn.id, (turn) => {
+    const node = el("div", `turn ${turn.who === "tool" ? "ran" : turn.who}`);
+    if (turn.who === "tool") put(node, turn.text);
+    else fill(node, turn.text);
+    return node;
+  }, () => {});
+  if (atEnd) box.scrollTop = box.scrollHeight;
+}
+
+export function render(state, sessions, t, toolName) {
+  if (!isOpen()) return;
+  let session = sessions.find((s) => s.key === current.key);
+  const terminal = terminals.get(current.terminal);
+  // A new agent gets its place on the board a moment after its terminal, and a resumed or
+  // cleared session can come back under another key.
+  if (!session && current.terminal !== null) {
+    session = sessions.find((s) => s.terminal === current.terminal);
+    current.key = session?.key ?? null;
+  }
+  if (session?.terminal && current.terminal === null) return open(session);
+  const lamp = session ? lampOf(session) : "gone";
+  const over = !session && !current.starting && (!terminal || terminal.ended);
+  document.querySelector(".side-title").dataset.state = lamp;
+  put($("side-name"), session?.name || lastPart(session?.cwd ?? terminal?.folder ?? "") || t("ended"));
+  put($("side-tool"), toolName(session?.tool ?? terminal?.tool ?? ""));
+  $("side-tool").hidden = !$("side-tool").textContent;
+  put($("side-state"), over ? t("ended") : session ? t(`state.${session.status === "shell" ? "shell" : lamp}`) : t("starting"));
+  put($("side-folder"), shortPath(session?.cwd ?? terminal?.folder ?? "", state.home));
+  drawMeter($("side-meter"), session?.meter, t);
+  $("side-show").hidden = !session?.pid || current.terminal !== null || Boolean(session.job);
+  $("side-here").hidden = !session?.sessionId || current.terminal !== null || !["claude", "codex", "antigravity"].includes(session.tool) || lamp === "stalled";
+  put($("side-here"), t(session?.job ? "openHere" : "continueHere"));
+  $("side-stop").hidden = over;
+  put($("side-stop"), t(lamp === "stalled" ? "remove" : "stop"));
+  $("talk").hidden = current.terminal !== null || current.starting;
+  if (current.terminal === null && !talk.turns.length) put($("talk"), t(over ? "ended" : "noTalk"));
+}
+
+const lastPart = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+export function drawMeter(node, meter, t) {
+  node.hidden = !meter;
+  if (!meter) return;
+  const share = meter.window ? meter.used / meter.window : null;
+  const [track, text] = node.children;
+  track.hidden = share === null;
+  track.firstElementChild.style.width = `${Math.min(100, (share ?? 0) * 100)}%`;
+  node.dataset.level = share > 0.9 ? "full" : share > 0.7 ? "high" : "fine";
+  const k = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
+  put(text, share === null ? k(meter.used) : `${Math.round(share * 100)}%`);
+  node.title = t("meter", k(meter.used), meter.window ? k(meter.window) : "");
+}

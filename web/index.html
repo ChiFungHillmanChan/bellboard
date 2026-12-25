@@ -5,12 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Agent Hub</title>
+<link rel="stylesheet" href="vendor/xterm/xterm.css">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header class="bar" data-tauri-drag-region>
-  <ul class="counts" id="counts" data-tauri-drag-region></ul>
-  <span class="fresh" id="fresh"></span>
+  <div class="counts" id="counts" role="group" data-tauri-drag-region></div>
+  <input id="search" type="search" spellcheck="false" autocomplete="off">
+  <select id="tool-filter"></select>
+  <span class="limits" id="limits" data-tauri-drag-region></span>
   <details class="menu" id="menu">
     <summary class="btn" data-t="settings"></summary>
     <div class="sheet">
@@ -28,6 +31,7 @@
           <button type="button" data-set="lang" data-value="en" lang="en">English</button>
         </div>
       </div>
+      <p class="small" id="fresh"></p>
       <p class="small" id="cost"></p>
       <p class="small" data-t="local"></p>
     </div>
@@ -35,16 +39,40 @@
   <button type="button" class="btn go" data-new data-t="newAgent"></button>
 </header>
 
-<main>
-  <p class="notice" id="notice" role="status" hidden></p>
-  <div class="empty" id="empty" hidden>
-    <h2 id="empty-text"></h2>
-    <p class="small" id="empty-hint" data-t="boardEmptyHint"></p>
-    <button type="button" class="btn go" data-new data-t="newAgent"></button>
-    <p class="small" id="empty-folder"></p>
-  </div>
-  <div id="board"></div>
-</main>
+<div class="split" id="split">
+  <main id="main">
+    <p class="notice" id="notice" role="status" hidden></p>
+    <section class="asks" id="asks" aria-live="polite"></section>
+    <div class="empty" id="empty" hidden>
+      <h2 id="empty-text"></h2>
+      <p class="small" id="empty-hint" data-t="boardEmptyHint"></p>
+      <button type="button" class="btn go" data-new data-t="newAgent"></button>
+      <p class="small" id="empty-folder"></p>
+    </div>
+    <div class="empty" id="no-match" hidden>
+      <h2 data-t="noMatch"></h2>
+      <button type="button" class="btn" id="clear" data-t="showAll"></button>
+    </div>
+    <div id="board"></div>
+  </main>
+
+  <aside id="side" hidden>
+    <div class="side-head">
+      <div class="side-title"><span class="lamp"></span><h2 id="side-name"></h2><span class="tag" id="side-tool"></span><span class="state" id="side-state"></span>
+        <button type="button" class="btn icon" id="side-close" data-label="closeView">✕</button></div>
+      <p class="small" id="side-folder"></p>
+      <div class="side-actions">
+        <span class="meter" id="side-meter" hidden><i><b></b></i><span></span></span>
+        <button type="button" class="btn" id="side-show" data-t="showWindow"></button>
+        <button type="button" class="btn" id="side-here" data-t="continueHere"></button>
+        <button type="button" class="btn danger" id="side-stop"></button>
+      </div>
+      <p class="error" id="side-error" role="alert"></p>
+    </div>
+    <div class="talk" id="talk" tabindex="0"></div>
+    <div class="terms" id="terms"></div>
+  </aside>
+</div>
 
 <dialog id="new" aria-labelledby="new-h">
   <form id="new-form">
@@ -57,6 +85,7 @@
     <label for="folder" data-t="folderL"></label>
     <input id="folder" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="~/projects/shop">
     <div class="chips" id="folders"></div>
+    <label class="check"><input type="checkbox" id="outside"><span data-t="outsideL"></span></label>
     <p class="small" data-t="launchHint"></p>
     <p class="error" id="new-error" role="alert"></p>
     <div class="actions">
@@ -65,6 +94,19 @@
     </div>
   </form>
 </dialog>
+
+<dialog id="confirm" class="narrow" aria-labelledby="confirm-h">
+  <form method="dialog">
+    <h2 id="confirm-h"></h2>
+    <p id="confirm-text"></p>
+    <label class="check" id="confirm-check" hidden><input type="checkbox" id="confirm-box" checked><span></span></label>
+    <div class="actions">
+      <button type="submit" class="btn" value="" data-t="cancel"></button>
+      <button type="submit" class="btn danger" value="yes" id="confirm-yes"></button>
+    </div>
+  </form>
+</dialog>
+<script src="vendor/xterm/xterm.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

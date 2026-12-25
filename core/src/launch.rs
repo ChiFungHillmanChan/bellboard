@@ -6,15 +6,27 @@ use std::path::Path;
 #[cfg(any(target_os = "macos", windows, test))]
 use std::process::Command;
 
-/// A small script that macOS opens in the user's terminal app. It deletes itself first.
+/// A small script that macOS opens in the user's terminal app. It deletes itself first. The
+/// agent starts from the user's own shell, so it gets everything their start-up files set.
 #[cfg(any(target_os = "macos", test))]
 fn script(program: &Path, path: &str, folder: &Path) -> String {
     let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+    let program_dir = program.parent().unwrap_or(Path::new("/")).to_string_lossy();
     format!(
-        "#!/bin/sh\nrm -f -- \"$0\"\ncd -- {} || exit 1\nexport PATH={}\nclear\nexec {}\n",
-        quote(&folder.to_string_lossy()),
-        quote(path),
-        quote(&program.to_string_lossy()),
+        r#"#!/bin/sh
+rm -f -- "$0"
+cd -- {folder} || exit 1
+clear
+case "$SHELL" in
+*/zsh | */bash) exec "$SHELL" -ilc 'PATH="$PATH:$0"; export PATH; exec "$@"' {program_dir} {program} ;;
+esac
+export PATH={path}
+exec {program}
+"#,
+        folder = quote(&folder.to_string_lossy()),
+        program_dir = quote(&program_dir),
+        program = quote(&program.to_string_lossy()),
+        path = quote(path),
     )
 }
 
@@ -42,13 +54,15 @@ pub fn open_in_terminal(program: &Path, programs: &Programs, folder: &Path, scra
 pub fn open_in_terminal(program: &Path, programs: &Programs, folder: &Path, _scratch: &Path) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-    if folder.to_string_lossy().starts_with(r"\\") {
+    if folder.to_string_lossy().replace('/', "\\").starts_with(r"\\") {
         // cmd.exe would open in the Windows folder instead.
         return Err(std::io::Error::other("network folders are not supported"));
     }
     let mut command = Command::new("cmd.exe");
     // cmd.exe removes the outer pair of quotes; the inner pair protects the path.
     command.raw_arg(format!("/D /K \"\"{}\"\"", program.display())).current_dir(folder).env("PATH", programs.path_for(program));
+    // npm's start files call plain `node`: it must not come from the folder either.
+    command.env("NoDefaultCurrentDirectoryInExePath", "1");
     command.creation_flags(CREATE_NEW_CONSOLE).spawn().map(|_| ())
 }
 
@@ -72,7 +86,7 @@ mod tests {
         Command::new("chmod").arg("+x").arg(&program).status().unwrap();
         let file = dir.path().join("run.command");
         std::fs::write(&file, script(&program, "/a b:/usr/bin:/bin", &folder)).unwrap();
-        let out = Command::new("/bin/sh").arg(&file).output().unwrap();
+        let out = Command::new("/bin/sh").arg(&file).env("SHELL", "/bin/fish").output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(text.contains(&format!("{}\nargs: 0\n/a b:/usr/bin:/bin\n", folder.display())), "{text}");
         assert!(!folder.join("hacked").exists() && !file.exists());

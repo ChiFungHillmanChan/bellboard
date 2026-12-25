@@ -41,10 +41,24 @@ pub fn login_shell_path() -> Option<String> {
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
     let mut command = Command::new(shell);
     command.args(["-ilc", "printf '\\n@PATH@%s\\n' \"$PATH\""]);
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let text = output_within(command, TIMEOUT).ok()?;
-    // Start-up files may print things of their own.
-    text.lines().find_map(|line| line.strip_prefix("@PATH@")).map(str::to_string)
+    path_from(command, TIMEOUT)
+}
+
+/// Start-up files may print things of their own, and may leave a program running that keeps
+/// the output open: the answer is complete with its own line.
+#[cfg(unix)]
+fn path_from(mut command: Command, timeout: Duration) -> Option<String> {
+    use std::io::{BufRead, BufReader};
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let lines = BufReader::new(child.stdout.take()?).lines();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let path = lines.map_while(Result::ok).find_map(|line| line.strip_prefix("@PATH@").map(str::to_string));
+        let _ = send.send(path);
+    });
+    let path = receive.recv_timeout(timeout).ok().flatten();
+    stop(&mut child);
+    path
 }
 #[cfg(not(unix))]
 pub fn login_shell_path() -> Option<String> {
@@ -173,5 +187,15 @@ mod tests {
         // More output than a pipe holds must not hang.
         assert_eq!(sh("head -c 300000 /dev/zero | tr '\\0' x", 5_000).unwrap().len(), 300_000);
         assert!(run_claude_agents(Path::new("/nope/claude"), &Programs::default(), Path::new("/")).unwrap_err().contains("could not start"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shells_path_does_not_wait_for_what_start_up_files_leave_running() {
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", "echo welcome; sleep 5 & printf '\\n@PATH@/a:/b c\\n'"]);
+        let started = Instant::now();
+        assert_eq!(path_from(shell, Duration::from_secs(4)).as_deref(), Some("/a:/b c"));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

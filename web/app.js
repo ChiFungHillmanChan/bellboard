@@ -1,10 +1,12 @@
-import { clock, duration, freshness, lampOf, shortPath, withoutFolder } from "./format.js";
+import { $, button, confirmed, el, put } from "./dom.js";
+import { clock, duration, freshness, lampOf, matches, shortPath, withoutFolder } from "./format.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
+import * as side from "./side.js";
 import { sync } from "./sync.js";
+import { onScreen, openHere } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
-const $ = (id) => document.getElementById(id);
 document.documentElement.classList.toggle("mac", navigator.userAgent.includes("Macintosh"));
 
 let state = null;
@@ -19,37 +21,171 @@ const span = (ms) => {
   return t(`dur.${d.unit}`, d.a, d.b);
 };
 
-// ---- small DOM helpers. Session text only ever goes in through textContent.
-function el(tag, cls, ...children) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  node.append(...children);
+const toolName = (id) => state?.tools.find((tool) => tool.id === id)?.name ?? id;
+const sessions = () => state?.groups.flatMap((g) => g.sessions) ?? [];
+const nameOf = (s) => s.name || lastPart(s.cwd) || toolName(s.tool);
+/** The page's own words for a code; anything else is the tool's own message. */
+const reason = (error) => {
+  const key = `error.${error}`;
+  return t(key) === key ? String(error || t("error.failed")) : t(key);
+};
+
+// ---- the filter. Which states and tool are picked is remembered; the search is not.
+const filter = { chosen: new Set(), tool: "", text: "" };
+try {
+  const saved = JSON.parse(localStorage.getItem("filter")) ?? {};
+  filter.chosen = new Set((saved.chosen ?? []).filter((k) => k in TEXT.en.count));
+  filter.tool = saved.tool ?? "";
+} catch {}
+function filterChanged() {
+  localStorage.setItem("filter", JSON.stringify({ chosen: [...filter.chosen], tool: filter.tool }));
+  render();
+}
+$("search").addEventListener("input", () => { filter.text = $("search").value; render(); });
+$("tool-filter").addEventListener("change", () => { filter.tool = $("tool-filter").value; filterChanged(); });
+$("clear").addEventListener("click", () => {
+  filter.chosen.clear();
+  filter.tool = filter.text = $("search").value = "";
+  filterChanged();
+});
+
+// ---- what can be done with a session
+let trouble = null; // { key, text }: shown in the open view, or at the top
+const find = (key) => sessions().find((s) => s.key === key);
+function fail(key, error) {
+  trouble = { key, text: reason(error) };
+  render();
+}
+
+async function stop(s) {
+  const stalled = lampOf(s) === "stalled";
+  const outside = s.pid && !s.job && !s.terminal && navigator.userAgent.includes("Macintosh");
+  const words = stalled ? "remove" : "stop";
+  const answer = await confirmed({ title: t(`confirm.${words}H`, nameOf(s)), text: t(`confirm.${words}`), yes: t(words), check: outside ? t("confirm.window") : null });
+  if (!answer) return;
+  trouble = null;
+  const run = (force) => invoke("stop", { key: s.key, force, window: answer.checked });
+  try {
+    await run(false);
+  } catch (error) {
+    if (error !== "stillRunning") return fail(s.key, error);
+    if (!(await confirmed({ title: t("confirm.forceH"), text: t("confirm.force"), yes: t("confirm.forceYes") }))) return;
+    await run(true).catch((again) => fail(s.key, again));
+  }
+}
+
+/** Goes on with a session in a terminal of this window. */
+async function bringHere(s) {
+  if (s.terminal) return openSide(s);
+  // A background session has no window of its own, so nothing has to end first.
+  if (!s.job && !(await confirmed({ title: t("confirm.hereH", nameOf(s)), text: t("confirm.here"), yes: t("continueHere") }))) return;
+  trouble = null;
+  openSide(s);
+  try {
+    side.open(s, await openHere({ continue: { key: s.key } }, { tool: s.tool, folder: s.cwd }));
+  } catch (error) {
+    side.open(s, null);
+    fail(s.key, error);
+  }
+  render();
+}
+
+function showWindow(s) {
+  trouble = null;
+  invoke("show", { key: s.key }).catch((error) => fail(s.key, error));
+}
+
+function openSide(s) {
+  side.open(s);
+  render();
+}
+$("side-close").addEventListener("click", () => { side.close(); render(); });
+$("side-show").addEventListener("click", () => { const s = find(side.current.key); if (s) showWindow(s); });
+$("side-here").addEventListener("click", () => { const s = find(side.current.key); if (s) bringHere(s); });
+$("side-stop").addEventListener("click", () => {
+  const s = find(side.current.key);
+  if (s) stop(s);
+  else if (side.current.terminal !== null) invoke("terminal_close", { id: side.current.terminal });
+});
+
+// ---- questions
+const sent = new Set(); // answered from here, and not yet gone from the board
+async function answer(s, choice) {
+  const first = s.ask.kind === "permission" ? s.ask.text.split("\n")[0] : s.ask.questions[0].text;
+  // The key must reach the question that the user has just read, so it has to be on the screen.
+  if (!onScreen(s.terminal, first)) return openSide(s);
+  sent.add(s.ask.id);
+  render();
+  await invoke("answer", { key: s.key, ask: s.ask.id, choice }).catch((error) => { sent.delete(s.ask.id); fail(s.key, error); });
+}
+
+function createAsk(s) {
+  const parts = { name: el("b"), tool: el("span", "tag"), what: el("span", "small"), body: el("div", "ask-body"), actions: el("div", "ask-actions") };
+  const node = el("article", "ask", el("div", "line", el("span", "lamp"), parts.name, parts.tool, parts.what), parts.body, parts.actions);
+  node.parts = parts;
   return node;
 }
-function put(node, text) {
-  if (node.textContent !== text) node.textContent = text;
+
+function updateAsk(node, s) {
+  const p = node.parts;
+  node.dataset.state = "waiting";
+  put(p.name, nameOf(s));
+  put(p.tool, toolName(s.tool));
+  const { ask } = s;
+  put(p.what, ask?.kind === "permission" ? t("ask.permission", ask.tool) : ask ? "" : t("ask.other"));
+  const here = Boolean(s.terminal);
+  const direct = here && ask?.simple;
+  // Built again only when it asks something else, so a button is never replaced under the mouse.
+  const now = JSON.stringify([ask ?? s.doing?.text, here, lang, s.pid]);
+  if (node.dataset.now === now) return;
+  node.dataset.now = now;
+  const words = (cls, text) => { const n = el("div", cls); put(n, text); return n; };
+  const act = (cls, text, run) => { const b = button(cls, () => { const live = find(s.key); if (live) run(live); }); put(b, text); return b; };
+  p.body.replaceChildren();
+  p.actions.replaceChildren();
+  if (ask?.kind === "permission") p.body.append(words("request", ask.text));
+  else if (!ask && s.doing) p.body.append(words("request", withoutFolder(s.doing.text, s.cwd)));
+  for (const q of ask?.questions ?? []) {
+    p.body.append(words("question", q.multi ? `${q.text} (${t("ask.multi")})` : q.text));
+    const list = el("div", "choices");
+    q.choices.forEach((c, i) => {
+      const node = direct ? act("choice", "", (live) => live.ask?.id === ask.id && answer(live, i + 1)) : el("div", "choice");
+      node.replaceChildren(words("", c.label), words("small", c.description === c.label ? "" : c.description));
+      list.append(node);
+    });
+    p.body.append(list);
+  }
+  if (direct && ask.kind === "permission") {
+    p.actions.append(act("btn go", t("ask.allow"), (live) => live.ask?.id === ask.id && answer(live, 1)), act("btn", t("ask.deny"), (live) => live.ask?.id === ask.id && answer(live, 0)));
+  }
+  if (here) p.actions.append(act("btn", t("ask.goHere"), openSide));
+  else if (s.job) p.actions.append(act("btn go", t("openHere"), bringHere));
+  else if (s.pid) p.actions.append(act("btn go", t("ask.goThere"), showWindow));
 }
 
 // ---- one session
 const lastPart = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
 function createRow(session) {
-  const name = el("span", "name");
+  const act = (run) => () => { const s = find(session.key); if (s) run(s); };
+  const name = button("name", act(openSide));
   const tool = el("span", "tag");
   const kind = el("span", "tag");
   const status = el("span", "state");
+  const meter = el("span", "meter", el("i", "", el("b")), el("span"));
   const age = el("span", "age");
+  const end = button("end", act(stop));
   const doing = el("div", "doing");
   const ago = el("span", "ago");
-  const toggle = el("button", "subs-toggle");
-  const subs = el("div", "subs");
-  toggle.type = "button";
-  toggle.addEventListener("click", () => {
+  const toggle = button("subs-toggle", () => {
     if (!opened.delete(session.key)) opened.add(session.key);
     render();
   });
-  const row = el("div", "row", el("span", "lamp"), el("div", "", el("div", "line", name, tool, kind, status, age), el("div", "line", doing, ago), toggle, subs));
-  row.parts = { name, tool, kind, status, age, doing, ago, toggle, subs };
+  const subs = el("div", "subs");
+  const row = el("div", "row", el("span", "lamp"), el("div", "", el("div", "line", name, tool, kind, status, age, end), el("div", "line", doing, meter, ago), toggle, subs));
+  // The name is the button for the keyboard; the mouse can use the whole row.
+  row.addEventListener("click", (event) => { if (!event.target.closest("button, .subs") && !String(getSelection())) act(openSide)(); });
+  row.parts = { name, tool, kind, status, meter, age, end, doing, ago, toggle, subs };
   return row;
 }
 
@@ -64,14 +200,17 @@ function updateRow(row, s) {
   const now = Date.now();
   const lamp = lampOf(s);
   row.dataset.state = lamp;
-  put(p.name, s.name || lastPart(s.cwd) || s.key);
+  row.classList.toggle("chosen", side.current.key === s.key);
+  put(p.end, t(lamp === "stalled" ? "remove" : "stop"));
+  side.drawMeter(p.meter, s.meter, t);
+  put(p.name, nameOf(s));
   p.name.title = s.cwd;
-  put(p.tool, state.tools.find((tool) => tool.id === s.tool)?.name ?? s.tool);
+  put(p.tool, toolName(s.tool));
   p.kind.hidden = s.kind !== "background";
   put(p.kind, t("background"));
   put(p.status, t(`state.${s.status === "shell" ? "shell" : lamp}`));
   put(p.age, s.startedAt ? t(lamp === "stalled" ? "startedAgo" : "openFor", span(now - s.startedAt)) : "");
-  putDoing(p.doing, s.doing, s.cwd, lamp === "open" ? "noProgress" : "noDoing");
+  putDoing(p.doing, s.doing, s.cwd, ["claude", "codex", "antigravity"].includes(s.tool) ? "noDoing" : "noProgress");
   put(p.ago, s.doing?.at ? t("ago", span(now - s.doing.at)) : "");
 
   const open = opened.has(s.key) && s.subagentTotal > 0;
@@ -123,22 +262,46 @@ function render() {
   }
 
   const counts = state?.counts ?? { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0 };
-  const shown = Object.keys(TEXT.en.count).filter((k) => (k !== "stalled" && k !== "open") || counts[k] > 0);
-  sync($("counts"), state ? shown : [], (k) => k, () => {
-    return el("li", "", el("span", "lamp"), el("b"), el("span"));
+  const shown = Object.keys(TEXT.en.count).filter((k) => (k !== "stalled" && k !== "open") || counts[k] > 0 || filter.chosen.has(k));
+  sync($("counts"), state ? shown : [], (k) => k, (k) => {
+    const chip = button("chip", () => {
+      if (!filter.chosen.delete(k)) filter.chosen.add(k);
+      filterChanged();
+    });
+    chip.append(el("span", "lamp"), el("b"), el("span"));
+    return chip;
   }, (node, k) => {
     node.dataset.state = k;
+    node.setAttribute("aria-pressed", String(filter.chosen.has(k)));
     put(node.children[1], String(counts[k]));
     put(node.children[2], t(`count.${k}`));
   });
 
   const source = state?.source;
-  const notice = failure ?? (source === "none" ? [t("sourceNone"), state.lastError].filter(Boolean).join(" ") : source === "cli" ? t("sourceCli") : "");
+  const notice = failure ?? (trouble && trouble.key !== side.current.key ? trouble.text : null) ?? (source === "none" ? [t("sourceNone"), state.lastError].filter(Boolean).join(" ") : source === "cli" ? t("sourceCli") : "");
   $("notice").hidden = !notice;
   put($("notice"), notice);
 
-  const groups = state?.groups ?? [];
-  $("empty").hidden = groups.length > 0;
+  const all = sessions();
+  const groups = (state?.groups ?? []).map((g) => ({ ...g, sessions: g.sessions.filter((s) => matches(s, filter, toolName(s.tool))) })).filter((g) => g.sessions.length);
+  $("empty").hidden = all.length > 0;
+  $("no-match").hidden = !all.length || groups.length > 0;
+  const used = [...new Set([...all.map((s) => s.tool), filter.tool])].filter(Boolean);
+  sync($("tool-filter"), ["", ...used], (id) => id, (id) => { const o = el("option"); o.value = id; return o; }, (o, id) => put(o, id ? toolName(id) : t("allTools")));
+  $("tool-filter").value = filter.tool;
+  $("tool-filter").hidden = used.length < 2;
+  $("search").placeholder = t("search");
+  $("search").setAttribute("aria-label", t("search"));
+  for (const node of document.querySelectorAll("[data-label]")) { node.title = t(node.dataset.label); node.setAttribute("aria-label", node.title); }
+  const waiting = all.filter((s) => lampOf(s) === "waiting" && !sent.has(s.ask?.id));
+  for (const id of sent) if (!all.some((s) => s.ask?.id === id)) sent.delete(id);
+  sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
+  sync($("limits"), state?.limits ?? [], (l) => l.tool, () => el("span", "meter", el("i", "", el("b")), el("span")), (node, l) => {
+    node.dataset.level = l.percent > 90 ? "full" : l.percent > 70 ? "high" : "fine";
+    node.querySelector("b").style.width = `${Math.min(100, l.percent)}%`;
+    put(node.children[1], t("limit", toolName(l.tool), Math.round(l.percent)));
+    node.title = l.resetsAt ? t("limitHint", Math.round(l.windowMinutes / 144) / 10, new Date(l.resetsAt * 1000).toLocaleString(t("htmlLang"))) : "";
+  });
   put($("empty-text"), t(state ? "boardEmpty" : "starting"));
   $("empty-hint").hidden = !state;
   put($("empty-folder"), state ? t("watching", shortPath(state.folder, state.home)) : "");
@@ -148,7 +311,9 @@ function render() {
     node.parts.root.title = g.root;
     sync(node.parts.rows, g.sessions, (s) => s.key, createRow, updateRow);
   });
-  for (const key of opened) if (!groups.some((g) => g.sessions.some((s) => s.key === key))) opened.delete(key);
+  for (const key of opened) if (!all.some((s) => s.key === key)) opened.delete(key);
+  if (state) side.render(state, all, t, toolName);
+  put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   renderNew();
   renderBeat();
 }
@@ -235,13 +400,22 @@ $("new-form").addEventListener("submit", async (event) => {
   const typed = $("folder").value.trim();
   $("new-start").disabled = true;
   try {
-    await invoke("launch", { tool: chosen, folder: typed });
     const folder = typed.startsWith("~") ? state.home + typed.slice(1) : typed;
+    if ($("outside").checked) await invoke("launch", { tool: chosen, folder: typed });
+    else {
+      $("new").close(); // the terminal has to be visible to know its size
+      side.prepare();
+      side.open(null, await openHere({ new: { tool: chosen, folder: typed } }, { tool: chosen, folder }));
+      render();
+    }
     recent = [folder, ...recent.filter((f) => f !== folder)].slice(0, 6);
     localStorage.setItem("folders", JSON.stringify(recent));
     localStorage.setItem("tool", chosen);
     $("new").close();
   } catch (code) {
+    if (!$("new").open) $("new").showModal();
+    if (side.current.starting) side.close();
+    render();
     const key = `launchError.${code}`;
     put($("new-error"), t(key) === key ? t("launchError.failed") : t(key));
   }
@@ -258,7 +432,11 @@ document.addEventListener("keydown", (event) => {
 
 // Listen first, then ask for what was sent before this page was ready.
 await listen("state", ({ payload }) => { onState(payload); render(); });
-await listen("beat", ({ payload }) => { beat = payload; renderBeat(); });
+await listen("beat", ({ payload }) => { beat = payload; renderBeat(); side.readTalk(); });
+await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); render(); });
+await listen("quit-asked", async ({ payload }) => {
+  if (await confirmed({ title: t("confirm.quitH", payload), text: t("confirm.quit"), yes: t("quit") })) invoke("quit");
+});
 const [firstState, firstBeat] = await invoke("get_state");
 if (firstState && !state) onState(firstState);
 beat ??= firstBeat;

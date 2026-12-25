@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -65,6 +66,58 @@ pub struct Subagent {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Choice {
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Question {
+    pub text: String,
+    /// More than one choice may be picked.
+    pub multi: bool,
+    pub choices: Vec<Choice>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AskKind {
+    Question,
+    Permission,
+}
+
+/// What an agent is waiting for.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Ask {
+    /// An answer is sent only while this is still what the agent asks.
+    pub id: String,
+    pub kind: AskKind,
+    pub tool: String,
+    /// For a permission: the whole request.
+    pub text: String,
+    pub questions: Vec<Question>,
+    /// One key answers it. Otherwise it has to be answered in the terminal.
+    pub simple: bool,
+}
+
+/// How full the context of a session is, in tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Meter {
+    pub used: u64,
+    pub window: Option<u64>,
+}
+
+/// How much of a plan has been used, as the tool itself recorded it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limit {
+    pub tool: &'static str,
+    pub percent: f64,
+    pub window_minutes: u64,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     /// The id of its tool in `tools::TOOLS`.
@@ -84,6 +137,19 @@ pub struct Session {
     pub subagent_total: usize,
     pub subagent_running: usize,
     pub source: Source,
+    /// The short id that Claude Code's own `stop`, `attach` and `rm` take.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meter: Option<Meter>,
+    /// The terminal inside this app that it runs in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<u32>,
+    /// The file with the conversation.
+    #[serde(skip)]
+    pub record: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -142,6 +208,7 @@ pub struct Snapshot {
     pub counts: Counts,
     pub settings: Settings,
     pub tools: Vec<ToolInfo>,
+    pub limits: Vec<Limit>,
     pub source: Source,
     pub last_error: Option<String>,
 }

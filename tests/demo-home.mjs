@@ -24,11 +24,10 @@ const says = (text, ago = 4000) => ({ type: "assistant", timestamp: at(ago), mes
 const runs = (name, input, ago = 2000) => ({ type: "assistant", timestamp: at(ago), message: { content: [{ type: "tool_use", name, input }] } });
 const jsonl = (lines) => lines.map((l) => JSON.stringify(l) + "\n").join("");
 
-function session(status, name, cwd, ageMs, lines) {
+function session(status, name, cwd, ageMs, lines, more = {}, sessionId = `demo-${status}`) {
   const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 900_000)"], { detached: true, stdio: "ignore", windowsHide: true });
   child.unref();
-  const sessionId = `demo-${status}`;
-  writeFileSync(join(sessions, `${child.pid}.json`), JSON.stringify({ pid: child.pid, sessionId, name, cwd, kind: "interactive", status, startedAt: now - ageMs, updatedAt: now }));
+  writeFileSync(join(sessions, `${child.pid}.json`), JSON.stringify({ pid: child.pid, sessionId, name, cwd, kind: "interactive", status, startedAt: now - ageMs, updatedAt: now, ...more }));
   const project = dir("projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
   writeFileSync(join(project, `${sessionId}.jsonl`), jsonl(lines));
   return join(project, sessionId);
@@ -37,6 +36,8 @@ function session(status, name, cwd, ageMs, lines) {
 session("busy", `<img src=x onerror="document.title='XSS'">`, shop, 7_500_000, [runs("Edit", { file_path: join(src, "cart.ts") })]);
 session("shell", "run the whole test suite 🧪", src, 300_000, [runs("Bash", { command: "bun test --coverage ".repeat(20) })]);
 session("waiting", "fix login", shop, 1_200_000, [runs("Bash", { command: "rm -rf dist" }, 65_000)]);
+const question = { question: "Which colour should the button have?", options: [{ label: "Blue", description: "Like the other buttons" }, { label: "Green", description: "Stands out more" }] };
+session("waiting", "new button", shop, 600_000, [{ type: "assistant", timestamp: at(9000), message: { content: [{ type: "tool_use", id: "ask-1", name: "AskUserQuestion", input: { questions: [question] } }] } }], { waitingFor: "input needed" }, "demo-question");
 session("blocked", "", notes, 90_000_000, [says("我需要你決定：保留舊的格式，還是全部轉換？", 3_700_000)]);
 session("dreaming", "a state this version does not know", notes, 5_000, []);
 const idle = session("idle", "monthly report", notes, 40_000, [says("All 27 parts are done.")]);
@@ -50,8 +51,8 @@ sub("r1", { agentType: "Explore", description: "Find every caller of the old API
 sub("r2", { agentType: "general-purpose", model: "opus", finished: false }, says("Comparing the two reports"));
 
 // A tool that keeps no records: only its running program can be seen.
-writeFileSync(join(base, "grok.js"), "setTimeout(() => {}, 900_000)");
-spawn(process.execPath, [join(base, "grok.js")], { cwd: src, detached: true, stdio: "ignore", windowsHide: true }).unref();
+writeFileSync(join(dir("bin"), "grok"), "setTimeout(() => {}, 900_000)");
+spawn(process.execPath, [join(base, "bin", "grok")], { cwd: src, detached: true, stdio: "ignore", windowsHide: true }).unref();
 
 const background = [{ id: "bg", sessionId: "bg-1", state: "blocked", kind: "background", name: "nightly cleanup", cwd: notes, startedAt: now - 900_000_000 }];
 writeFileSync(join(base, "background.json"), JSON.stringify(background));

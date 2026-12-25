@@ -14,8 +14,10 @@ const demo = sessions.filter((s) => s.key.startsWith("claude:")).map((s) => `${s
 console.log(demo.join("\n"));
 
 assert.equal(board.lastError, null, "the fake claude program answered");
-for (const expected of ["fix login | waiting", "monthly report | idle", "nightly cleanup | blocked"]) assert.ok(demo.includes(expected), expected);
+for (const expected of ["fix login | waiting", "new button | waiting", "monthly report | idle", "nightly cleanup | blocked"]) assert.ok(demo.includes(expected), expected);
 assert.equal(sessions.find((s) => s.name === "monthly report").subagentTotal, 27);
+const { ask } = sessions.find((s) => s.name === "new button");
+assert.deepEqual([ask.id, ask.kind, ask.questions[0].choices.map((c) => c.label)], ["ask-1", "question", ["Blue", "Green"]]);
 const grok = sessions.find((s) => s.tool === "grok" && s.cwd === join(base, "work", "shop", "src"));
 assert.ok(grok, "a running tool is found, with its folder");
 assert.equal(grok.status, "open");

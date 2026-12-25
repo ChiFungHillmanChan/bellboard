@@ -1,8 +1,8 @@
 //! Puts every source together into one snapshot for the window.
 
-use crate::procs::Vitals;
+use crate::procs::{ancestors, Vitals};
 use crate::project::{find_project_root, project_name};
-use crate::types::{Beat, Counts, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
+use crate::types::{Beat, Counts, Limit, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -22,6 +22,18 @@ pub struct Health {
 pub trait AgentAdapter: Send {
     fn list_sessions(&mut self, now: i64) -> Vec<Session>;
     fn health(&self) -> Health;
+    fn limits(&self) -> Vec<Limit> {
+        vec![]
+    }
+}
+
+/// A terminal inside this app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Terminal {
+    pub id: u32,
+    pub pid: u32,
+    /// The session it was opened to go on with.
+    pub key: Option<String>,
 }
 
 pub fn count_states(sessions: &[Session]) -> Counts {
@@ -71,6 +83,9 @@ pub struct Monitor {
     home: PathBuf,
     folder: String,
     roots: HashMap<String, (String, i64)>,
+    /// The terminal that a process runs in, looked up once.
+    owners: HashMap<u32, Option<u32>>,
+    terminals: Vec<Terminal>,
     vitals: Vitals,
     snapshot: Option<Snapshot>,
 }
@@ -78,13 +93,33 @@ pub struct Monitor {
 impl Monitor {
     pub fn new(adapters: Vec<Box<dyn AgentAdapter>>, home: PathBuf, folder: &Path) -> Self {
         let folder = folder.to_string_lossy().into_owned();
-        Monitor { adapters, home, folder, roots: HashMap::new(), vitals: Vitals::default(), snapshot: None }
+        Monitor { adapters, home, folder, roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], vitals: Vitals::default(), snapshot: None }
+    }
+
+    fn find_terminals(&mut self, sessions: &mut [Session], terminals: &[Terminal]) {
+        if self.terminals != terminals {
+            self.terminals = terminals.to_vec();
+            self.owners.clear();
+        }
+        self.owners.retain(|pid, _| sessions.iter().any(|s| s.pid == Some(*pid)));
+        for s in sessions.iter_mut().filter(|_| !terminals.is_empty()) {
+            let by_key = || terminals.iter().find(|t| t.key.as_ref() == Some(&s.key)).map(|t| t.id);
+            // On Windows an npm install is a child of the cmd.exe that the terminal started.
+            let by_pid = s.pid.and_then(|pid| {
+                *self.owners.entry(pid).or_insert_with(|| {
+                    let above = ancestors(pid);
+                    terminals.iter().find(|t| above.iter().any(|(p, _)| *p == t.pid)).map(|t| t.id)
+                })
+            });
+            s.terminal = by_pid.or_else(by_key);
+        }
     }
 
     /// Returns the new snapshot only when something visible changed.
-    pub fn refresh(&mut self, now: i64, settings: Settings, tools: &[ToolInfo]) -> Option<Snapshot> {
+    pub fn refresh(&mut self, now: i64, settings: Settings, tools: &[ToolInfo], terminals: &[Terminal]) -> Option<Snapshot> {
         let mut sessions: Vec<Session> = self.adapters.iter_mut().flat_map(|a| a.list_sessions(now)).collect();
         make_keys_unique(&mut sessions);
+        self.find_terminals(&mut sessions, terminals);
         let (home, roots) = (&self.home, &mut self.roots);
         roots.retain(|cwd, (_, at)| (now - *at).abs() < ROOT_MS && sessions.iter().any(|s| s.cwd == *cwd));
         let mut root_of = |cwd: &str| match roots.get(cwd) {
@@ -103,6 +138,7 @@ impl Monitor {
             groups: group_by_project(sessions, &self.home, &mut root_of),
             settings,
             tools: tools.to_vec(),
+            limits: self.adapters.iter().flat_map(|a| a.limits()).collect(),
             source: worst.as_ref().map_or(Source::None, |h| h.source),
             last_error: worst.and_then(|h| h.last_error),
         };
@@ -176,12 +212,12 @@ mod tests {
         let bad = Fake(Arc::default(), Health { source: Source::None, last_error: Some("not found".into()) });
         let mut m = Monitor::new(vec![Box::new(good), Box::new(bad)], "/h".into(), Path::new("/h/.claude"));
         let settings = Settings::default();
-        let first = m.refresh(1, settings, &[]).unwrap();
+        let first = m.refresh(1, settings, &[], &[]).unwrap();
         assert_eq!((first.source, first.last_error.as_deref(), first.groups.len()), (Source::None, Some("not found"), 1));
-        assert!(m.refresh(2, settings, &[]).is_none());
+        assert!(m.refresh(2, settings, &[], &[]).is_none());
         list.lock().unwrap()[0].status = Status::Busy;
-        assert_eq!(m.refresh(3, settings, &[]).unwrap().counts.working, 1);
-        assert!(m.refresh(4, Settings { refresh_ms: 5000, ..settings }, &[]).is_some(), "a settings change is visible");
+        assert_eq!(m.refresh(3, settings, &[], &[]).unwrap().counts.working, 1);
+        assert!(m.refresh(4, Settings { refresh_ms: 5000, ..settings }, &[], &[]).is_some(), "a settings change is visible");
     }
 
     #[test]
@@ -196,7 +232,7 @@ mod tests {
     fn two_processes_with_one_session_id_get_different_keys() {
         let list = Arc::new(Mutex::new(vec![s("1", "/a", "idle", Some(7), None), s("1", "/a", "busy", Some(8), None)]));
         let mut m = Monitor::new(vec![Box::new(Fake(list, Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
-        let keys: Vec<String> = m.refresh(1, Settings::default(), &[]).unwrap().groups[0].sessions.iter().map(|s| s.key.clone()).collect();
+        let keys: Vec<String> = m.refresh(1, Settings::default(), &[], &[]).unwrap().groups[0].sessions.iter().map(|s| s.key.clone()).collect();
         assert_eq!(keys, ["claude:1", "claude:1#8"]);
     }
 }

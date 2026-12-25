@@ -54,11 +54,13 @@ fn by_package(script: &str) -> Option<&'static Tool> {
     by_id(PACKAGES.iter().find(|(package, _)| inside.starts_with(package))?.1)
 }
 
-/// First arguments that mean "a helper, or a command that ends by itself", not an agent at work.
-const HELPERS: &[&str] = &[
-    "app-server", "mcp-server", "mcp", "exec-server", "daemon", "server", "serve", "lsp", "acp", "web", "agents", "auth", "login", "logout",
-    "update", "upgrade", "install", "config", "configure", "doctor", "completion", "--version", "-v", "-V", "--help", "-h",
+/// First arguments that mean "a command that ends by itself", not an agent at work.
+const ERRANDS: &[&str] = &[
+    "agents", "auth", "login", "logout", "update", "upgrade", "install", "config", "configure", "doctor", "completion", "--version", "-v", "-V", "--help", "-h",
 ];
+/// Words that turn the program into a helper of some other program, also after other options.
+const HELPERS: &[&str] =
+    &["app-server", "mcp-server", "mcp", "exec-server", "daemon", "server", "serve", "lsp", "acp", "web", "--acp", "--experimental-acp"];
 
 /// "/usr/bin/codex.js" and "C:\x\codex.exe" are both "codex".
 pub(crate) fn stem(path: &str) -> &str {
@@ -75,19 +77,36 @@ pub(crate) fn by_program(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.program == stem(name))
 }
 
+/// The agent that node, python or a shell was started for.
+fn by_script(runtime: &str, args: &[String]) -> Option<(&'static Tool, usize)> {
+    let shell = ["bash", "sh", "zsh"].contains(&stem(runtime));
+    if shell && args.iter().skip(1).any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c')) {
+        return None; // `sh -c "tail /var/log/goose"` is a line of text, not a program's path
+    }
+    let at = args.iter().skip(1).position(|a| !a.starts_with('-'))? + 1;
+    let script = args[at].replace('\\', "/");
+    let file = script.rsplit('/').next()?;
+    // An installed command has no ending. A file such as `gemini.py` is someone's own script,
+    // unless it is inside an installed package.
+    let installed = script.contains('/') && (!file.contains('.') || script.contains("/node_modules/"));
+    let tool = by_program(&script).filter(|_| installed).or_else(|| by_package(&script))?;
+    Some((tool, at))
+}
+
 /// Which agent a process is, from its name and its full command line.
 pub fn which_tool(name: &str, args: &[String]) -> Option<&'static Tool> {
     let command = args.first().map(String::as_str).unwrap_or("");
-    let (tool, rest) = if let Some(tool) = by_program(name).or(by_program(command)) {
-        (tool, args.get(1..).unwrap_or(&[]))
-    } else if is_runtime(name) || is_runtime(command) {
-        let script = args.iter().skip(1).position(|a| !a.starts_with(['-', '/']) || a.len() > 3 && a.starts_with('/'))? + 1;
-        (by_program(&args[script]).or_else(|| by_package(&args[script]))?, &args[script + 1..])
-    } else {
-        return None;
+    let cursor = || by_id("cursor").filter(|_| stem(command) == "agent" && args.iter().any(|a| a.contains("cursor-agent")));
+    let (tool, at) = match by_program(name).or(by_program(command)).or_else(cursor) {
+        Some(tool) => (tool, 0),
+        None if is_runtime(name) => by_script(name, args)?,
+        None if is_runtime(command) => by_script(command, args)?,
+        None => return None,
     };
-    let helper = rest.first().is_some_and(|a| HELPERS.contains(&a.as_str()));
-    (!helper).then_some(tool)
+    let rest = args.get(at + 1..).unwrap_or(&[]);
+    let is = |list: &[&str], a: &String| list.contains(&a.as_str());
+    let other = rest.first().is_some_and(|a| is(ERRANDS, a)) || rest.iter().take(8).any(|a| is(HELPERS, a));
+    (!other).then_some(tool)
 }
 
 /// Where programs are looked for. An app opened from the Dock does not get the PATH that a
@@ -127,11 +146,11 @@ impl Programs {
         self.dirs.iter().flat_map(|dir| endings.iter().map(move |end| dir.join(format!("{program}{end}")))).find(|p| p.is_file())
     }
 
-    /// A PATH for starting `program`: its own folder first, because an npm install is a script
-    /// that needs the `node` beside it.
+    /// The PATH for starting `program`: the user's own order, and the program's folder last,
+    /// because an npm install is a script that needs the `node` beside it.
     pub fn path_for(&self, program: &Path) -> std::ffi::OsString {
-        let own = program.parent().map(Path::to_path_buf);
-        std::env::join_paths(own.into_iter().chain(self.dirs.iter().cloned())).unwrap_or_default()
+        let own = program.parent().map(Path::to_path_buf).filter(|dir| !self.dirs.contains(dir));
+        std::env::join_paths(self.dirs.iter().cloned().chain(own)).unwrap_or_default()
     }
 }
 
@@ -153,6 +172,7 @@ mod tests {
         assert_eq!(which("node", "/Users/me/.local/bin/cursor-agent|--use-system-ca|/x/index.js"), Some("cursor"));
         assert_eq!(which("python3.12", "/usr/bin/python3.12|/Users/me/.local/bin/aider"), Some("aider"));
         assert_eq!(which("agy", "agy|-p|hello"), Some("antigravity"));
+        assert_eq!(which("node", "/Users/me/.local/bin/agent|--use-system-ca|/Users/me/.local/share/cursor-agent/versions/1/index.js"), Some("cursor"));
         assert_eq!(which("grok.exe", "C:\\Users\\me\\.grok\\bin\\grok.exe"), Some("grok"));
         assert_eq!(which("node.exe", "node|C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js"), Some("codex"));
         assert_eq!(which("node.exe", "node|C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@google\\gemini-cli\\dist\\index.js"), Some("gemini"));
@@ -167,6 +187,13 @@ mod tests {
         assert_eq!(which("Codex", "/Applications/Codex.app/Contents/MacOS/Codex"), None);
         assert_eq!(which("node", "node|/Users/me/goose/server.js"), None);
         assert_eq!(which("vim", "vim|codex"), None);
+        assert_eq!(which("python3", "python3|gemini.py"), None, "somebody's own script");
+        assert_eq!(which("python3", "python3|/Users/me/gemini.py"), None);
+        assert_eq!(which("zsh", "zsh|-c|tail -f /var/log/goose"), None);
+        assert_eq!(which("codex", "codex|-c|model=x|mcp-server"), None);
+        assert_eq!(which("node", "node|/usr/local/bin/gemini|--experimental-acp"), None);
+        assert_eq!(which("node", "/Users/me/.local/bin/cursor-agent|--use-system-ca|/x/index.js|mcp"), None);
+        assert_eq!(which("agent", "/usr/bin/agent|start"), None, "many programs are called agent");
         assert_eq!(which("cmd.exe", "cmd.exe|/K|codex"), None, "this window stays open after the agent has ended");
         assert_eq!(which("node", "node|/x/node_modules/@google/other/index.js"), None);
         assert_eq!(which("node", "node"), None);
@@ -184,6 +211,9 @@ mod tests {
         let programs = Programs::from_dirs(vec![PathBuf::from("."), a, b.clone(), b.clone()]);
         assert_eq!(programs.find("codex"), Some(b.join(file)));
         assert_eq!(programs.find("grok"), None);
-        assert_eq!(std::env::split_paths(&programs.path_for(&b.join(file))).next(), Some(b));
+        let elsewhere = dir.path().join("c").join(file);
+        let path: Vec<PathBuf> = std::env::split_paths(&programs.path_for(&elsewhere)).collect();
+        assert_eq!(path.last(), Some(&dir.path().join("c")), "the user's own folders keep their order");
+        assert_eq!(std::env::split_paths(&programs.path_for(&b.join(file))).count(), 2);
     }
 }

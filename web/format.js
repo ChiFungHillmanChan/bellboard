@@ -4,7 +4,7 @@
 export function lampOf({ status, pid }) {
   if (status === "busy" || status === "shell") return "working";
   if (status === "waiting") return "waiting";
-  if (status === "blocked") return pid === null ? "stalled" : "waiting";
+  if (status === "blocked") return pid == null ? "stalled" : "waiting";
   return status === "idle" || status === "open" ? status : "unknown";
 }
 
@@ -39,4 +39,21 @@ export function withoutFolder(text, folder) {
   if (folder.length < 2) return text;
   // Only where a path starts: not in the middle of a longer one.
   return text.split(folder).reduce((done, rest) => (/[\s"'=:(]$/.test(done) && /^[\\/]/.test(rest) ? done + rest.slice(1) : done + folder + rest));
+}
+
+/** `chosen`: the states to show, none meaning all. */
+export function matches(session, { chosen, tool, text }, toolName) {
+  if (chosen.size && !chosen.has(lampOf(session))) return false;
+  if (tool && session.tool !== tool) return false;
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  const all = [session.name, session.cwd, toolName, session.doing?.text ?? ""].join("\n").toLowerCase();
+  return words.every((word) => all.includes(word));
+}
+
+const letters = (text) => text.replace(/[^\p{L}\p{N}]/gu, "");
+
+/** Whether a terminal's screen shows this text, whatever its line breaks and frames. */
+export function screenHas(screen, text) {
+  const wanted = letters(text).slice(0, 60);
+  return wanted.length > 0 && letters(screen).includes(wanted);
 }

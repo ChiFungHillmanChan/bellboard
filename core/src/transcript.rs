@@ -108,6 +108,23 @@ pub(crate) fn scan_tail(path: &Path, size: u64, read_line: fn(&Value) -> Option<
     Some(tail)
 }
 
+/// The lines in the last `span` bytes, oldest first. Lines full of image data are left out.
+pub(crate) fn last_entries(path: &Path, span: u64) -> Vec<Value> {
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut file = File::open(path)?;
+        let start = file.metadata()?.len().saturating_sub(span);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = vec![];
+        file.take(span).read_to_end(&mut bytes)?;
+        if start > 0 {
+            bytes.drain(..bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1));
+        }
+        Ok(bytes)
+    };
+    let bytes = read().unwrap_or_default();
+    bytes.split(|b| *b == b'\n').filter(|line| line.len() <= MAX_LINE).filter_map(|line| serde_json::from_slice(line).ok()).collect()
+}
+
 fn parse(line: &[u8], read_line: fn(&Value) -> Option<Tail>) -> Option<Tail> {
     if line.len() > MAX_LINE {
         return Some(Tail::default());

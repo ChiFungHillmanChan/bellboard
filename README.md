@@ -8,21 +8,31 @@ macOS and Windows. Written in Rust with [Tauri](https://tauri.app).
 
 ## What it does
 
-- **One board for all your agents**, grouped by project, refreshed every second.
-- **Opens a new agent** in the folder you choose. It starts the maker's own program in your own terminal, with your own account and settings. Agent Hub adds nothing to the command and never talks to a model itself.
+- **One board for all your agents**, grouped by project, refreshed every second. Filter by state or tool, or search.
+- **Questions come to you.** When Claude Code asks something or wants a permission, the question appears at the top. For agents that run inside Agent Hub you answer with one click.
+- **A terminal in the window.** A new agent runs in a real terminal inside Agent Hub, or in your own terminal app if you prefer.
+- **Read along or jump there.** Click an agent that runs somewhere else to read its conversation, bring its terminal window to the front, or move the session into Agent Hub.
+- **Stop what should not run**, including background sessions that stalled long ago. Conversations are kept by the tool.
+- **Meters** for the context of each session, and for your Codex plan.
+- **Only the makers' own programs.** Agent Hub starts `claude`, `codex`, `agy` and the others exactly as you would, with your own account and settings. It adds no options, except the tool's own way to go on with a session, and it never talks to a model itself.
 - **Runs only on your computer.** No server, no account, no tracking. It reads the records your tools already keep and sends nothing anywhere.
 - Follows the light or dark look of your system. English and 繁體中文.
 
 ## Tools
 
-| Tool | On the board |
-|---|---|
-| Claude Code | working, waiting for you or idle; what it is doing; its subagents |
-| Codex | working or idle; what it is doing; its subagents |
-| Antigravity (`agy`) | working or idle; what it is doing |
-| Grok Build, Gemini CLI, GitHub Copilot, Cursor, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose, Aider | that it is open, where, and for how long |
+| Tool | State and current step | Subagents | Conversation | Context meter | Questions |
+|---|---|---|---|---|---|
+| Claude Code | yes | yes | yes | yes | yes |
+| Codex | yes | yes | yes | yes | in its terminal |
+| Antigravity (`agy`) | yes | | yes | | in its terminal |
+| Grok Build, Gemini CLI, GitHub Copilot, Cursor, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose, Aider | that it is open, where, and for how long | | | | in its terminal |
 
-Codex and Antigravity do not record when they are waiting for an approval, so the board shows them as working at that moment. The tools in the last row were added by the name of their command; most have not been tried with the real program yet. If one does not show up, please open an issue.
+All of them can be opened, used and stopped in Agent Hub. Good to know:
+
+- Codex and Antigravity do not record that they wait for an approval, so the board shows them as working at that moment.
+- When it is not certain which session belongs to which program, the board says "open" instead of guessing.
+- The tools in the last row were added by the name of their command, and most have not been tried with the real program yet. If one does not show up, please open an issue.
+- On Windows a program cannot be asked to end from outside, so Stop ends it at once. The conversation up to that point is kept.
 
 ## Install
 
@@ -37,20 +47,25 @@ npx @tauri-apps/cli@2 build
 ## Development
 
 ```sh
-cargo test -p agent-hub-core          # the core
+cargo test                            # the core, and the app's commands
 node --test tests/web/*.test.js       # the page
 cargo run -p agent-hub                # the app
 node tests/demo-home.mjs              # a folder of fake sessions; the file explains how to use it
 ```
 
 - `core/` finds and reads the agents. No window code.
-- `app/` is the window, and the three commands the page may call.
-- `web/` is the page: plain HTML, CSS and JavaScript, no build step.
+- `app/` is the window, the terminals in it, and the commands the page may call.
+- `web/` is the page: plain HTML, CSS and JavaScript, no build step. The terminal is [xterm.js](https://xtermjs.org) (MIT), in `web/vendor`.
 
 To add a tool, add one line to `core/src/tools.rs`.
 
 ## 繁體中文
 
-在一個視窗看到電腦上所有正在執行的 AI coding agent：誰在工作、誰在等待你、誰已完成；也可以在這裏開新的 agent。
+在一個視窗看到電腦上所有正在執行的 AI coding agent：誰在工作、誰在等待你、誰已完成。
 
-Agent Hub 只會開啟各工具原本的程式，使用你原有的帳戶和設定。所有資料只在你的電腦讀取，不會傳送到任何地方。支援 macOS 和 Windows。
+- agent 有問題或需要批准時，會在最上方彈出，可以直接選擇答案。
+- 可以在視窗內開啟真正的 Terminal，閱讀其他 Terminal 內 agent 的對話，或跳到它的視窗。
+- 可以停止任何 session，包括早已停滯的背景 session；對話會由工具保留。
+- 可以按狀態和工具篩選、搜尋，並看到上下文用量。
+
+Agent Hub 只會執行各工具原本的程式，使用你原有的帳戶和設定。所有資料只在你的電腦讀取，不會傳送到任何地方。支援 macOS 和 Windows。

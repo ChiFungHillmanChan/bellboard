@@ -18,10 +18,10 @@ fn main() {
     let others = OtherTools::new(Box::new(move || scanner.scan()), &from_env("CODEX_HOME", home.join(".codex")), &home.join(".gemini/antigravity-cli"));
     let mut monitor = Monitor::new(vec![Box::new(ClaudeAdapter::new(folder.clone(), cli, Box::new(running))), Box::new(others)], home, &folder);
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
-    let snapshot = monitor.refresh(now(), Settings::default(), &tools);
+    let snapshot = monitor.refresh(now(), Settings::default(), &tools, &[]);
     for _ in 0..3 {
         let started = Instant::now();
-        monitor.refresh(now(), Settings::default(), &tools);
+        monitor.refresh(now(), Settings::default(), &tools, &[]);
         eprintln!("refresh: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     }
     println!("{}", serde_json::to_string(&snapshot).unwrap());

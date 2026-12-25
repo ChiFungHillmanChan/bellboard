@@ -1,11 +1,12 @@
 //! Claude Code: status files, transcripts and subagents, with the CLI as fallback.
 
+use crate::asks::{ask_from, read_extras, Extras};
 use crate::cli::{CliSource, NOT_INSTALLED};
 use crate::monitor::{AgentAdapter, Health};
 use crate::sessions::StatusFiles;
 use crate::subagents::{to_ms, SubagentFolder};
 use crate::transcript::{expected_transcript, read_tail, search_transcript};
-use crate::types::{Doing, Session, Source};
+use crate::types::{Doing, Session, Source, Status};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ struct Known {
     searched_at: Option<i64>,
     stamp: Option<(u64, i64)>,
     doing: Option<Doing>,
+    extras: Extras,
     subagents: SubagentFolder,
 }
 
@@ -82,6 +84,7 @@ impl AgentAdapter for ClaudeAdapter {
                     let stamp = Some((meta.len(), meta.modified().map_or(0, to_ms)));
                     if stamp != known.stamp {
                         known.stamp = stamp;
+                        known.extras = read_extras(path);
                         known.doing = read_tail(path, meta.len()).and_then(|tail| tail.doing).or(known.doing.take());
                     }
                 }
@@ -92,6 +95,11 @@ impl AgentAdapter for ClaudeAdapter {
             }
             let list = known.subagents.list(path, now);
             session.doing = known.doing.clone();
+            session.meter = known.extras.meter;
+            session.record = Some(path.clone());
+            if session.status == Status::Waiting {
+                session.ask = ask_from(session.waiting_for.as_deref().unwrap_or(""), &known.extras.pending, list.running);
+            }
             session.subagents = list.items;
             session.subagent_total = list.total;
             session.subagent_running = list.running;

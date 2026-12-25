@@ -55,6 +55,11 @@ pub(crate) fn session_from(v: &Value, status: &str, source: Source) -> Session {
         subagent_total: 0,
         subagent_running: 0,
         source,
+        job: v["id"].as_str().filter(|_| v["kind"] == "background").map(str::to_string),
+        ask: None,
+        meter: None,
+        terminal: None,
+        record: None,
     }
 }
 

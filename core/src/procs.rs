@@ -24,12 +24,24 @@ pub struct AgentProcess {
     pub pid: u32,
     pub cwd: String,
     pub started_at: i64,
+    /// This process, and those of the same tool below it: an npm install is node running the
+    /// real program, and that is one agent, not two.
+    pub pids: Vec<u32>,
+    /// It was asked to go on with an earlier session.
+    pub resumed: bool,
+}
+
+const RESUME: &[&str] = &["resume", "--resume", "-r", "--continue", "-c", "--conversation"];
+
+/// Windows gives a folder as `C:\shop\`, and everything else calls it `C:\shop`.
+fn tidy(folder: &str) -> String {
+    let short = folder.trim_end_matches(['/', '\\']);
+    if short.is_empty() || short.ends_with(':') { folder.to_string() } else { short.to_string() }
 }
 
 /// Finds the agents of every tool except Claude Code, which reports its own sessions.
 #[derive(Default)]
 pub struct AgentScanner {
-    system: System,
     last: Option<(Instant, Vec<AgentProcess>)>,
 }
 
@@ -42,17 +54,18 @@ impl AgentScanner {
             found.retain(|p| alive.contains_key(&p.pid));
             return found.clone();
         }
-        let found = self.look();
+        let found = Self::look();
         self.last = Some((Instant::now(), found.clone()));
         found
     }
 
-    fn look(&mut self) -> Vec<AgentProcess> {
+    fn look() -> Vec<AgentProcess> {
         // Names of everything first, then the details of the few that could be an agent.
-        self.system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        // A new table each time: a kept one never notices that a shell has become an agent.
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
         let name = |p: &sysinfo::Process| p.name().to_string_lossy().into_owned();
-        let maybe: Vec<Pid> = self
-            .system
+        let maybe: Vec<Pid> = system
             .processes()
             .iter()
             .filter(|(_, p)| by_program(&name(p)).is_some() || is_runtime(&name(p)))
@@ -60,29 +73,96 @@ impl AgentScanner {
             .collect();
         let once = UpdateKind::OnlyIfNotSet;
         let details = ProcessRefreshKind::nothing().with_cmd(once).with_cwd(once).with_exe(once);
-        self.system.refresh_processes_specifics(ProcessesToUpdate::Some(&maybe), false, details);
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&maybe), false, details);
 
+        let args_of = |p: &sysinfo::Process| -> Vec<String> { p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect() };
         let tool_of = |pid: Pid| {
-            let p = self.system.process(pid)?;
-            let args: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-            let desktop_app = p.exe().is_some_and(|exe| exe.to_string_lossy().contains(".app/Contents/"));
-            which_tool(&name(p), &args).filter(|t| t.id != CLAUDE && !desktop_app)
+            let p = system.process(pid)?;
+            // Python itself is inside an app folder on macOS.
+            let desktop_app = |exe: &str| exe.contains(".app/Contents/") && !exe.contains("/Python.app/");
+            let desktop_app = p.exe().is_some_and(|exe| desktop_app(&exe.to_string_lossy()));
+            which_tool(&name(p), &args_of(p)).filter(|t| t.id != CLAUDE && !desktop_app)
         };
         let tools: HashMap<Pid, &'static Tool> = maybe.iter().filter_map(|pid| Some((*pid, tool_of(*pid)?))).collect();
         let mut found: Vec<AgentProcess> = vec![];
+        let mut below: Vec<(u32, u32)> = vec![];
         for (pid, tool) in &tools {
-            // An npm install is node running the real program: that is one agent, not two.
-            let parents = std::iter::successors(Some(*pid), |p| self.system.process(*p)?.parent()).skip(1).take(8);
-            if parents.into_iter().any(|p| tools.get(&p) == Some(tool)) {
+            let parents = std::iter::successors(Some(*pid), |p| system.process(*p)?.parent()).skip(1).take(8);
+            if let Some(top) = parents.into_iter().filter(|p| tools.get(p) == Some(tool)).last() {
+                below.push((top.as_u32(), pid.as_u32()));
                 continue;
             }
-            let Some(p) = self.system.process(*pid) else { continue };
-            let cwd = p.cwd().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-            found.push(AgentProcess { tool, pid: pid.as_u32(), cwd, started_at: p.start_time() as i64 * 1000 });
+            let Some(p) = system.process(*pid) else { continue };
+            let cwd = p.cwd().map(|d| tidy(&d.to_string_lossy())).unwrap_or_default();
+            let resumed = args_of(p).iter().any(|a| RESUME.contains(&a.as_str()));
+            found.push(AgentProcess { tool, pid: pid.as_u32(), cwd, started_at: p.start_time() as i64 * 1000, pids: vec![pid.as_u32()], resumed });
+        }
+        for (top, pid) in below {
+            if let Some(agent) = found.iter_mut().find(|p| p.pid == top) {
+                agent.pids.push(pid);
+            }
         }
         found.sort_by_key(|p| (p.started_at, p.pid));
         found
     }
+}
+
+/// This process and the ones above it, with their programs, nearest first.
+pub fn ancestors(pid: u32) -> Vec<(u32, std::path::PathBuf)> {
+    let mut system = System::new();
+    let mut found = vec![];
+    let mut next = Some(Pid::from_u32(pid));
+    while let Some(pid) = next.filter(|_| found.len() < 16) {
+        let details = ProcessRefreshKind::nothing().with_exe(UpdateKind::Always);
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), false, details);
+        let Some(p) = system.process(pid) else { break };
+        found.push((pid.as_u32(), p.exe().map(|e| e.to_path_buf()).unwrap_or_default()));
+        next = p.parent();
+    }
+    found
+}
+
+/// Files that these processes have open right now. Empty where the system does not say.
+#[cfg(target_os = "macos")]
+pub fn open_files(pids: &[u32]) -> Vec<std::path::PathBuf> {
+    use std::ffi::{c_int, c_void, CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    // From <sys/proc_info.h>.
+    const LIST_FDS: c_int = 1;
+    const VNODE_PATH: c_int = 2;
+    const TYPE_VNODE: u32 = 1;
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Fd {
+        fd: i32,
+        kind: u32,
+    }
+    /// `struct vnode_fdinfowithpath`: what is before the path is not needed.
+    #[repr(C, align(8))]
+    struct WithPath {
+        before: [u8; 176],
+        path: [u8; 1024],
+    }
+    let mut files = vec![];
+    for pid in pids {
+        let mut fds = vec![Fd::default(); 1024];
+        // SAFETY: the sizes are those of the buffers.
+        let bytes = unsafe { libc::proc_pidinfo(*pid as c_int, LIST_FDS, 0, fds.as_mut_ptr() as *mut c_void, size_of_val(&fds[..]) as c_int) };
+        for fd in fds.iter().take(bytes.max(0) as usize / size_of::<Fd>()).filter(|fd| fd.kind == TYPE_VNODE) {
+            let mut info = WithPath { before: [0; 176], path: [0; 1024] };
+            let size = size_of::<WithPath>() as c_int;
+            // SAFETY: as above.
+            let got = unsafe { libc::proc_pidfdinfo(*pid as c_int, fd.fd, VNODE_PATH, &mut info as *mut _ as *mut c_void, size) };
+            if let (true, Ok(path)) = (got == size, CStr::from_bytes_until_nul(&info.path)) {
+                files.push(OsStr::from_bytes(path.to_bytes()).into());
+            }
+        }
+    }
+    files
+}
+#[cfg(not(target_os = "macos"))]
+pub fn open_files(_: &[u32]) -> Vec<std::path::PathBuf> {
+    vec![]
 }
 
 pub struct Vitals {
@@ -120,6 +200,22 @@ mod tests {
         let now = crate::subagents::to_ms(std::time::SystemTime::now());
         assert!((now - alive[&me]).abs() < 600_000, "start time is wall-clock milliseconds");
         assert!(Vitals::default().read().0 > 0);
+    }
+
+    #[test]
+    fn folders_have_no_slash_at_the_end() {
+        assert_eq!([tidy("C:\\shop\\"), tidy("C:\\"), tidy("/"), tidy("/w/shop"), tidy("")], ["C:\\shop", "C:\\", "/", "/w/shop", ""]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sees_which_files_a_process_has_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("record 項目.jsonl");
+        let file = std::fs::File::create(&path).unwrap();
+        assert!(open_files(&[std::process::id()]).contains(&path));
+        drop(file);
+        assert!(!open_files(&[std::process::id(), 99_999_999]).contains(&path));
     }
 
     /// A real process with an agent's name, in a real folder.

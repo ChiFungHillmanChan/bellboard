@@ -1,11 +1,13 @@
 //! Codex keeps one record per session: `<codex dir>/sessions/YYYY/MM/DD/rollout-*.jsonl`.
-//! The process does not say which record is its own, so they are matched by folder and time.
+//! On macOS the system says which record a process has open. Elsewhere they are matched by
+//! folder and time.
 
-use crate::others::{same_folder, stamp, Stamp, START_SLACK_MS};
-use crate::procs::AgentProcess;
+use crate::others::{link, stamp, status_of, Stamp, START_SLACK_MS};
+use crate::procs::{open_files, AgentProcess};
 use crate::subagents::{QUIET_MS, SHOW_MAX};
-use crate::transcript::{one_line, scan_tail, time_ms, Tail};
-use crate::types::{Doing, Session, Status, Subagent, SubagentState};
+use crate::tools::CODEX;
+use crate::transcript::{last_entries, one_line, scan_tail, time_ms, Tail};
+use crate::types::{Doing, Limit, Meter, Session, Subagent, SubagentState};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -35,13 +37,20 @@ struct Record {
     head: Head,
 }
 
+type OpenFiles = Box<dyn Fn(&[u32]) -> Vec<PathBuf> + Send>;
+
 pub struct CodexReader {
     sessions_dir: PathBuf,
     heads: HashMap<PathBuf, Head>,
     records: Vec<Record>,
     listed_at: Option<i64>,
-    linked: HashMap<u32, PathBuf>,
+    /// Which session each process is on, by its id.
+    linked: HashMap<u32, String>,
     tails: HashMap<PathBuf, (Stamp, Tail)>,
+    meters: HashMap<PathBuf, (Stamp, Option<Meter>)>,
+    /// How much of the plan is used, from the newest record that says so.
+    pub limit: Option<Limit>,
+    open_files: OpenFiles,
 }
 
 impl CodexReader {
@@ -53,13 +62,16 @@ impl CodexReader {
             listed_at: None,
             linked: HashMap::new(),
             tails: HashMap::new(),
+            meters: HashMap::new(),
+            limit: None,
+            open_files: Box::new(open_files),
         }
     }
 
     /// Fills in what each Codex process is doing. `agents` pairs a process with its row.
     pub fn describe(&mut self, agents: &mut [(&AgentProcess, &mut Session)], now: i64) {
         if agents.is_empty() {
-            *self = CodexReader { sessions_dir: std::mem::take(&mut self.sessions_dir), ..CodexReader::new(Path::new("")) };
+            *self = CodexReader { sessions_dir: std::mem::take(&mut self.sessions_dir), open_files: std::mem::replace(&mut self.open_files, Box::new(open_files)), ..CodexReader::new(Path::new("")) };
             return;
         }
         if self.listed_at.is_none_or(|at| (now - at).abs() >= LIST_MS) {
@@ -69,13 +81,13 @@ impl CodexReader {
             self.link(agents);
         }
         for (process, session) in agents.iter_mut() {
-            let Some(path) = self.linked.get(&process.pid).cloned() else {
-                session.status = Status::Idle; // Codex starts a record with the first prompt.
-                continue;
-            };
-            let Some(head) = self.heads.get(&path).cloned() else { continue };
+            // Codex starts a record with the first prompt. Until then it is only open.
+            let Some(id) = self.linked.get(&process.pid) else { continue };
+            let Some((path, head)) = self.records.iter().find(|r| r.head.id == *id).map(|r| (r.path.clone(), r.head.clone())) else { continue };
             let tail = self.tail(&path);
-            session.status = if tail.ended { Status::Idle } else { Status::Busy };
+            session.status = status_of(&tail);
+            session.meter = self.meter(&path);
+            session.record = Some(path);
             session.doing = tail.doing;
             session.cwd = head.cwd;
             let mut subagents = self.subagents(&head.id, now);
@@ -112,28 +124,34 @@ impl CodexReader {
         let listed: HashSet<&PathBuf> = self.records.iter().map(|r| &r.path).collect();
         self.heads.retain(|path, _| listed.contains(path));
         self.tails.retain(|path, _| listed.contains(path));
+        self.meters.retain(|path, _| listed.contains(path));
     }
 
     fn link(&mut self, agents: &[(&AgentProcess, &mut Session)]) {
-        let mut taken: HashSet<PathBuf> = HashSet::new();
-        self.linked.clear();
-        // Newest process first: two in one folder then each get the record made after their start.
-        for (process, _) in agents.iter().rev() {
-            let start = process.started_at - START_SLACK_MS;
-            let free = |r: &&Record| r.head.subagent.is_none() && r.head.terminal && !taken.contains(&r.path) && r.written >= start;
-            let here = |r: &&Record| free(r) && same_folder(&r.head.cwd, &process.cwd);
-            let new = self.records.iter().filter(here).filter(|r| r.head.created >= start).max_by_key(|r| r.head.created);
-            let resumed = || self.records.iter().filter(here).max_by_key(|r| r.written);
-            // `codex --cd other/folder`: only when no other process runs in that folder.
-            let elsewhere = || {
-                let unclaimed = |r: &&Record| r.head.created >= start && !agents.iter().any(|(p, _)| same_folder(&p.cwd, &r.head.cwd));
-                self.records.iter().filter(free).filter(unclaimed).max_by_key(|r| r.head.created)
-            };
-            if let Some(record) = new.or_else(resumed).or_else(elsewhere) {
-                taken.insert(record.path.clone());
-                self.linked.insert(process.pid, record.path.clone());
+        let own = |r: &&Record| r.head.subagent.is_none() && r.head.terminal;
+        let mut unsure: Vec<&AgentProcess> = vec![];
+        for (process, _) in agents {
+            let open: HashSet<PathBuf> = (self.open_files)(&process.pids).into_iter().collect();
+            let real = |path: &Path| fs::canonicalize(path).is_ok_and(|real| open.contains(&real));
+            // A subagent's record is open as well, and so can be an earlier session's.
+            let record = if open.is_empty() { None } else { self.records.iter().filter(own).filter(|r| real(&r.path)).max_by_key(|r| r.head.created) };
+            match record {
+                Some(record) => drop(self.linked.insert(process.pid, record.head.id.clone())),
+                None => unsure.push(process),
             }
         }
+        let taken: HashSet<&String> = self.linked.iter().filter(|(pid, _)| !unsure.iter().any(|p| p.pid == **pid)).map(|(_, id)| id).collect();
+        let free = |r: &&Record| own(r) && !taken.contains(&r.head.id);
+        let records: Vec<_> = self
+            .records
+            .iter()
+            .filter(free)
+            .map(|r| crate::others::Record { id: r.head.id.clone(), folder: r.head.cwd.clone(), created: r.head.created, written: r.written })
+            .collect();
+        let mut guesses: HashMap<u32, String> = self.linked.iter().filter(|(pid, _)| unsure.iter().any(|p| p.pid == **pid)).map(|(pid, id)| (*pid, id.clone())).collect();
+        link(&mut guesses, &unsure, &records);
+        self.linked.retain(|pid, _| agents.iter().any(|(p, _)| p.pid == *pid) && !unsure.iter().any(|p| p.pid == *pid));
+        self.linked.extend(guesses);
     }
 
     fn tail(&mut self, path: &Path) -> Tail {
@@ -148,6 +166,24 @@ impl CodexReader {
         tail.doing = tail.doing.or(before);
         self.tails.insert(path.to_path_buf(), (now, tail.clone()));
         tail
+    }
+
+    fn meter(&mut self, path: &Path) -> Option<Meter> {
+        let now = stamp(path)?;
+        if let Some((_, meter)) = self.meters.get(path).filter(|(at, _)| *at == now) {
+            return *meter;
+        }
+        let entries = last_entries(path, 300_000);
+        let counts = || entries.iter().rev().map(|e| &e["payload"]).filter(|p| p["type"] == "token_count");
+        let meter = counts().find_map(|p| Some(Meter { used: p["info"]["last_token_usage"]["total_tokens"].as_u64()?, window: p["info"]["model_context_window"].as_u64() }));
+        let limit = counts().find_map(|p| {
+            let first = &p["rate_limits"]["primary"];
+            Some(Limit { tool: CODEX, percent: first["used_percent"].as_f64()?, window_minutes: first["window_minutes"].as_u64()?, resets_at: first["resets_at"].as_i64() })
+        });
+        self.limit = limit.or(self.limit);
+        let meter = meter.or(self.meters.get(path).and_then(|(_, before)| *before));
+        self.meters.insert(path.to_path_buf(), (now, meter));
+        meter
     }
 
     fn subagents(&mut self, session: &str, now: i64) -> Vec<Subagent> {
@@ -195,7 +231,7 @@ fn read_head(path: &Path) -> Option<Head> {
     })
 }
 
-fn read_line(entry: &Value) -> Option<Tail> {
+pub(crate) fn read_line(entry: &Value) -> Option<Tail> {
     let p = &entry["payload"];
     let say = |text: String| Some(Tail { doing: Some(Doing { text, at: time_ms(&entry["timestamp"]) }), ended: false }).filter(|t| t.doing.as_ref().is_some_and(|d| !d.text.is_empty()));
     let busy = || Some(Tail::default());
@@ -272,6 +308,7 @@ mod tests {
     use super::*;
     use crate::others::row;
     use crate::tools::by_id;
+    use crate::types::Status;
     use serde_json::json;
 
     const T0: i64 = 1_798_192_800_000; // 2026-12-25T10:00:00Z
@@ -280,7 +317,8 @@ mod tests {
     impl Codex {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let reader = CodexReader::new(dir.path());
+            let mut reader = CodexReader::new(dir.path());
+            reader.open_files = Box::new(|_| vec![]);
             Codex(dir, reader)
         }
         /// `minute` is when it was created, after ten o'clock.
@@ -306,7 +344,7 @@ mod tests {
         }
     }
     fn process(pid: u32, minute: i64, cwd: &str) -> AgentProcess {
-        AgentProcess { tool: by_id("codex").unwrap(), pid, cwd: cwd.into(), started_at: T0 + minute * 60_000 }
+        AgentProcess { cwd: cwd.into(), ..crate::testkit::process(by_id("codex").unwrap(), pid, T0 + minute * 60_000) }
     }
     fn item(item: Value) -> Value {
         json!({ "timestamp": "2026-12-25T10:00:05.000Z", "type": "event_msg", "payload": { "type": "item_completed", "item": item } })
@@ -326,6 +364,11 @@ mod tests {
         let s = &codex.see(&[process(7, 0, "/w/shop")], now())[0];
         assert_eq!((s.status, s.session_id.as_deref()), (Status::Busy, Some("a")));
         assert_eq!(s.doing, Some(Doing { text: "Bash  cargo test".into(), at: Some(T0 + 5_000) }));
+        let count = json!({ "type": "event_msg", "payload": { "type": "token_count", "info": { "last_token_usage": { "total_tokens": 50_000 }, "model_context_window": 200_000 },
+            "rate_limits": { "primary": { "used_percent": 14.0, "window_minutes": 10_080, "resets_at": 1_798_323_587 } } } });
+        codex.record("a", 1, "/w/shop", json!({}), &[event("task_started"), count]);
+        assert_eq!(codex.see(&[process(7, 0, "/w/shop")], now() + 2_500)[0].meter, Some(Meter { used: 50_000, window: Some(200_000) }));
+        assert_eq!(codex.1.limit.map(|l| (l.percent, l.window_minutes)), Some((14.0, 10_080)));
 
         codex.record("a", 1, "/w/shop", json!({}), &[event("task_started"), run, event("task_complete"), event("token_count")]);
         let s = &codex.see(&[process(7, 0, "/w/shop")], now() + 5_000)[0];
@@ -335,7 +378,9 @@ mod tests {
     #[test]
     fn before_the_first_prompt_there_is_no_record() {
         let mut codex = Codex::new();
-        assert_eq!(codex.see(&[process(7, 0, "/w/shop")], now())[0].status, Status::Idle);
+        assert_eq!(codex.see(&[process(7, 0, "/w/shop")], now())[0].status, Status::Open);
+        codex.record("a", 1, "/w/shop", json!({}), &[]);
+        assert_eq!(codex.see(&[process(7, 0, "/w/shop")], now() + 5_000)[0].status, Status::Open, "it has said nothing yet");
     }
 
     #[test]
@@ -354,7 +399,21 @@ mod tests {
     fn a_resumed_session_is_an_older_record_written_to_again() {
         let mut codex = Codex::new();
         codex.record("old", 1, "/w/shop", json!({}), &[]);
-        assert_eq!(codex.see(&[process(7, 30, "/w/shop")], now())[0].session_id.as_deref(), Some("old"));
+        assert_eq!(codex.see(&[process(7, 30, "/w/shop")], now())[0].session_id, None);
+        let resumed = AgentProcess { resumed: true, ..process(7, 30, "/w/shop") };
+        assert_eq!(codex.see(&[resumed], now() + 5_000)[0].session_id.as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn the_record_a_process_has_open_is_its_own_whatever_the_folder_says() {
+        let mut codex = Codex::new();
+        let open = codex.record("mine", 1, "/w/elsewhere", json!({}), &[event("task_complete")]).canonicalize().unwrap();
+        codex.record("newer", 5, "/w/shop", json!({}), &[]);
+        codex.1.open_files = Box::new(move |pids| if pids.contains(&70) { vec![open.clone()] } else { vec![] });
+        let npm = AgentProcess { pids: vec![7, 70], ..process(7, 0, "/w/shop") };
+        let rows = codex.see(&[npm, process(8, 4, "/w/shop")], now());
+        assert_eq!(rows.iter().map(|s| s.session_id.as_deref()).collect::<Vec<_>>(), [Some("mine"), Some("newer")]);
+        assert_eq!(rows[0].cwd, "/w/elsewhere");
     }
 
     #[test]
