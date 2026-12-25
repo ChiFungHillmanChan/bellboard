@@ -17,7 +17,9 @@ pub struct Start<'a> {
     pub rows: u16,
 }
 
-pub type OnOutput = Box<dyn FnMut(&[u8]) + Send>;
+/// Gets what the program writes, and returns what the terminal itself has to answer.
+pub type OnOutput = Box<dyn FnMut(&[u8]) -> Vec<u8> + Send>;
+type Listen = Box<dyn FnMut(&[u8]) + Send>;
 pub type OnEnd = Box<dyn FnOnce() + Send>;
 
 pub struct Pty {
@@ -31,15 +33,22 @@ const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Pty {
     /// `on_end` is called once, after the program has ended.
-    pub fn open(start: &Start, programs: &Programs, on_output: OnOutput, on_end: OnEnd) -> io::Result<Pty> {
+    pub fn open(start: &Start, programs: &Programs, mut on_output: OnOutput, on_end: OnEnd) -> io::Result<Pty> {
         let plain = |a: &String| !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
         if !start.args.iter().all(plain) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain argument"));
         }
-        let (pid, system, mut input) = system::open(start, programs, on_output, on_end)?;
         // A program that is busy does not read, and a long paste then has to wait for it. That
         // happens here, in order, and never in the window.
         let (keys, typed) = channel::<Vec<u8>>();
+        let back = keys.clone();
+        let listen = Box::new(move |bytes: &[u8]| {
+            let answer = on_output(bytes);
+            if !answer.is_empty() {
+                let _ = back.send(answer);
+            }
+        });
+        let (pid, system, mut input) = system::open(start, programs, listen, on_end)?;
         std::thread::spawn(move || while typed.recv().is_ok_and(|bytes| input.write_all(&bytes).is_ok()) {});
         Ok(Pty { pid, keys, system })
     }
@@ -60,7 +69,7 @@ impl Pty {
 
 #[cfg(unix)]
 mod system {
-    use super::{OnEnd, OnOutput, Programs, Start, GRACE};
+    use super::{Listen, OnEnd, Programs, Start, GRACE};
     use std::fs::File;
     use std::io::{self, Read};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -103,7 +112,7 @@ mod system {
         command
     }
 
-    pub fn open(start: &Start, programs: &Programs, mut on_output: OnOutput, on_end: OnEnd) -> io::Result<(u32, Pty, File)> {
+    pub fn open(start: &Start, programs: &Programs, mut on_output: Listen, on_end: OnEnd) -> io::Result<(u32, Pty, File)> {
         let (mut master, mut slave) = (-1, -1);
         let mut size = size(start.cols, start.rows);
         // SAFETY: plain calls with valid pointers; both descriptors are owned right away.
@@ -175,7 +184,7 @@ mod system {
 
 #[cfg(windows)]
 mod system {
-    use super::{OnEnd, OnOutput, Programs, Start, GRACE};
+    use super::{Listen, OnEnd, Programs, Start, GRACE};
     use std::ffi::{c_void, OsString};
     use std::fs::File;
     use std::io::{self, Read};
@@ -254,7 +263,7 @@ mod system {
         }
     }
 
-    pub fn open(start: &Start, programs: &Programs, mut on_output: OnOutput, on_end: OnEnd) -> io::Result<(u32, Pty, File)> {
+    pub fn open(start: &Start, programs: &Programs, mut on_output: Listen, on_end: OnEnd) -> io::Result<(u32, Pty, File)> {
         if is_script(start.program) && crate::launch::on_network(start.folder) {
             return Err(io::Error::other("network folders are not supported"));
         }
@@ -416,9 +425,13 @@ mod tests {
         std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
         let (send, receive) = channel();
         let last = send.clone();
+        let mut listener = crate::signals::Listener::default();
         let file = dir.join("my & file.json");
         let start = Start { program: &program, file: Some(("--settings", &file)), args, folder: &folder, cols: 90, rows: 25 };
-        let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b| drop(send.send(Some(b.to_vec())))), Box::new(move || drop(last.send(None))))?;
+        let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b| {
+            drop(send.send(Some(b.to_vec())));
+            listener.hear(b)
+        }), Box::new(move || drop(last.send(None))))?;
         Ok((pty, Seen(receive, String::new()), folder))
     }
 
@@ -439,6 +452,35 @@ mod tests {
         assert!(seen.ended(), "closing the terminal ends the program");
         assert!(!crate::procs::running(&[pty.pid]).contains_key(&pty.pid));
         pty.close(); // again, after the end: nothing happens
+    }
+
+    /// This also shows that the terminal of Windows lets such a report through.
+    #[test]
+    fn a_program_can_report_its_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join(if cfg!(windows) { "reports.cmd" } else { "reports" });
+        let script = if cfg!(windows) {
+            "@echo off\r\npowershell -NoProfile -Command \"[Console]::Write([char]27+']7501;state=blocked:app=x:kind=permission'+[char]27+'\\'); Start-Sleep 60\"\r\n"
+        } else {
+            "#!/bin/sh\nprintf '\\033]7501;state=blocked:app=x:kind=permission\\033\\\\'\nsleep 60\n"
+        };
+        std::fs::write(&program, script).unwrap();
+        #[cfg(unix)]
+        std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
+        let (send, said) = channel();
+        let mut listener = crate::signals::Listener::default();
+        let on_output = Box::new(move |b: &[u8]| {
+            let answer = listener.hear(b);
+            if let Some(says) = listener.says() {
+                let _ = send.send(says);
+            }
+            answer
+        });
+        let start = Start { program: &program, file: None, args: &[], folder: dir.path(), cols: 90, rows: 25 };
+        let pty = Pty::open(&start, &Programs::from_dirs(vec![]), on_output, Box::new(|| {})).unwrap();
+        let says = said.recv_timeout(Duration::from_secs(30)).expect("the report arrives");
+        pty.close();
+        assert_eq!((says.state, says.need), (crate::status::State::Blocked, Some(crate::status::Need::Permission)));
     }
 
     #[test]

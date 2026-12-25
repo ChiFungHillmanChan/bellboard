@@ -1,32 +1,65 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use bellboard_core::attention::{Event, EventKind};
 use bellboard_core::claude::{asks_now, ClaudeAdapter, SESSION_SETTINGS};
 use bellboard_core::cli::{login_shell_path, run_claude_agents, CliSource, NOT_INSTALLED};
 use bellboard_core::control::{background, end, place_of, Background};
+use bellboard_core::history::{History, Past};
 use bellboard_core::launch::open_in_terminal;
 use bellboard_core::monitor::{Monitor, Terminal};
 use bellboard_core::others::{stamp, OtherTools, Stamp};
 use bellboard_core::procs::{running, AgentScanner};
 use bellboard_core::pty::{Pty, Start};
 use bellboard_core::settings::SettingsStore;
+use bellboard_core::signals::Listener;
+use bellboard_core::single;
+use bellboard_core::status::State as Said;
 use bellboard_core::talk::{read_talk, Turn};
 use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, TOOLS};
-use bellboard_core::types::{AskKind, Beat, Session, Settings, Snapshot, ToolInfo};
+use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{App, AppHandle, Builder, Emitter, Manager, Runtime, State, UserAttentionType, WindowEvent};
+use tauri::{App, AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, State, UserAttentionType, Window, WindowEvent};
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(windows)]
+mod win;
+mod tray;
+mod words;
+
+#[cfg(target_os = "macos")]
+use mac as system;
+#[cfg(windows)]
+use win as system;
+use words::Words;
+
+/// Other systems have no notifications yet.
+#[cfg(not(any(target_os = "macos", windows)))]
+mod system {
+    pub fn listen(_: impl Fn(String) + Send + Sync + 'static) {}
+    pub fn notify(_: &str, _: &str, _: &str) {}
+    pub fn withdraw(_: &str) {}
+}
 
 /// `claude agents`, and which tools are installed.
 const SLOW_REFRESH: Duration = Duration::from_secs(30);
+/// Tools whose makers let a session go on in their own phone app. This app opens no way in itself.
+const HAS_PHONE: &[&str] = &[CLAUDE, ANTIGRAVITY];
 /// A question that is still there this long after an answer did not get it, and may be answered again.
 const ANSWER_AGAIN: Duration = Duration::from_secs(3);
+
+/// What the program in a terminal has said about itself.
+type Listening = Arc<Mutex<Listener>>;
+/// The last number given, and what runs under each number.
+type Terminals = (u32, HashMap<u32, (Pty, Terminal, Listening)>);
 
 struct Hub {
     settings: Mutex<SettingsStore>,
@@ -37,9 +70,16 @@ struct Hub {
     scratch: PathBuf,
     home: PathBuf,
     claude_dir: PathBuf,
+    codex_dir: PathBuf,
+    /// Conversations from before, as they were last listed.
+    past: Mutex<(History, Vec<Past>)>,
     cli: Arc<CliSource>,
     /// The terminals inside this window, by their number.
-    terminals: Mutex<(u32, HashMap<u32, (Pty, Terminal)>)>,
+    terminals: Mutex<Terminals>,
+    /// The language of the page. Nothing until the page has started.
+    page: Mutex<Option<Words>>,
+    /// Agents with a notification that is still on the screen.
+    told: Mutex<HashSet<String>>,
     /// Questions that were answered from here, and when: a second click must not answer the next.
     answered: Mutex<HashMap<String, Instant>>,
     /// Ends the wait between two refreshes early.
@@ -55,10 +95,33 @@ impl Hub {
         let _ = lock(&self.wake).send(());
     }
 
+    fn words(&self) -> Words {
+        lock(&self.page).unwrap_or(Words { zh: false })
+    }
+
+    /// A second click must not answer whatever comes next.
+    fn answer_once(&self, question: String) -> Result<(), &'static str> {
+        let mut answered = lock(&self.answered);
+        answered.retain(|_, at| at.elapsed() < ANSWER_AGAIN);
+        if answered.insert(question, Instant::now()).is_some() { Err("gone") } else { Ok(()) }
+    }
+
     /// The page names a session by its key; everything else about it is looked up here.
     fn session(&self, key: &str) -> Option<Session> {
         let latest = lock(&self.latest);
         latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).find(|s| s.key == key).cloned()
+    }
+
+    /// A session on the board, or a conversation from before.
+    fn session_or_past(&self, key: &str) -> Option<Session> {
+        self.session(key).or_else(|| lock(&self.past).1.iter().find(|p| p.key == key).map(Past::session))
+    }
+
+    /// Whether this conversation is open somewhere now.
+    fn is_open(&self, tool: &str, id: &str) -> bool {
+        let latest = lock(&self.latest);
+        let mut sessions = latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions);
+        sessions.any(|s| s.tool == tool && s.session_id.as_deref() == Some(id))
     }
 
     fn program(&self, tool: &str) -> Option<PathBuf> {
@@ -119,7 +182,13 @@ fn launch(hub: State<Hub>, tool: &str, folder: &str) -> Result<(), &'static str>
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum What {
-    New { tool: String, folder: String },
+    New {
+        tool: String,
+        folder: String,
+        /// Also on the maker's own phone app.
+        #[serde(default)]
+        phone: bool,
+    },
     /// Go on with a session here, in the tool's own way. If it is open somewhere else it is
     /// ended there first: two programs must not write one conversation.
     Continue { key: String },
@@ -131,9 +200,15 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
     let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
     // `ours`: this app starts Claude Code itself, so its questions can come up here.
     let (program, folder, args, key, ours) = match what {
-        What::New { tool, folder } => (find(&tool)?, hub.folder(&folder)?, vec![], None, tool == CLAUDE),
+        What::New { tool, folder, phone } => {
+            let args = if phone && HAS_PHONE.contains(&tool.as_str()) { vec!["--remote-control".to_string()] } else { vec![] };
+            (find(&tool)?, hub.folder(&folder)?, args, None, tool == CLAUDE)
+        }
         What::Continue { key } => {
-            let s = hub.session(&key).ok_or("gone")?;
+            let s = hub.session_or_past(&key).ok_or("gone")?;
+            if s.pid.is_none() && s.job.is_none() && s.session_id.as_deref().is_some_and(|id| hub.is_open(s.tool, id)) {
+                return Err("isOpen");
+            }
             // Everything that can be missing comes first: after that the other one is ended.
             let (program, folder) = (find(s.tool)?, hub.folder(&s.cwd)?);
             let words = match (s.tool, s.job, s.session_id) {
@@ -158,7 +233,20 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
     let id = terminals.0 + 1;
     let file = ours.then(|| hub.claude_settings()).flatten();
     let start = Start { program: &program, file: file.as_deref().map(|f| ("--settings", f)), args: &args, folder: &folder, cols, rows };
-    let on_output = Box::new(move |bytes: &[u8]| drop(output.send(InvokeResponseBody::Raw(bytes.to_vec()))));
+    let listening = Listening::default();
+    let (listener, handle) = (listening.clone(), app.clone());
+    let on_output = Box::new(move |bytes: &[u8]| {
+        let mut listener = lock(&listener);
+        let before = listener.says();
+        let answer = listener.hear(bytes);
+        let changed = listener.says() != before;
+        drop(listener);
+        let _ = output.send(InvokeResponseBody::Raw(bytes.to_vec()));
+        if changed {
+            handle.state::<Hub>().refresh_now();
+        }
+        answer
+    });
     let handle = app.clone();
     let on_end = Box::new(move || {
         let hub = handle.state::<Hub>();
@@ -167,9 +255,9 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
         hub.refresh_now();
     });
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
-    let terminal = Terminal { id, pid: pty.pid, key };
+    let terminal = Terminal { id, pid: pty.pid, key, says: None };
     terminals.0 = id;
-    terminals.1.insert(id, (pty, terminal));
+    terminals.1.insert(id, (pty, terminal, listening));
     drop(terminals);
     hub.refresh_now();
     Ok(id)
@@ -177,21 +265,22 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
 
 #[tauri::command]
 fn terminal_type(hub: State<Hub>, id: u32, text: &str) {
-    if let Some((pty, _)) = lock(&hub.terminals).1.get(&id) {
+    if let Some((pty, _, listening)) = lock(&hub.terminals).1.get(&id) {
         let _ = pty.write(text.as_bytes());
+        lock(listening).typed(text);
     }
 }
 
 #[tauri::command]
 fn terminal_size(hub: State<Hub>, id: u32, cols: u16, rows: u16) {
-    if let Some((pty, _)) = lock(&hub.terminals).1.get(&id) {
+    if let Some((pty, ..)) = lock(&hub.terminals).1.get(&id) {
         pty.resize(cols, rows);
     }
 }
 
 #[tauri::command]
 fn terminal_close(hub: State<Hub>, id: u32) {
-    if let Some((pty, _)) = lock(&hub.terminals).1.get(&id) {
+    if let Some((pty, ..)) = lock(&hub.terminals).1.get(&id) {
         pty.close();
     }
 }
@@ -235,10 +324,35 @@ fn show(hub: State<Hub>, key: &str) -> Result<(), &'static str> {
 /// The conversation, or nothing when it is still as it was at `seen`.
 #[tauri::command(async)]
 fn talk(hub: State<Hub>, key: &str, seen: Option<Stamp>) -> Option<(Stamp, Vec<Turn>)> {
-    let s = hub.session(key)?;
+    let s = hub.session_or_past(key)?;
     let path = s.record?;
     let now = stamp(&path).filter(|now| Some(*now) != seen)?;
     Some((now, read_talk(s.tool, &path)))
+}
+
+/// The conversations from before, newest first.
+#[tauri::command(async)]
+fn past(hub: State<Hub>) -> Vec<Past> {
+    let mut past = lock(&hub.past);
+    past.1 = past.0.list(&hub.claude_dir, &hub.codex_dir, &antigravity_dir(&hub.home));
+    past.1.clone()
+}
+
+/// Types the tool's own command for its phone app. Only when it waits for the user to type: in
+/// the middle of a question it would be an answer.
+#[tauri::command(async)]
+fn to_phone(hub: State<Hub>, key: &str) -> Result<(), &'static str> {
+    let s = hub.session(key).filter(|s| HAS_PHONE.contains(&s.tool)).ok_or("gone")?;
+    if s.lamp() != Lamp::Idle {
+        return Err("notIdle");
+    }
+    let id = s.terminal.ok_or("gone")?;
+    // Its own list of commands opens first, and needs a moment before Enter means this one.
+    for keys in ["/remote-control", "\r"] {
+        terminal_type(hub.clone(), id, keys);
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    Ok(())
 }
 
 /// Answers with the one key that the agent's own menu takes: a number, or Esc for "no". Only in
@@ -254,22 +368,69 @@ fn answer(hub: State<Hub>, key: &str, ask: &str, choice: u8) -> Result<(), &'sta
         _ => return Err("gone"),
     };
     let terminals = lock(&hub.terminals);
-    let (pty, _) = s.terminal.and_then(|id| terminals.1.get(&id)).ok_or("gone")?;
-    let mut answered = lock(&hub.answered);
-    answered.retain(|_, at| at.elapsed() < ANSWER_AGAIN);
-    if answered.insert(ask.to_string(), Instant::now()).is_some() {
-        return Err("gone");
-    }
-    drop(answered);
+    let (pty, ..) = s.terminal.and_then(|id| terminals.1.get(&id)).ok_or("gone")?;
+    hub.answer_once(ask.to_string())?;
     pty.write(keys.as_bytes()).map_err(|_| "failed")?;
     hub.refresh_now();
     Ok(())
 }
 
+/// Presses a number in a menu that the page has read from the terminal's screen. Only while the
+/// program still reports the very same stop.
+#[tauri::command(async)]
+fn pick(hub: State<Hub>, key: &str, number: u64, choice: u8) -> Result<(), &'static str> {
+    let s = hub.session(key).filter(|s| s.tool == CODEX && (1..=9).contains(&choice)).ok_or("gone")?;
+    let terminals = lock(&hub.terminals);
+    let (id, (pty, _, listening)) = s.terminal.and_then(|id| Some((id, terminals.1.get(&id)?))).ok_or("gone")?;
+    if !lock(listening).says().is_some_and(|says| says.state == Said::Blocked && says.number == number) {
+        return Err("gone");
+    }
+    hub.answer_once(format!("{id}:{number}"))?;
+    pty.write(choice.to_string().as_bytes()).map_err(|_| "failed")
+}
+
+/// The page has started, or changed its language.
+#[tauri::command(async)]
+fn page_language<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, zh: bool) {
+    let words = Words { zh };
+    if lock(&hub.page).replace(words) != Some(words) {
+        // Not while it is locked: the menu is made by the main thread, which may want it too.
+        let snapshot = lock(&hub.latest).0.clone();
+        if let Some(snapshot) = snapshot {
+            tray::update(&app, &words, &snapshot);
+        }
+    }
+}
+
+/// Closes the window. The app and its agents go on, and the icon in the menu bar stays.
+#[tauri::command(async)]
+fn hide<R: Runtime>(window: Window<R>) {
+    // A window that fills the screen would leave an empty black screen behind.
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+        std::thread::sleep(Duration::from_millis(900));
+    }
+    let _ = window.hide();
+}
+
+/// Shows the window, and in it one agent if there is a key.
+fn bring_up<R: Runtime>(app: &AppHandle<R>, key: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    let _ = app.show();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    if let Some(key) = key {
+        let _ = app.emit("go-to", key);
+    }
+}
+
 /// Ends the app, and first the terminals inside it.
 #[tauri::command(async)]
 fn quit<R: Runtime>(app: AppHandle<R>, hub: State<Hub>) {
-    lock(&hub.terminals).1.values().for_each(|(pty, _)| pty.close());
+    lock(&hub.terminals).1.values().for_each(|(pty, ..)| pty.close());
     for _ in 0..30 {
         if lock(&hub.terminals).1.is_empty() {
             break;
@@ -284,9 +445,52 @@ fn quit<R: Runtime>(app: AppHandle<R>, hub: State<Hub>) {
 fn may_quit<R: Runtime>(app: &AppHandle<R>) -> bool {
     let open = lock(&app.state::<Hub>().terminals).1.len();
     if open > 0 {
+        bring_up(app, None);
         let _ = app.emit("quit-asked", open);
     }
     open == 0
+}
+
+/// The window's own close button.
+fn close_asked<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let hub = app.state::<Hub>();
+    let choice = lock(&hub.settings).get().on_close;
+    match choice {
+        // A page that did not start cannot ask, and must not keep the window open.
+        _ if lock(&hub.page).is_none() => true,
+        OnClose::Quit => may_quit(app),
+        OnClose::Stay | OnClose::Ask => {
+            let _ = app.emit("close-asked", choice);
+            false
+        }
+    }
+}
+
+/// News that nobody has seen becomes a notification.
+fn tell<R: Runtime>(app: &AppHandle<R>, news: &[Event], snapshot: &Snapshot, settings: Settings) {
+    let hub = app.state::<Hub>();
+    let lamp = |key: &str| snapshot.groups.iter().flat_map(|g| &g.sessions).find(|s| s.key == key).map(Session::lamp);
+    let looking = app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
+    for event in news {
+        let wanted = match event.kind {
+            EventKind::Waiting => settings.notify != Notify::Off && lamp(&event.key) == Some(Lamp::Waiting),
+            EventKind::Finished => settings.notify == Notify::All,
+            EventKind::Ended => false,
+        };
+        if wanted && !looking {
+            let (title, text) = hub.words().news(event);
+            system::notify(&event.key, &title, &text);
+            lock(&hub.told).insert(event.key.clone());
+        }
+    }
+    // An answered question, or an agent that works again, takes its notification back.
+    lock(&hub.told).retain(|key| {
+        let current = matches!(lamp(key), Some(Lamp::Waiting | Lamp::Idle));
+        if !current {
+            system::withdraw(key);
+        }
+        current
+    });
 }
 
 fn installed(programs: &Programs) -> Vec<ToolInfo> {
@@ -344,7 +548,10 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
         let settings = lock(&hub.settings).get();
         let changed = {
             let tools = lock(&hub.tools).clone();
-            let mut terminals: Vec<Terminal> = lock(&hub.terminals).1.values().map(|(_, t)| t.clone()).collect();
+            let mut terminals: Vec<Terminal> = {
+                let open = lock(&hub.terminals);
+                open.1.values().map(|(_, t, listening)| Terminal { says: lock(listening).says(), ..t.clone() }).collect()
+            };
             terminals.sort_by_key(|t| t.id);
             monitor.refresh(now_ms(), settings, &tools, &terminals)
         };
@@ -366,6 +573,8 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
                 }
             }
             waiting = now;
+            tell(&app, &monitor.news, &snapshot, settings);
+            tray::update(&app, &hub.words(), &snapshot);
             let _ = app.emit("state", snapshot);
         }
         let _ = app.emit("beat", beat);
@@ -413,8 +622,8 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
             run_claude_agents(&claude, &programs, &home)
         })))
     };
+    let codex_dir = env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
     let others = {
-        let codex_dir = env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
         let mut scanner = AgentScanner::default();
         OtherTools::new(Box::new(move || scanner.scan()), &codex_dir, &antigravity_dir(&home))
     };
@@ -429,9 +638,13 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
         scratch: data_dir.join("launch"),
         home: home.clone(),
         claude_dir: claude_dir.clone(),
+        codex_dir: codex_dir.clone(),
+        past: Mutex::default(),
         wake: Mutex::new(wake),
         cli,
         terminals: Mutex::default(),
+        page: Mutex::default(),
+        told: Mutex::default(),
         answered: Mutex::default(),
     });
 
@@ -456,26 +669,67 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             show,
             talk,
             answer,
+            pick,
+            past,
+            to_phone,
+            page_language,
+            hide,
             quit
         ])
-        .on_menu_event(|app, event| {
-            if event.id() == "quit" && may_quit(app) {
-                app.exit(0);
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "quit" if may_quit(app) => app.exit(0),
+            "open" => bring_up(app, None),
+            id => {
+                if let Some(key) = id.strip_prefix(tray::GO) {
+                    bring_up(app, Some(key));
+                }
             }
         })
         .on_window_event(|window, event| match event {
             // Coming back to the window must not show data from up to ten seconds ago.
             WindowEvent::Focused(true) => window.state::<Hub>().refresh_now(),
-            WindowEvent::CloseRequested { api, .. } if !may_quit(window.app_handle()) => api.prevent_close(),
+            WindowEvent::CloseRequested { api, .. } if !close_asked(window.app_handle()) => api.prevent_close(),
             _ => {}
         })
 }
 
+/// What belongs to the computer around the window: the icon, notifications, and being asked to end.
+fn settle_in<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    tray::make(app.handle())?;
+    let handle = app.handle().clone();
+    system::listen(move |key| bring_up(&handle, Some(&key)));
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.handle().clone();
+        mac::ask_before_quit(move || may_quit(&handle));
+    }
+    Ok(())
+}
+
 fn main() {
-    let builder = with_hub(Builder::default()).setup(|app| start(app));
+    let (send, opened_again) = channel();
+    if !single::first("com.hillmanchan.bellboard", move || {
+        let _ = send.send(());
+    }) {
+        return;
+    }
+    let builder = with_hub(Builder::default()).setup(move |app| {
+        start(app)?;
+        settle_in(app)?;
+        let handle = app.handle().clone();
+        std::thread::spawn(move || opened_again.iter().for_each(|()| bring_up(&handle, None)));
+        Ok(())
+    });
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
-    builder.run(tauri::generate_context!()).expect("Bellboard could not start");
+    let app = builder.build(tauri::generate_context!()).expect("Bellboard could not start");
+    app.run(|_app, _event| {
+        // The Dock icon was clicked while the window was closed.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { has_visible_windows: false, .. } = _event {
+            bring_up(_app, None);
+        }
+    });
 }
 
 #[cfg(all(test, unix))]

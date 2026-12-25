@@ -50,6 +50,44 @@ export function matches(session, { chosen, tool, text }, toolName) {
   return words.every((word) => all.includes(word));
 }
 
+/** What ended or finished after `from`: the last word of each agent, newest first. */
+export function recapOf(events, from) {
+  const last = new Map();
+  for (const e of events) if (e.at >= from) last.set(e.key, e);
+  return [...last.values()].filter((e) => e.kind !== "waiting").reverse();
+}
+
+/** The question and its numbered choices at the end of a terminal's screen, or null when any
+ *  part of it is not certain. */
+export function menuOf(rows) {
+  const choice = (row) => /^\s*[›❯>]?\s*([1-9])\. (\S.*)$/.exec(row ?? "");
+  let first = rows.length - 1;
+  while (first >= 0 && choice(rows[first])?.[1] !== "1") first--;
+  if (first < 0) return null;
+  const choices = [];
+  let i = first;
+  for (; i < rows.length && rows[i].trim(); i++) {
+    const found = choice(rows[i]);
+    if (found && Number(found[1]) === choices.length + 1) choices.push(found[2].trim());
+    else if (found || !/^\s{3,}/.test(rows[i])) return null;
+    else choices.push(`${choices.pop()} ${rows[i].trim()}`);
+  }
+  // The line under a menu that still waits. An answered one further up has none.
+  const under = rows.slice(i).filter((row) => row.trim());
+  if (choices.length < 2 || !/^\s*press enter to confirm/i.test(under[0] ?? "") || under.length > 2) return null;
+  let top = first - 1;
+  while (top >= 0 && !/^\s*(Would you like|Do you want) /.test(rows[top])) top--;
+  if (top < 0) return null;
+  const text = rows.slice(top, first).map((row) => row.trim()).join("\n").replace(/\n{2,}/g, "\n").trim();
+  return { text, choices: choices.map((c) => c.replace(/\s*\((?:[a-z]|esc|enter)\)$/, "")) };
+}
+
+/** The day of a time, counted back from now: 0 is today. */
+export function daysAgo(now, at) {
+  const day = (ms) => new Date(ms).setHours(12, 0, 0, 0);
+  return Math.max(0, Math.round((day(now) - day(at)) / 86_400_000));
+}
+
 const letters = (text) => text.replace(/[^\p{L}\p{N}]/gu, "");
 
 /** Whether a terminal's screen shows this text, whatever its line breaks and frames. */

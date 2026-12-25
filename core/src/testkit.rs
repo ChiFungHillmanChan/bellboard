@@ -74,3 +74,8 @@ impl FakeHome {
 pub fn process(tool: &'static crate::tools::Tool, pid: u32, started_at: i64) -> crate::procs::AgentProcess {
     crate::procs::AgentProcess { tool, pid, cwd: String::new(), started_at, pids: vec![pid], resumed: false }
 }
+
+/// A Claude Code session on the board, with nothing known about it.
+pub fn session(id: &str) -> crate::types::Session {
+    crate::sessions::session_from(&json!({ "sessionId": id, "cwd": "/a" }), "idle", crate::types::Source::Files)
+}

@@ -50,6 +50,7 @@ pub(crate) fn session_from(v: &Value, status: &str, source: Source) -> Session {
         status: Status::parse(status),
         waiting_for: v["waitingFor"].as_str().map(str::to_string),
         started_at: millis(v, "startedAt"),
+        since: None,
         doing: None,
         subagents: vec![],
         subagent_total: 0,
@@ -57,6 +58,7 @@ pub(crate) fn session_from(v: &Value, status: &str, source: Source) -> Session {
         source,
         job: v["id"].as_str().filter(|_| v["kind"] == "background").map(str::to_string),
         ask: None,
+        says: None,
         meter: None,
         terminal: None,
         record: None,
@@ -151,7 +153,7 @@ mod tests {
             serde_json::to_value(&list).unwrap(),
             json!([{
                 "tool": "claude", "key": "claude:s-1", "pid": 101, "sessionId": "s-1", "name": "fix login", "cwd": "/Users/me/shop",
-                "kind": "interactive", "status": "busy", "waitingFor": null, "startedAt": 1798000000000i64, "doing": null,
+                "kind": "interactive", "status": "busy", "waitingFor": null, "startedAt": 1798000000000i64, "since": null, "doing": null,
                 "subagents": [], "subagentTotal": 0, "subagentRunning": 0, "source": "files",
             }])
         );

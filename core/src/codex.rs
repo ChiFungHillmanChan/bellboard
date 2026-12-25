@@ -266,6 +266,13 @@ pub(crate) fn read_line(entry: &Value) -> Option<Tail> {
     }
 }
 
+/// What the user typed, if this line is that.
+pub(crate) fn said_by_user(entry: &Value) -> Option<String> {
+    let item = &entry["payload"]["item"];
+    let words = item["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str());
+    (item["type"] == "UserMessage").then(|| words.collect::<Vec<_>>().join(" "))
+}
+
 /// A command is a string, or a list such as ["/bin/zsh", "-lc", "the command"].
 fn command(value: &Value) -> String {
     let words: Vec<&str> = match value {

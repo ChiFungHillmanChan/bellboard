@@ -1,9 +1,9 @@
 import { $, button, confirmed, el, put } from "./dom.js";
-import { clock, duration, freshness, lampOf, matches, shortPath, withoutFolder } from "./format.js";
+import { clock, daysAgo, duration, freshness, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
 import * as side from "./side.js";
 import { sync } from "./sync.js";
-import { onScreen, openHere } from "./term.js";
+import { menuOn, onScreen, openHere } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -51,7 +51,9 @@ $("clear").addEventListener("click", () => {
 
 // ---- what can be done with a session
 let trouble = null; // { key, text }: shown in the open view, or at the top
-const find = (key) => sessions().find((s) => s.key === key);
+let past = null; // conversations from before, once they have been asked for
+const find = (key) => sessions().find((s) => s.key === key) ?? past?.find((s) => s.key === key);
+const PHONE = ["claude", "antigravity"]; // the makers whose own phone app takes over a session
 function fail(key, error) {
   trouble = { key, text: reason(error) };
   render();
@@ -81,8 +83,8 @@ async function bringHere({ key }) {
   let s = find(key);
   if (!s || moving.has(key)) return;
   if (s.terminal) return openSide(s);
-  // A background session has no window of its own, so nothing has to end first.
-  if (!s.job && !(await confirmed({ title: t("confirm.hereH", nameOf(s)), text: t("confirm.here"), yes: t("continueHere") }))) return;
+  // A background session has no window of its own, and one from before has ended already.
+  if (!s.job && !s.past && !(await confirmed({ title: t("confirm.hereH", nameOf(s)), text: t("confirm.here"), yes: t("continueHere") }))) return;
   s = find(key);
   if (!s) return fail(key, "gone");
   if (s.terminal) return openSide(s);
@@ -94,7 +96,7 @@ async function bringHere({ key }) {
   // It can take seconds. Someone who looks at something else by then stays there.
   const waiting = () => side.current.starting && side.current.key === key;
   try {
-    const id = await openHere({ continue: { key } }, { tool: s.tool, folder: s.cwd });
+    const id = await openHere({ continue: { key } }, { tool: s.tool, folder: s.cwd, name: s.name });
     if (waiting()) side.open(s, id);
   } catch (error) {
     if (waiting()) side.current.starting = false;
@@ -116,6 +118,12 @@ function openSide(s) {
 $("side-close").addEventListener("click", () => { side.close(); render(); });
 $("side-show").addEventListener("click", () => { const s = find(side.current.key); if (s) showWindow(s); });
 $("side-here").addEventListener("click", () => { const s = find(side.current.key); if (s) bringHere(s); });
+$("side-phone").addEventListener("click", async () => {
+  const s = find(side.current.key);
+  if (!s || !(await confirmed({ title: t("confirm.phoneH", nameOf(s)), text: t(`confirm.phone.${s.tool}`), yes: t("confirm.phoneYes"), calm: true }))) return;
+  trouble = null;
+  invoke("to_phone", { key: s.key }).catch((error) => fail(s.key, error));
+});
 $("side-stop").addEventListener("click", () => {
   const s = find(side.current.key);
   if (s) stop(s);
@@ -125,7 +133,9 @@ $("side-stop").addEventListener("click", () => {
 // ---- questions
 const sent = new Map(); // questions answered from here, and when
 /** An answer that did not arrive brings the question back. */
-const isSent = (ask) => sent.has(ask?.id) && (beat?.at ?? 0) < sent.get(ask.id) + 3000;
+const isSent = (s) => sent.has(askId(s)) && (beat?.at ?? 0) < sent.get(askId(s)) + 3000;
+/** One question of one agent: from its record, or from what it reports in its terminal. */
+const askId = (s) => s.ask?.id ?? (s.says ? `${s.terminal}:${s.says.number}` : undefined);
 // The cards have just moved, so a second click could land on another question.
 const settle = { shown: "", until: 0 };
 
@@ -141,9 +151,22 @@ async function answer(s, choice) {
   await invoke("answer", { key: s.key, ask: s.ask.id, choice }).catch((error) => { sent.delete(s.ask.id); fail(s.key, error); });
 }
 
+/** Presses a number in the menu that is on the terminal's screen, if it is still the same one. */
+async function pick(s, menu, choice) {
+  trouble = null;
+  if (JSON.stringify(menuOn(s.terminal)) !== JSON.stringify(menu)) {
+    openSide(s);
+    return fail(s.key, "notSeen");
+  }
+  const id = askId(s);
+  sent.set(id, Date.now());
+  render();
+  await invoke("pick", { key: s.key, number: s.says.number, choice }).catch((error) => { sent.delete(id); fail(s.key, error); });
+}
+
 function createAsk(s) {
-  const parts = { name: el("b"), tool: el("span", "tag"), what: el("span", "small"), body: el("div", "ask-body"), actions: el("div", "ask-actions") };
-  const node = el("article", "ask", el("div", "line", el("span", "lamp"), parts.name, parts.tool, parts.what), parts.body, parts.actions);
+  const parts = { wait: el("span", "age"), name: el("b"), tool: el("span", "tag"), what: el("span", "small"), body: el("div", "ask-body"), actions: el("div", "ask-actions") };
+  const node = el("article", "ask", el("div", "line", el("span", "lamp"), parts.name, parts.tool, parts.what, parts.wait), parts.body, parts.actions);
   node.parts = parts;
   return node;
 }
@@ -153,12 +176,15 @@ function updateAsk(node, s) {
   node.dataset.state = "waiting";
   put(p.name, nameOf(s));
   put(p.tool, toolName(s.tool));
-  const { ask } = s;
-  put(p.what, ask?.kind === "permission" ? t("ask.permission", ask.tool) : ask ? "" : t("ask.other"));
+  const { ask, says } = s;
   const here = Boolean(s.terminal);
+  put(p.what, ask?.kind === "permission" ? t("ask.permission", ask.tool) : ask ? "" : says?.need ? t(`ask.need.${says.need}`) : t(here ? "ask.otherHere" : "ask.other"));
+  put(p.wait, s.since ? t("waitingFor", span(Date.now() - s.since)) : "");
+  // Codex takes the number at once. Other menus may not, so those are answered in the terminal.
+  const menu = here && !ask && says && s.tool === "codex" ? menuOn(s.terminal) : null;
   const direct = here && ask?.simple;
   // Built again only when it asks something else, so a button is never replaced under the mouse.
-  const now = JSON.stringify([ask ?? s.doing?.text, here, lang, s.pid]);
+  const now = JSON.stringify([ask ?? [says, menu, s.doing?.text], here, lang, s.pid]);
   if (node.dataset.now === now) return;
   node.dataset.now = now;
   const words = (cls, text) => { const n = el("div", cls); put(n, text); return n; };
@@ -166,7 +192,17 @@ function updateAsk(node, s) {
   p.body.replaceChildren();
   p.actions.replaceChildren();
   if (ask?.kind === "permission") p.body.append(words("request", ask.text));
-  else if (!ask && s.doing) p.body.append(words("request", withoutFolder(s.doing.text, s.cwd)));
+  else if (menu) {
+    p.body.append(words("request", menu.text));
+    const list = el("div", "choices");
+    menu.choices.forEach((label, i) => {
+      const node = act("choice", "", (live) => live.says?.number === says.number && pick(live, menu, i + 1));
+      node.replaceChildren(words("", label));
+      list.append(node);
+    });
+    p.body.append(list);
+  } else if (says?.text) p.body.append(words("question", says.text));
+  if (!ask && !menu && s.doing) p.body.append(words("request", withoutFolder(s.doing.text, s.cwd)));
   for (const q of ask?.questions ?? []) {
     p.body.append(words("question", q.multi ? `${q.text} (${t("ask.multi")})` : q.text));
     const list = el("div", "choices");
@@ -230,7 +266,8 @@ function updateRow(row, s) {
   put(p.tool, toolName(s.tool));
   p.kind.hidden = s.kind !== "background";
   put(p.kind, t("background"));
-  put(p.status, t(`state.${s.status === "shell" ? "shell" : lamp}`));
+  const state = t(`state.${s.status === "shell" ? "shell" : lamp}`);
+  put(p.status, s.since && ["waiting", "working", "idle"].includes(lamp) ? `${state} · ${span(now - s.since)}` : state);
   put(p.age, s.startedAt ? t(lamp === "stalled" ? "startedAgo" : "openFor", span(now - s.startedAt)) : "");
   putDoing(p.doing, s.doing, s.cwd, ["claude", "codex", "antigravity"].includes(s.tool) ? "noDoing" : "noProgress");
   put(p.ago, s.doing?.at ? t("ago", span(now - s.doing.at)) : "");
@@ -273,7 +310,90 @@ function createGroup() {
   return node;
 }
 
+// ---- what happened while nobody was looking
+const away = { left: null, from: null, back: null };
+addEventListener("blur", () => { away.left ??= Date.now(); });
+addEventListener("focus", () => {
+  // A short look at something else is not being away.
+  if (away.left && Date.now() - away.left > 60_000) Object.assign(away, { from: away.left, back: Date.now() });
+  away.left = null;
+  render();
+});
+$("recap-close").addEventListener("click", () => { away.from = null; render(); });
+
+function renderRecap() {
+  const list = away.from ? recapOf((state?.events ?? []).filter((e) => e.at <= away.back), away.from) : [];
+  $("recap").hidden = !list.length;
+  if (!list.length) return;
+  put($("recap-h"), t("recap.h", span(away.back - away.from), list.length));
+  sync($("recap-list"), list.slice(0, 8), (e) => e.key, (e) => {
+    const line = button("recap-line", () => { const s = find(e.key); if (s) openSide(s); });
+    line.append(el("span", "lamp"), el("b"), el("span", "small"), el("span", "doing"), el("span", "age"));
+    return line;
+  }, (line, e) => {
+    const [, name, what, text, ago] = line.children;
+    line.dataset.state = e.kind === "finished" ? "idle" : "unknown";
+    line.disabled = !find(e.key);
+    put(name, nameOf(e));
+    put(what, t(`recap.${e.kind}`));
+    putDoing(text, e, e.cwd);
+    put(ago, t("ago", span(Date.now() - e.at)));
+  });
+}
+
+// ---- conversations from before
+let showsPast = false;
+async function readPast() {
+  const list = await invoke("past").catch(() => null);
+  past = (list ?? []).map((p) => ({ ...p, past: true, status: "past", pid: null, kind: "interactive", subagents: [], subagentTotal: 0, subagentRunning: 0, doing: null }));
+  render();
+}
+$("past-toggle").addEventListener("click", () => {
+  showsPast = !showsPast;
+  if (showsPast) readPast();
+  render();
+});
+
+function renderPast() {
+  $("past-toggle").setAttribute("aria-pressed", String(showsPast));
+  $("past").hidden = !showsPast;
+  $("board").hidden = $("asks").hidden = showsPast;
+  if (!showsPast) return;
+  const live = new Map(sessions().map((s) => [`past:${s.tool}:${s.sessionId}`, s]));
+  const found = (past ?? []).filter((p) => matches(p, { chosen: new Set(), tool: filter.tool, text: filter.text }, toolName(p.tool)));
+  const days = new Map();
+  for (const p of found) {
+    const ago = daysAgo(Date.now(), p.at);
+    const day = ago < 2 ? t(`day.${ago}`) : new Date(p.at).toLocaleDateString(t("htmlLang"), { month: "long", day: "numeric", year: "numeric" });
+    if (!days.has(day)) days.set(day, []);
+    days.get(day).push(p);
+  }
+  const groups = days.size ? [...days] : [[t(past ? "pastNone" : "starting"), []]];
+  sync($("past"), groups, ([day]) => day, createGroup, (node, [day, list]) => {
+    put(node.parts.name, day);
+    node.parts.rows.hidden = !list.length;
+    sync(node.parts.rows, list, (p) => p.key, (p) => {
+      const parts = { name: button("name", () => openSide(live.get(p.key) ?? p)), tool: el("span", "tag"), open: el("span", "state"), age: el("span", "age"), folder: el("div", "doing") };
+      const row = el("div", "row", el("span", "lamp"), el("div", "", el("div", "line", parts.name, parts.tool, parts.open, parts.age), el("div", "line", parts.folder)));
+      row.addEventListener("click", (event) => { if (!event.target.closest("button") && !String(getSelection())) parts.name.click(); });
+      row.parts = parts;
+      return row;
+    }, (row, p) => {
+      const now = live.get(p.key);
+      row.dataset.state = now ? lampOf(now) : "past";
+      row.classList.toggle("chosen", side.current.key === (now?.key ?? p.key));
+      put(row.parts.name, nameOf(p));
+      put(row.parts.tool, toolName(p.tool));
+      put(row.parts.open, now ? t("isOpen") : "");
+      put(row.parts.folder, shortPath(p.cwd, state?.home ?? ""));
+      put(row.parts.age, new Date(p.at).toLocaleTimeString(t("htmlLang"), { hour: "2-digit", minute: "2-digit" }));
+    });
+  });
+}
+
+let told = null; // the language that the menu bar and the notifications use
 function render() {
+  if (told !== lang && state) invoke("page_language", { zh: (told = lang) === "zh" });
   document.documentElement.lang = t("htmlLang");
   for (const node of document.querySelectorAll("[data-t]")) put(node, t(node.dataset.t));
   for (const button of document.querySelectorAll("[data-set]")) {
@@ -304,21 +424,24 @@ function render() {
   $("notice").hidden = !notice;
   put($("notice"), notice);
 
+  renderRecap();
+  renderPast();
   const all = sessions();
   const groups = (state?.groups ?? []).map((g) => ({ ...g, sessions: g.sessions.filter((s) => matches(s, filter, toolName(s.tool))) })).filter((g) => g.sessions.length);
-  $("empty").hidden = all.length > 0;
-  $("no-match").hidden = !all.length || groups.length > 0;
-  const used = [...new Set([...all.map((s) => s.tool), filter.tool])].filter(Boolean);
+  $("empty").hidden = showsPast || all.length > 0;
+  $("no-match").hidden = showsPast || !all.length || groups.length > 0;
+  const used = [...new Set([...all.map((s) => s.tool), ...(showsPast ? past ?? [] : []).map((p) => p.tool), filter.tool])].filter(Boolean);
   sync($("tool-filter"), ["", ...used], (id) => id, (id) => { const o = el("option"); o.value = id; return o; }, (o, id) => put(o, id ? toolName(id) : t("allTools")));
   $("tool-filter").value = filter.tool;
   $("tool-filter").hidden = used.length < 2;
   $("search").placeholder = t("search");
   $("search").setAttribute("aria-label", t("search"));
   for (const node of document.querySelectorAll("[data-label]")) { node.title = t(node.dataset.label); node.setAttribute("aria-label", node.title); }
-  const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s.ask));
-  const cards = JSON.stringify([notice, waiting.map((s) => [s.key, s.ask ?? s.doing?.text, s.terminal])]);
+  // Who has waited longest comes first, and a new one never pushes the others down.
+  const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
+  const cards = JSON.stringify([notice, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, s.doing?.text], s.terminal])]);
   if (settle.shown !== cards) Object.assign(settle, { shown: cards, until: performance.now() + 600 });
-  for (const id of sent.keys()) if (!all.some((s) => s.ask?.id === id)) sent.delete(id);
+  for (const id of sent.keys()) if (!all.some((s) => askId(s) === id)) sent.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
   sync($("limits"), state?.limits ?? [], (l) => l.tool, () => el("span", "meter", el("i", "", el("b")), el("span")), (node, l) => {
     node.dataset.level = l.percent > 90 ? "full" : l.percent > 70 ? "high" : "fine";
@@ -336,7 +459,9 @@ function render() {
     sync(node.parts.rows, g.sessions, (s) => s.key, createRow, updateRow);
   });
   for (const key of opened) if (!all.some((s) => s.key === key)) opened.delete(key);
-  if (state) side.render(state, all, t, toolName);
+  if (state) side.render(state, past ? [...all, ...past] : all, t, toolName);
+  const open = all.find((s) => s.key === side.current.key);
+  $("side-phone").hidden = !open?.terminal || !PHONE.includes(open.tool) || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   renderNew();
   renderBeat();
@@ -393,6 +518,9 @@ function renderNew() {
     node.classList.toggle("chosen", input.checked);
     put(name, tool.name);
   });
+  $("phone-check").hidden = !PHONE.includes(chosen);
+  $("phone-check").querySelector("input").disabled = $("outside").checked;
+  put($("phone-hint"), PHONE.includes(chosen) ? ($("phone").checked ? t(`confirm.phone.${chosen}`) : "") : chosen === "codex" ? t("phoneCodex") : "");
   const absent = state.tools.filter((tool) => !tool.installed).map((tool) => tool.name);
   put($("absent"), absent.length ? t("notInstalled", ...absent) : "");
   const folders = [...new Set([...recent, ...state.groups.map((g) => g.root)])].filter((f) => f && f !== state.home).slice(0, 6);
@@ -412,10 +540,12 @@ function openNew() {
   const usable = (id) => state.tools.some((tool) => tool.id === id && tool.installed);
   if (!usable(chosen)) chosen = [localStorage.getItem("tool"), ...state.tools.map((tool) => tool.id)].find(usable) ?? null;
   $("folder").value ||= shortPath(recent[0] ?? state.groups[0]?.root ?? "", state.home);
+  $("phone").checked = false; // each time a new choice: it sends the conversation to the maker's servers
   $("new").showModal();
   renderNew();
   $("folder").focus();
 }
+for (const id of ["phone", "outside"]) $(id).addEventListener("change", renderNew);
 
 $("new-cancel").addEventListener("click", () => $("new").close());
 $("new-form").addEventListener("submit", async (event) => {
@@ -429,7 +559,7 @@ $("new-form").addEventListener("submit", async (event) => {
     else {
       $("new").close(); // the terminal has to be visible to know its size
       side.prepare();
-      const id = await openHere({ new: { tool: chosen, folder: typed } }, { tool: chosen, folder });
+      const id = await openHere({ new: { tool: chosen, folder: typed, phone: $("phone").checked && PHONE.includes(chosen) } }, { tool: chosen, folder });
       if (side.current.starting && side.current.key === null) side.open(null, id);
       render();
     }
@@ -467,6 +597,25 @@ await listen("beat", ({ payload }) => { beat = payload; renderBeat(); side.readT
 await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); render(); });
 await listen("quit-asked", async ({ payload }) => {
   if (await confirmed({ title: t("confirm.quitH", payload), text: t("confirm.quit"), yes: t("quit") })) invoke("quit");
+});
+await listen("go-to", ({ payload }) => {
+  const s = sessions().find((one) => one.key === payload);
+  showsPast = false;
+  if (s) openSide(s);
+});
+await listen("close-asked", async ({ payload }) => {
+  if (payload === "stay") return invoke("hide");
+  const dialog = $("closing");
+  if (dialog.open) return;
+  const place = t(navigator.userAgent.includes("Macintosh") ? "closing.mac" : "closing.windows");
+  put($("closing-text"), t("closing.text", place));
+  dialog.returnValue = "";
+  dialog.showModal();
+  await new Promise((done) => dialog.addEventListener("close", done, { once: true }));
+  const choice = dialog.returnValue;
+  if (!choice) return;
+  if ($("closing-box").checked) await invoke("set_settings", { patch: { onClose: choice } }).catch(() => {});
+  invoke(choice === "stay" ? "hide" : "quit");
 });
 const [firstState, firstBeat] = await invoke("get_state");
 if (firstState && !state) onState(firstState);

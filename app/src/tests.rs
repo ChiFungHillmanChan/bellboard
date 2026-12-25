@@ -20,7 +20,17 @@ mkdir -p "$CLAUDE_CONFIG_DIR/projects/any"
 echo "{\"pid\":$$,\"sessionId\":\"s1\",\"cwd\":\"$PWD\",\"status\":\"waiting\",\"waitingFor\":\"input needed\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
 stty -icanon
 echo "$*" > "$CLAUDE_CONFIG_DIR/args"
+case "$*" in *remote-control*) echo "{\"pid\":$$,\"sessionId\":\"s1\",\"cwd\":\"$PWD\",\"status\":\"idle\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"; dd bs=1 count=16 2>/dev/null > "$CLAUDE_CONFIG_DIR/phone"; sleep 60;; esac
 dd bs=1 count=1 2>/dev/null > "$CLAUDE_CONFIG_DIR/key"
+sleep 60
+"#;
+
+/// Reports its state the way the real one does: it asks, and the first key is the answer.
+const CODEX_STAND_IN: &str = r#"#!/bin/sh
+stty -icanon -echo
+printf '\033]7501;state=blocked:app=codex:kind=permission\033\\'
+dd bs=1 count=1 2>/dev/null > "$CODEX_HOME/key"
+printf '\033]7501;state=working:app=codex\033\\'
 sleep 60
 "#;
 
@@ -58,7 +68,20 @@ fn open_answer_and_stop() {
     fs::write(&claude, CLAUDE_STAND_IN).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&claude).status().unwrap();
     // The only test in this program, so nothing else reads these at the same time.
-    for (name, value) in [("CLAUDE_CONFIG_DIR", &config), ("BELLBOARD_CLAUDE", &claude), ("BELLBOARD_DATA_DIR", &base.join("data")), ("CODEX_HOME", &base.join("codex"))] {
+    // Codex is found by its name, as the real one is. The user's own tools must never start here:
+    // the app asks the login shell for the PATH, so that is a stand-in too, and so is the home.
+    let bin = base.join("bin");
+    for dir in ["bin", "codex", "home"] {
+        fs::create_dir_all(base.join(dir)).unwrap();
+    }
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let shell = format!("#!/bin/sh\nPATH='{path}'\nexport PATH\nexec /bin/sh \"$@\"\n");
+    for (name, text) in [("codex", CODEX_STAND_IN), ("shell", &shell)] {
+        fs::write(bin.join(name), text).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(bin.join(name)).status().unwrap();
+    }
+    std::env::set_var("PATH", &path);
+    for (name, value) in [("CLAUDE_CONFIG_DIR", &config), ("BELLBOARD_CLAUDE", &claude), ("BELLBOARD_DATA_DIR", &base.join("data")), ("CODEX_HOME", &base.join("codex")), ("HOME", &base.join("home")), ("SHELL", &bin.join("shell"))] {
         std::env::set_var(name, value);
     }
     let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
@@ -122,4 +145,60 @@ fn open_answer_and_stop() {
     assert!(outside.try_wait().unwrap().is_none(), "it is still running");
     outside.kill().unwrap();
     outside.wait().unwrap();
+
+    // A tool that reports its state lights up at once, and a number goes to that question only.
+    call(&window, "set_settings", json!({ "patch": { "refreshMs": 5000 } })).unwrap();
+    assert_eq!(app.state::<Hub>().program("codex"), Some(bin.join("codex")), "never the real one");
+    let id = open(json!({ "new": { "tool": "codex", "folder": work } })).unwrap();
+    let codex = || {
+        let state = call(&window, "get_state", json!({})).unwrap();
+        let groups = state[0]["groups"].as_array().cloned().unwrap_or_default();
+        groups.iter().flat_map(|g| g["sessions"].as_array().unwrap().clone()).find(|s| s["terminal"] == id)
+    };
+    let asks = until("Codex asks", || codex().filter(|s| s["status"] == "waiting"));
+    assert_eq!((&asks["says"]["need"], &asks["says"]["state"]), (&json!("permission"), &json!("blocked")));
+    let number = asks["says"]["number"].as_u64().unwrap();
+    let pick = |number: u64, choice: u8| call(&window, "pick", json!({ "key": asks["key"], "number": number, "choice": choice }));
+    assert_eq!(pick(number + 1, 1), Err(json!("gone")));
+    assert_eq!(pick(number, 0), Err(json!("gone")));
+    assert_eq!(pick(number, 2), Ok(Value::Null));
+    assert_eq!(pick(number, 1), Err(json!("gone")), "a second click");
+    until("it goes on", || codex().filter(|s| s["status"] == "busy"));
+    assert_eq!(fs::read_to_string(base.join("codex/key")).unwrap(), "2");
+    call(&window, "terminal_close", json!({ "id": id })).unwrap();
+    until("Codex has ended", || may_quit(app.handle()).then_some(()));
+
+    // A conversation from before, once it is not open any more.
+    fs::remove_file(config.join("args")).unwrap();
+    let said = json!({ "type": "user", "cwd": work, "entrypoint": "cli", "message": { "content": "please" } });
+    fs::write(config.join("projects/any/old-1.jsonl"), said.to_string()).unwrap();
+    assert_eq!(open(json!({ "continue": { "key": "past:claude:old-1" } })), Err(json!("gone")), "only what was on the list");
+    let past = call(&window, "past", json!({})).unwrap();
+    let past = past.as_array().unwrap().iter().find(|p| p["key"] == "past:claude:old-1").expect("it is on the list");
+    assert_eq!((&past["name"], &past["cwd"], &past["record"]), (&json!("please"), &json!(work), &Value::Null));
+    assert_eq!(call(&window, "talk", json!({ "key": "past:claude:old-1" })).unwrap()[1][0]["text"], "please");
+    let id = open(json!({ "continue": { "key": "past:claude:old-1" } })).unwrap();
+    let args = until("it starts", || fs::read_to_string(config.join("args")).ok().filter(|a| a.ends_with('\n')));
+    assert!(args.ends_with(" --resume old-1\n"), "{args}");
+    call(&window, "terminal_close", json!({ "id": id })).unwrap();
+    until("it has ended", || may_quit(app.handle()).then_some(()));
+
+    // The phone: a word for the tool itself at the start, and its own command later.
+    call(&window, "set_settings", json!({ "patch": { "refreshMs": 1000 } })).unwrap();
+    fs::remove_file(config.join("args")).unwrap();
+    open(json!({ "new": { "tool": "claude", "folder": work, "phone": true } })).unwrap();
+    let args = until("it starts", || fs::read_to_string(config.join("args")).ok().filter(|a| a.ends_with('\n')));
+    assert!(args.ends_with(" --remote-control\n"), "{args}");
+    until("it is idle", || find("claude:s1").filter(|s| s["status"] == "idle" && s["terminal"].is_number()));
+    call(&window, "to_phone", json!({ "key": "claude:s1" })).unwrap();
+    assert_eq!(until("it is typed", || fs::read_to_string(config.join("phone")).ok().filter(|p| p.len() == 16)), "/remote-control\n");
+
+    // Closing the window. Without a page nobody could be asked, so it just closes.
+    lock(&app.state::<Hub>().terminals).1.values().for_each(|(pty, ..)| pty.close());
+    until("all have ended", || may_quit(app.handle()).then_some(()));
+    assert!(close_asked(app.handle()));
+    call(&window, "page_language", json!({ "zh": true })).unwrap();
+    assert!(!close_asked(app.handle()), "the page asks first");
+    call(&window, "set_settings", json!({ "patch": { "onClose": "quit" } })).unwrap();
+    assert!(close_asked(app.handle()));
 }

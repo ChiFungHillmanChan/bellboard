@@ -24,7 +24,7 @@ window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
 const push = (...list) => {
   on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } });
-  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0 }, settings: { lang: "en", refreshMs: 1000 }, tools: [{ id: "claude", name: "Claude Code", installed: true }], limits: [], source: "files", lastError: null } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0 }, settings: { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask" }, tools: [{ id: "claude", name: "Claude Code", installed: true }, { id: "codex", name: "Codex", installed: true }], limits: [], events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -157,6 +157,70 @@ try {
     if (process.platform === "darwin") assert.deepEqual((await called("terminal_type")).map((c) => c.text), ["#"]);
     const kept = `const e = (type, init) => !document.body.dispatchEvent(new type(...init)); return [e(KeyboardEvent, ["keydown", { key: "F5", bubbles: true, cancelable: true }]), e(KeyboardEvent, ["keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true }]), e(MouseEvent, ["contextmenu", { bubbles: true, cancelable: true }])]`;
     assert.deepEqual(await run(kept), [true, true, true]);
+  });
+
+  const menu = "Would you like to run the following command?\\n\\n $ rm -rf dist\\n\\n› 1. Yes, proceed (y)\\n  2. No, and tell Codex what to do differently (esc)\\n\\n Press enter to confirm or esc to cancel";
+  const codex = (number, kind = "permission") => `push({ id: "C", tool: "codex", terminal: 1, status: "waiting", says: { state: "blocked", need: "${kind}", text: "", number: ${number} } })`;
+  await scene("the menu of Codex is answered from the card, once, and only while it is there", async () => {
+    await run(`push({ id: "C", job: "c", tool: "codex" }); await bring(0); show(0, "${menu}"); await wait(50); ${codex(4)}; await wait(700)`);
+    assert.match(await run(`return $$(".ask .request")[0].textContent`), /rm -rf dist/);
+    await click(".ask .choice", 2);
+    assert.deepEqual(await called("pick"), [{ key: "claude:C", number: 4, choice: 1 }]);
+    await run(`${codex(6)}; await wait(700); show(0, "\\u001b[2J\\u001b[HWould you like to run the following command?\\n $ git push --force\\n\\n› 1. Yes, proceed (y)\\n  2. No (esc)\\n\\n Press enter to confirm or esc to cancel"); await wait(60)`);
+    await click(".ask .choice");
+    assert.equal((await called("pick")).length, 1, "the screen has changed since it was read");
+    assert.match(await run(`return $$("#side-error")[0].textContent`), /no answer was sent/);
+  });
+
+  await scene("a question that cannot be read has no buttons, only the way to its terminal", async () => {
+    await run(`push({ id: "C", job: "c", tool: "codex" }); await bring(0); show(0, "Trust this folder?\\n 1. Yes\\n 2. No"); await wait(50); ${codex(1, "question")}; await wait(700)`);
+    assert.deepEqual(await run(`return [$$(".ask .choice").length, $$(".ask .btn").length, $$(".ask .line")[0].textContent.includes("Has a question")]`), [0, 1, true]);
+  });
+
+  await scene("who has waited longest comes first, and a notification leads to its agent", async () => {
+    await run(`const now = Date.now(); push({ id: "new", status: "waiting", since: now - 1000 }, { id: "old", status: "waiting", since: now - 300000 }, { id: "x" })`);
+    assert.deepEqual(await run(`return $$(".ask b").map((b) => b.textContent)`), ["old", "new"]);
+    assert.match(await run(`return $$(".ask .age")[0].textContent`), /waiting for 5 min/);
+    assert.equal(await run(`$$("#past-toggle")[0].click(); on["go-to"]({ payload: "claude:x" }); await wait(50); return $$("#side-name")[0].textContent + $$("#board")[0].hidden`), "xfalse");
+  });
+
+  await scene("coming back after a while shows what finished, not after a glance", async () => {
+    const back = (seconds) => run(`const real = Date.now; const left = real() - ${seconds} * 1000;
+      Date.now = () => left; dispatchEvent(new Event("blur")); Date.now = real;
+      window.events = [{ at: left + 500, kind: "finished", key: "claude:a", tool: "claude", name: "a", cwd: "/w", text: "All done" }]; push({ id: "a" });
+      dispatchEvent(new Event("focus")); await wait(50); return $$("#recap")[0].hidden ? "" : $$("#recap")[0].textContent`);
+    assert.equal(await back(20), "");
+    assert.match(await back(600), /away for 10 min, 1 agent finished.*All done/s);
+    assert.equal(await run(`$$("#recap-close")[0].click(); return $$("#recap")[0].hidden`), true);
+  });
+
+  await scene("a conversation from before is read, and goes on without a warning", async () => {
+    await run(`replies.past = async () => [{ key: "past:claude:p1", tool: "claude", sessionId: "p1", name: "<b>Fix</b> login", cwd: "/w/shop", at: Date.now() }, { key: "past:codex:p2", tool: "codex", sessionId: "p2", name: "Other", cwd: "/w/api", at: 1 }];
+      replies.talk = async () => [[1, 1], [{ who: "you", text: "please", at: 1 }]];
+      push({ id: "p2", tool: "codex" }); $$("#past-toggle")[0].click(); await wait(100)`);
+    assert.deepEqual(await run(`return $$("#past .name").map((n) => n.textContent)`), ["<b>Fix</b> login", "Other"]);
+    assert.deepEqual(await run(`return $$("#past .row .state").map((n) => n.textContent)`), ["", "open now"]);
+    await run(`$$("#past .name")[0].click(); await wait(200)`);
+    assert.deepEqual(await run(`return [$$(".turn").length, $$("#side-stop")[0].hidden, $$("#side-here")[0].textContent]`), [1, true, "Continue this conversation"]);
+    await run(`$$("#side-here")[0].click(); await wait(200)`);
+    assert.deepEqual((await called("open_here")).map((c) => c.what), [{ continue: { key: "past:claude:p1" } }]);
+  });
+
+  await scene("closing the window asks once and remembers", async () => {
+    await run(`push({ id: "a" }); on["close-asked"]({ payload: "ask" }); await wait(50); $$("#closing [value=stay]")[0].click(); await wait(100)`);
+    assert.equal((await called("hide")).length, 1);
+    assert.deepEqual(await called("set_settings"), [{ patch: { onClose: "stay" } }]);
+    await run(`on["close-asked"]({ payload: "ask" }); await wait(50); $$("#closing [value='']")[0].click(); await wait(100)`);
+    assert.equal((await called("hide")).length + (await called("quit")).length, 1, "Cancel does nothing");
+  });
+
+  await scene("the phone is a choice for each new agent", async () => {
+    await run(`push({ id: "a" }); $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"; $$("#phone")[0].click(); await wait(50)`);
+    assert.match(await run(`return $$("#phone-hint")[0].textContent`), /stored on Anthropic's servers/);
+    await run(`$$("#new-start")[0].click(); await wait(200); $$("[data-new]")[0].click(); await wait(50)`);
+    assert.deepEqual((await called("open_here")).map((c) => c.what.new.phone), [true]);
+    assert.equal(await run(`return $$("#phone")[0].checked`), false);
+    assert.equal(await run(`$$(".tool input")[1].click(); await wait(50); return $$("#phone-check")[0].hidden`), true, "Codex has its own way");
   });
 
   await scene("text from a session is never HTML", async () => {

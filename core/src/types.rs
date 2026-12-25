@@ -1,3 +1,7 @@
+use crate::attention::Event;
+use crate::signals::Says;
+use crate::status::State;
+use crate::transcript::one_line;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -26,6 +30,17 @@ impl Status {
             _ => Status::Unknown,
         }
     }
+}
+
+/// The state as a person thinks of it. `lampOf` in web/format.js has the same rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lamp {
+    Working,
+    Waiting,
+    Idle,
+    Open,
+    Stalled,
+    Unknown,
 }
 
 /// Where a list of sessions came from, best first.
@@ -134,6 +149,8 @@ pub struct Session {
     pub status: Status,
     pub waiting_for: Option<String>,
     pub started_at: Option<i64>,
+    /// When it became what it is now, if this app was there to see it.
+    pub since: Option<i64>,
     pub doing: Option<Doing>,
     pub subagents: Vec<Subagent>,
     pub subagent_total: usize,
@@ -144,6 +161,9 @@ pub struct Session {
     pub job: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask: Option<Ask>,
+    /// What it says about itself in its terminal, if that is inside this app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub says: Option<Says>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meter: Option<Meter>,
     /// The terminal inside this app that it runs in.
@@ -152,6 +172,28 @@ pub struct Session {
     /// The file with the conversation.
     #[serde(skip)]
     pub record: Option<PathBuf>,
+}
+
+impl Session {
+    pub fn lamp(&self) -> Lamp {
+        match self.status {
+            Status::Busy | Status::Shell => Lamp::Working,
+            Status::Waiting => Lamp::Waiting,
+            // A background session that stopped still says "blocked". Nobody can answer it.
+            Status::Blocked if self.pid.is_none() => Lamp::Stalled,
+            Status::Blocked => Lamp::Waiting,
+            Status::Idle => Lamp::Idle,
+            Status::Open => Lamp::Open,
+            Status::Unknown => Lamp::Unknown,
+        }
+    }
+
+    /// What it asks, or the last thing it said.
+    pub fn ask_line(&self) -> String {
+        let asks = self.ask.as_ref().map(|a| a.questions.first().map_or(&a.text, |q| &q.text));
+        let says = self.says.as_ref().filter(|s| s.state == State::Blocked && !s.text.is_empty()).map(|s| &s.text);
+        one_line(asks.or(says).or(self.doing.as_ref().map(|d| &d.text)).map_or("", |t| t), 200)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -187,16 +229,37 @@ pub enum Lang {
     En,
 }
 
+/// Which news becomes a notification of the computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Notify {
+    Off,
+    Waiting,
+    /// Also when an agent finishes.
+    All,
+}
+
+/// What closing the window does. The agents inside it end when the app ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnClose {
+    Ask,
+    Stay,
+    Quit,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub lang: Lang,
     pub refresh_ms: u64,
+    pub notify: Notify,
+    pub on_close: OnClose,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: Lang::Auto, refresh_ms: 1000 }
+        Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask }
     }
 }
 
@@ -211,6 +274,8 @@ pub struct Snapshot {
     pub settings: Settings,
     pub tools: Vec<ToolInfo>,
     pub limits: Vec<Limit>,
+    /// What happened lately, oldest first.
+    pub events: Vec<Event>,
     pub source: Source,
     pub last_error: Option<String>,
 }

@@ -125,6 +125,14 @@ pub(crate) fn last_entries(path: &Path, span: u64) -> Vec<Value> {
     bytes.split(|b| *b == b'\n').filter(|line| line.len() <= MAX_LINE).filter_map(|line| serde_json::from_slice(line).ok()).collect()
 }
 
+/// The lines in the first `span` bytes.
+pub(crate) fn first_entries(path: &Path, span: u64) -> Vec<Value> {
+    let mut bytes = vec![];
+    let read = File::open(path).and_then(|file| file.take(span).read_to_end(&mut bytes));
+    let lines = bytes.split(|b| *b == b'\n').filter(|line| read.is_ok() && line.len() <= MAX_LINE);
+    lines.filter_map(|line| serde_json::from_slice(line).ok()).collect()
+}
+
 fn parse(line: &[u8], read_line: fn(&Value) -> Option<Tail>) -> Option<Tail> {
     if line.len() > MAX_LINE {
         return Some(Tail::default());
@@ -163,7 +171,7 @@ fn said(content: &Value) -> Option<String> {
     })
 }
 
-fn typed(content: &Value) -> Option<String> {
+pub(crate) fn typed(content: &Value) -> Option<String> {
     let text = content.as_str().or_else(|| content.as_array()?.iter().find_map(|b| b["text"].as_str()))?;
     let text = one_line(text, 160);
     // Text in angle brackets was put there by Claude Code, not typed.

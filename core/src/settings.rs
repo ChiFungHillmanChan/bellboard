@@ -1,6 +1,7 @@
 //! The user's choices, in one small JSON file.
 
-use crate::types::{Lang, Settings};
+use crate::types::Settings;
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::fs;
 use std::io;
@@ -12,18 +13,16 @@ pub struct SettingsStore {
 }
 
 fn apply(settings: &mut Settings, key: &str, value: &Value) -> bool {
-    match key {
-        "lang" => match serde_json::from_value::<Lang>(value.clone()) {
-            Ok(lang) => settings.lang = lang,
-            Err(_) => return false,
-        },
-        "refreshMs" => match value.as_u64() {
-            Some(ms @ (1000 | 5000)) => settings.refresh_ms = ms,
-            _ => return false,
-        },
-        _ => return false,
+    fn put<T: DeserializeOwned>(place: &mut T, value: &Value) -> bool {
+        serde_json::from_value(value.clone()).map(|v| *place = v).is_ok()
     }
-    true
+    match key {
+        "lang" => put(&mut settings.lang, value),
+        "notify" => put(&mut settings.notify, value),
+        "onClose" => put(&mut settings.on_close, value),
+        "refreshMs" if matches!(value.as_u64(), Some(1000 | 5000)) => put(&mut settings.refresh_ms, value),
+        _ => false,
+    }
 }
 
 impl SettingsStore {
@@ -67,23 +66,25 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::{Lang, Notify, OnClose};
 
     #[test]
     fn saves_across_a_reopen_and_creates_missing_folders() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deep/er/settings.json");
         let mut store = SettingsStore::open(path.clone());
-        assert_eq!(store.get(), Settings { lang: Lang::Auto, refresh_ms: 1000 });
+        assert_eq!(store.get(), Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask });
         store.set(&json!({ "lang": "en" })).unwrap();
         store.set(&json!({ "refreshMs": 5000 })).unwrap();
-        assert_eq!(SettingsStore::open(path).get(), Settings { lang: Lang::En, refresh_ms: 5000 });
+        store.set(&json!({ "notify": "all", "onClose": "stay" })).unwrap();
+        assert_eq!(SettingsStore::open(path).get(), Settings { lang: Lang::En, refresh_ms: 5000, notify: Notify::All, on_close: OnClose::Stay });
     }
 
     #[test]
     fn bad_patches_change_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = SettingsStore::open(dir.path().join("settings.json"));
-        for bad in [json!({ "lang": "fr" }), json!({ "refreshMs": 2000 }), json!({ "refreshMs": "1000" }), json!({ "lang": "en", "extra": 1 }), json!(null), json!("x"), json!([])] {
+        for bad in [json!({ "lang": "fr" }), json!({ "refreshMs": 2000 }), json!({ "refreshMs": "1000" }), json!({ "notify": true }), json!({ "onClose": "never" }), json!({ "lang": "en", "extra": 1 }), json!(null), json!("x"), json!([])] {
             assert_eq!(store.set(&bad), Err("bad-settings".into()), "{bad}");
         }
         assert_eq!(store.get(), Settings::default());
@@ -94,7 +95,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         fs::write(&path, r#"{"lang":"zh","refreshMs":"banana","later":true}"#).unwrap();
-        assert_eq!(SettingsStore::open(path.clone()).get(), Settings { lang: Lang::Zh, refresh_ms: 1000 });
+        assert_eq!(SettingsStore::open(path.clone()).get(), Settings { lang: Lang::Zh, ..Settings::default() });
         fs::write(&path, "{half").unwrap();
         assert_eq!(SettingsStore::open(path).get(), Settings::default());
     }

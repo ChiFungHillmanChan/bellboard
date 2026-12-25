@@ -52,7 +52,7 @@ impl AntigravityReader {
             let tail = self.tail(&id);
             session.status = status_of(&tail);
             session.doing = tail.doing;
-            session.record = Some(self.transcript(&id));
+            session.record = Some(transcript(&self.dir, &id));
             session.session_id = Some(id);
         }
         let linked = &self.linked;
@@ -102,9 +102,6 @@ impl AntigravityReader {
         });
     }
 
-    fn transcript(&self, id: &str) -> PathBuf {
-        self.dir.join("brain").join(id).join(".system_generated").join("logs").join("transcript.jsonl")
-    }
 
     /// Conversations whose folder was made since then, oldest first.
     fn made_since(&self, oldest: i64) -> Vec<(i64, String)> {
@@ -121,7 +118,7 @@ impl AntigravityReader {
     }
 
     fn tail(&mut self, id: &str) -> Tail {
-        let path: &Path = &self.transcript(id);
+        let path: &Path = &transcript(&self.dir, id);
         let Some(now) = stamp(path) else { return Tail::default() };
         if let Some((at, tail)) = self.tails.get(id) {
             if *at == now {
@@ -132,6 +129,21 @@ impl AntigravityReader {
         self.tails.insert(id.to_string(), (now, tail.clone()));
         tail
     }
+}
+
+pub(crate) fn transcript(dir: &Path, id: &str) -> PathBuf {
+    dir.join("brain").join(id).join(".system_generated").join("logs").join("transcript.jsonl")
+}
+
+/// Everything typed in a conversation that has an id: the id, the folder, the words, the time.
+pub(crate) fn prompts(dir: &Path) -> Vec<(String, String, String, i64)> {
+    let bytes = fs::read(dir.join("history.jsonl")).unwrap_or_default();
+    let prompt = |line: &[u8]| {
+        let v: Value = serde_json::from_slice(line).ok()?;
+        let words = v["display"].as_str().filter(|d| !d.starts_with('/'))?;
+        Some((v["conversationId"].as_str()?.into(), v["workspace"].as_str()?.into(), words.into(), v["timestamp"].as_i64()?))
+    };
+    bytes.split(|b| *b == b'\n').filter_map(prompt).collect()
 }
 
 fn read_line(entry: &Value) -> Option<Tail> {

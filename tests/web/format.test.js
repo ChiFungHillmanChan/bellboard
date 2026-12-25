@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, duration, freshness, lampOf, shortPath, withoutFolder, matches, screenHas } from "../../web/format.js";
+import { clock, daysAgo, duration, freshness, lampOf, matches, menuOf, recapOf, screenHas, shortPath, withoutFolder } from "../../web/format.js";
 
 test("lampOf follows the same rule as the counts in core/src/monitor.rs", () => {
   const l = (status, pid = 1) => lampOf({ status, pid });
@@ -60,4 +60,52 @@ test("a question is on the screen whatever the frame and line breaks", () => {
   assert.equal(screenHas("tools and calls", "ls"), false, "a short text is not a part of a word");
   assert.equal(screenHas("Do you want to make this edit to cart.ts?", "cart.ts"), true);
   assert.equal(screenHas("Do you want to make this edit to cartXts?", "cart.ts"), false);
+});
+
+const codexAsks = `• Working (4s • esc to interrupt)
+
+  Would you like to run the following command?
+
+  Environment: local
+
+  Reason: Do you approve running this outside the sandbox?
+
+  $ touch hello.txt
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with \`touch
+     hello.txt\` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+`.split("\n");
+
+test("the menu of Codex is read as it stands on the screen", () => {
+  const menu = menuOf(codexAsks);
+  assert.deepEqual(menu.choices, ["Yes, proceed", "Yes, and don't ask again for commands that start with `touch hello.txt`", "No, and tell Codex what to do differently"]);
+  assert.match(menu.text, /^Would you like to run the following command\?\nEnvironment: local\nReason: .*\n\$ touch hello\.txt$/);
+});
+
+test("anything uncertain on the screen is not a menu", () => {
+  const without = (part) => codexAsks.filter((row) => !row.includes(part));
+  assert.equal(menuOf([]), null);
+  assert.equal(menuOf(without("Press enter")), null, "it may have been answered");
+  assert.equal(menuOf([...codexAsks, "", "• Ran touch hello.txt", "› Ask Codex", "gpt"]), null, "there is more under it");
+  assert.equal(menuOf(without("Would you like")), null, "nobody can see what is asked");
+  assert.equal(menuOf(without("2. Yes")), null, "a number is missing");
+  assert.equal(menuOf(["Would you like to go?", "1. Yes", "", "Press enter to confirm"]), null, "one choice is no choice");
+});
+
+test("a recap has the last word of each agent, without those that wait", () => {
+  const e = (at, key, kind) => ({ at, key, kind });
+  const events = [e(1, "a", "finished"), e(5, "a", "finished"), e(6, "b", "waiting"), e(7, "c", "finished"), e(8, "a", "ended"), e(9, "c", "waiting")];
+  assert.deepEqual(recapOf(events, 5), [e(8, "a", "ended")]);
+  assert.deepEqual(recapOf(events, 100), []);
+});
+
+test("days are counted by the calendar, not by 24 hours", () => {
+  const at = (...parts) => new Date(...parts).getTime();
+  assert.equal(daysAgo(at(2026, 11, 25, 0, 5), at(2026, 11, 24, 23, 55)), 1);
+  assert.equal(daysAgo(at(2026, 11, 25, 23, 0), at(2026, 11, 25, 0, 1)), 0);
+  assert.equal(daysAgo(at(2026, 2, 30, 12), at(2026, 2, 28, 12)), 2, "also when the clock changes");
 });

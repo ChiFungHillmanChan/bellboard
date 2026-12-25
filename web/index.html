@@ -14,6 +14,7 @@
   <input id="search" type="search" spellcheck="false" autocomplete="off">
   <select id="tool-filter"></select>
   <span class="limits" id="limits" data-tauri-drag-region></span>
+  <button type="button" class="btn" id="past-toggle" data-t="past" aria-pressed="false"></button>
   <details class="menu" id="menu">
     <summary class="btn" data-t="settings"></summary>
     <div class="sheet">
@@ -31,6 +32,21 @@
           <button type="button" data-set="lang" data-value="en" lang="en">English</button>
         </div>
       </div>
+      <div class="pref">
+        <span id="notify-l" data-t="notifyL"></span>
+        <div class="seg" role="group" aria-labelledby="notify-l">
+          <button type="button" data-set="notify" data-value="off" data-t="notify.off"></button>
+          <button type="button" data-set="notify" data-value="waiting" data-t="notify.waiting"></button>
+          <button type="button" data-set="notify" data-value="all" data-t="notify.all"></button>
+        </div>
+      </div>
+      <div class="pref">
+        <span id="close-l" data-t="closeL"></span>
+        <div class="seg" role="group" aria-labelledby="close-l">
+          <button type="button" data-set="onClose" data-value="stay" data-t="close.stay"></button>
+          <button type="button" data-set="onClose" data-value="quit" data-t="close.quit"></button>
+        </div>
+      </div>
       <p class="small" id="fresh"></p>
       <p class="small" id="cost"></p>
       <p class="small" data-t="local"></p>
@@ -42,6 +58,10 @@
 <div class="split" id="split">
   <main id="main">
     <p class="notice" id="notice" role="status" hidden></p>
+    <section class="recap" id="recap" hidden>
+      <div class="line"><b id="recap-h"></b><button type="button" class="btn icon" id="recap-close" data-label="dismiss">✕</button></div>
+      <div id="recap-list"></div>
+    </section>
     <section class="asks" id="asks" aria-live="polite"></section>
     <div class="empty" id="empty" hidden>
       <h2 id="empty-text"></h2>
@@ -54,6 +74,7 @@
       <button type="button" class="btn" id="clear" data-t="showAll"></button>
     </div>
     <div id="board"></div>
+    <div id="past" hidden></div>
   </main>
 
   <aside id="side" hidden>
@@ -65,6 +86,7 @@
         <span class="meter" id="side-meter" hidden><i><b></b></i><span></span></span>
         <button type="button" class="btn" id="side-show" data-t="showWindow"></button>
         <button type="button" class="btn" id="side-here" data-t="continueHere"></button>
+        <button type="button" class="btn" id="side-phone" data-t="phone"></button>
         <button type="button" class="btn danger" id="side-stop"></button>
       </div>
       <p class="error" id="side-error" role="alert"></p>
@@ -86,11 +108,26 @@
     <input id="folder" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="~/projects/shop">
     <div class="chips" id="folders"></div>
     <label class="check"><input type="checkbox" id="outside"><span data-t="outsideL"></span></label>
+    <label class="check" id="phone-check"><input type="checkbox" id="phone"><span data-t="phoneL"></span></label>
+    <p class="small" id="phone-hint"></p>
     <p class="small" data-t="launchHint"></p>
     <p class="error" id="new-error" role="alert"></p>
     <div class="actions">
       <button type="button" class="btn" id="new-cancel" data-t="cancel"></button>
       <button type="submit" class="btn go" id="new-start" data-t="start"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="closing" class="narrow" aria-labelledby="closing-h">
+  <form method="dialog">
+    <h2 id="closing-h" data-t="closing.h"></h2>
+    <p id="closing-text"></p>
+    <label class="check"><input type="checkbox" id="closing-box" checked><span data-t="closing.remember"></span></label>
+    <div class="actions">
+      <button type="submit" class="btn" value="" data-t="cancel"></button>
+      <button type="submit" class="btn danger" value="quit" data-t="close.quit"></button>
+      <button type="submit" class="btn go" value="stay" data-t="closing.stay" autofocus></button>
     </div>
   </form>
 </dialog>

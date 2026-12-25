@@ -20,12 +20,14 @@ export function button(cls, onClick) {
 }
 
 /** Asks before something that cannot be taken back. Answers null, or whether the box is ticked. */
-export function confirmed({ title, text, yes, check }) {
+export function confirmed({ title, text, yes, check, calm = false }) {
   const dialog = $("confirm");
   if (dialog.open) return Promise.resolve(null);
   put($("confirm-h"), title);
   put($("confirm-text"), text);
   put($("confirm-yes"), yes);
+  $("confirm-yes").classList.toggle("danger", !calm);
+  $("confirm-yes").classList.toggle("go", calm);
   $("confirm-check").hidden = !check;
   put($("confirm-check").lastElementChild, check ?? "");
   $("confirm-box").checked = true;

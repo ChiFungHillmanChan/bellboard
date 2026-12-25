@@ -3,10 +3,12 @@
 
 pub mod antigravity;
 pub mod asks;
+pub mod attention;
 pub mod claude;
 pub mod cli;
 pub mod codex;
 pub mod control;
+pub mod history;
 pub mod launch;
 pub mod monitor;
 pub mod others;
@@ -15,6 +17,9 @@ pub mod project;
 pub mod pty;
 pub mod sessions;
 pub mod settings;
+pub mod signals;
+pub mod single;
+pub mod status;
 pub mod subagents;
 pub mod talk;
 pub mod tools;

@@ -1,7 +1,7 @@
 // The terminals inside this window. Each one shows a real program that runs in a real terminal
 // on the Rust side; here are only its picture and its keys.
 import { $, el } from "./dom.js";
-import { screenHas } from "./format.js";
+import { menuOf, screenHas } from "./format.js";
 
 const { invoke, Channel } = window.__TAURI__.core;
 const mac = navigator.userAgent.includes("Macintosh");
@@ -94,12 +94,15 @@ export function forget(id) {
   entry.box.remove();
 }
 
-/** Whether this text is on the terminal's screen now, so that a key answers what the user reads. */
-export function onScreen(id, text) {
+/** Only what can be seen when it is scrolled down: an older question may be further up. */
+function screen(id) {
   const buffer = terminals.get(id)?.term.buffer.active;
-  if (!buffer) return false;
   const rows = [];
-  // Only what can be seen when it is scrolled down: an older question may be further up.
-  for (let i = buffer.baseY; i < buffer.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? "");
-  return screenHas(rows.join("\n"), text);
+  for (let i = buffer?.baseY; i < buffer?.length; i++) rows.push(buffer.getLine(i)?.translateToString(true) ?? "");
+  return rows;
 }
+
+/** Whether this text is on the terminal's screen now, so that a key answers what the user reads. */
+export const onScreen = (id, text) => screenHas(screen(id).join("\n"), text);
+
+export const menuOn = (id) => menuOf(screen(id));

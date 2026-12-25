@@ -2,13 +2,17 @@
 
 use crate::procs::{ancestors, Vitals};
 use crate::project::{find_project_root, project_name};
-use crate::types::{Beat, Counts, Limit, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
+use crate::signals::Says;
+use crate::status::State;
+use crate::tools::CLAUDE;
+use crate::attention::{Attention, Event, SETTLE_MS};
+use crate::types::{Beat, Counts, Lamp, Limit, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Nobody is looking at the window: refresh this often.
-pub const HIDDEN_REFRESH_MS: u64 = 10_000;
+/// Nobody is looking at the window, but a question should still be heard soon.
+pub const HIDDEN_REFRESH_MS: u64 = 3_000;
 /// How long the project of a folder is remembered. Looking it up can be slow on a network drive.
 const ROOT_MS: i64 = 60_000;
 
@@ -34,20 +38,34 @@ pub struct Terminal {
     pub pid: u32,
     /// The session it was opened to go on with.
     pub key: Option<String>,
+    /// What its program says about itself.
+    pub says: Option<Says>,
+}
+
+/// Claude Code writes down what it is doing, and asks. For the others, their own word counts
+/// more than what their records let us guess.
+fn believe(s: &mut Session, says: &Says) {
+    if s.tool == CLAUDE {
+        return;
+    }
+    s.status = match says.state {
+        State::Blocked => Status::Waiting,
+        State::Working => Status::Busy,
+        State::Idle | State::Done | State::Error => Status::Idle,
+    };
+    s.says = Some(says.clone());
 }
 
 pub fn count_states(sessions: &[Session]) -> Counts {
     let mut counts = Counts::default();
     for s in sessions {
-        match s.status {
-            Status::Busy | Status::Shell => counts.working += 1,
-            Status::Waiting => counts.waiting += 1,
-            Status::Blocked if s.pid.is_some() => counts.waiting += 1,
-            // A background session that stopped still says "blocked". Nobody can answer it.
-            Status::Blocked => counts.stalled += 1,
-            Status::Idle => counts.idle += 1,
-            Status::Open => counts.open += 1,
-            Status::Unknown => {}
+        match s.lamp() {
+            Lamp::Working => counts.working += 1,
+            Lamp::Waiting => counts.waiting += 1,
+            Lamp::Stalled => counts.stalled += 1,
+            Lamp::Idle => counts.idle += 1,
+            Lamp::Open => counts.open += 1,
+            Lamp::Unknown => {}
         }
     }
     counts
@@ -87,17 +105,21 @@ pub struct Monitor {
     owners: HashMap<u32, Option<(u32, usize)>>,
     terminals: Vec<Terminal>,
     vitals: Vitals,
+    attention: Attention,
+    /// What the last refresh found out, for notifications.
+    pub news: Vec<Event>,
     snapshot: Option<Snapshot>,
 }
 
 impl Monitor {
     pub fn new(adapters: Vec<Box<dyn AgentAdapter>>, home: PathBuf, folder: &Path) -> Self {
         let folder = folder.to_string_lossy().into_owned();
-        Monitor { adapters, home, folder, roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], vitals: Vitals::default(), snapshot: None }
+        Monitor { adapters, home, folder, roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], vitals: Vitals::default(), attention: Attention::default(), news: vec![], snapshot: None }
     }
 
     fn find_terminals(&mut self, sessions: &mut [Session], terminals: &[Terminal]) {
-        if self.terminals != terminals {
+        let place = |t: &Terminal| (t.id, t.pid);
+        if !self.terminals.iter().map(place).eq(terminals.iter().map(place)) {
             self.terminals = terminals.to_vec();
             self.owners.clear();
         }
@@ -118,6 +140,9 @@ impl Monitor {
         }
         for (id, (_, i)) in &nearest {
             sessions[*i].terminal = Some(*id);
+            if let Some(says) = terminals.iter().find(|t| t.id == *id).and_then(|t| t.says.as_ref()) {
+                believe(&mut sessions[*i], says);
+            }
         }
         // `claude attach` shows a background session, whose program runs somewhere else.
         for t in terminals.iter().filter(|t| !nearest.contains_key(&t.id)) {
@@ -132,6 +157,7 @@ impl Monitor {
         let mut sessions: Vec<Session> = self.adapters.iter_mut().flat_map(|a| a.list_sessions(now)).collect();
         make_keys_unique(&mut sessions);
         self.find_terminals(&mut sessions, terminals);
+        self.news = self.attention.observe(now, &mut sessions);
         let (home, roots) = (&self.home, &mut self.roots);
         roots.retain(|cwd, (_, at)| (now - *at).abs() < ROOT_MS && sessions.iter().any(|s| s.cwd == *cwd));
         let mut root_of = |cwd: &str| match roots.get(cwd) {
@@ -151,6 +177,7 @@ impl Monitor {
             settings,
             tools: tools.to_vec(),
             limits: self.adapters.iter().flat_map(|a| a.limits()).collect(),
+            events: self.attention.events().cloned().collect(),
             source: worst.as_ref().map_or(Source::None, |h| h.source),
             last_error: worst.and_then(|h| h.last_error),
         };
@@ -163,7 +190,11 @@ impl Monitor {
 
     pub fn beat(&mut self, now: i64, started: Instant, visible: bool, settings: Settings) -> Beat {
         let (rss_mb, cpu_pct) = self.vitals.read();
-        let every_ms = if visible { settings.refresh_ms } else { HIDDEN_REFRESH_MS };
+        let every_ms = match visible {
+            _ if self.attention.unsettled() => SETTLE_MS as u64,
+            true => settings.refresh_ms,
+            false => HIDDEN_REFRESH_MS,
+        };
         Beat { at: now, ms: started.elapsed().as_secs_f64() * 1000.0, every_ms, rss_mb, cpu_pct }
     }
 }
@@ -244,13 +275,26 @@ mod tests {
         job.job = Some("ab12".into());
         let list = vec![s("inner", "/a", "busy", Some(inner), Some(1)), s("outer", "/a", "busy", Some(outer.id()), Some(2)), s("moved", "/a", "idle", Some(1), Some(3)), job];
         let terminals = [(1, outer.id(), "claude:x"), (2, 99_999_998, "claude:moved"), (3, 99_999_999, "claude:job")];
-        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, key: Some(key.into()) });
+        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, key: Some(key.into()), says: None });
         let mut m = Monitor::new(vec![Box::new(Fake(Arc::new(Mutex::new(list)), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
         let seen = m.refresh(1, Settings::default(), &[], &terminals).unwrap();
         crate::control::end(inner, None, true);
         let _ = (outer.kill(), outer.wait());
         let seen: Vec<_> = seen.groups[0].sessions.iter().map(|s| (s.session_id.as_deref().unwrap(), s.terminal)).collect();
         assert_eq!(seen, [("inner", None), ("outer", Some(1)), ("moved", None), ("job", Some(3))]);
+    }
+
+    #[test]
+    fn a_program_is_believed_about_itself() {
+        let says = |state| Says { state, need: None, text: String::new(), number: 1 };
+        let mut codex = Session { tool: "codex", ..s("1", "/a", "busy", Some(1), None) };
+        believe(&mut codex, &says(State::Blocked));
+        assert_eq!((codex.status, codex.says.is_some()), (Status::Waiting, true));
+        believe(&mut codex, &says(State::Done));
+        assert_eq!(codex.status, Status::Idle);
+        let mut claude = s("1", "/a", "busy", Some(1), None);
+        believe(&mut claude, &says(State::Blocked));
+        assert_eq!((claude.status, claude.says), (Status::Busy, None), "its own file says more");
     }
 
     #[test]

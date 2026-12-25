@@ -74,16 +74,61 @@ jobs:
           "window: $($app.MainWindowTitle)  memory: $([int]($app.WorkingSet64 / 1MB)) MB  cpu: $($app.CPU) s"
           if ($app.MainWindowTitle -ne "Bellboard") { throw "no window" }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
-          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
-          $picture.Save("$PWD\target\windows.png")
+          function Save-Screen($name) {
+            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+            $picture.Save("$PWD\target\$name.png")
+          }
+          Save-Screen windows
+          # Closing asks first; the button for "keep running" has the focus.
+          $null = $app.CloseMainWindow()
+          Start-Sleep 3
+          if ($app.HasExited) { throw "the window closed without a question" }
+          Save-Screen windows-closing
+          [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+          Start-Sleep 3
+          $app.Refresh()
+          if ($app.HasExited) { throw "it did not stay in the background" }
+          if ($app.MainWindowHandle -ne 0) { throw "the window is still there" }
+          Save-Screen windows-background
+          # Opened again: the second one ends, and the window of the first is back.
+          $again = Start-Process -FilePath target\release\bellboard.exe -PassThru
+          if (-not $again.WaitForExit(8000)) { throw "two are running" }
+          Start-Sleep 2
+          $app.Refresh()
+          if ($app.MainWindowTitle -ne "Bellboard") { throw "the window did not come back" }
           Stop-Process $app
+      - name: Open the app, close its window and quit it (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          export CLAUDE_CONFIG_DIR="$DEMO" BELLBOARD_CLAUDE="$DEMO/fake-claude" BELLBOARD_DATA_DIR="$DEMO/data"
+          "target/universal-apple-darwin/release/bundle/macos/Bellboard.app/Contents/MacOS/bellboard" &
+          app=$!
+          windows() { osascript -e 'tell application "System Events" to count windows of (first process whose unix id is '$app')'; }
+          sleep 12
+          kill -0 $app
+          screencapture -x target/mac.png
+          test "$(windows)" = 1
+          osascript -e 'tell application "System Events" to tell (first process whose unix id is '$app')' -e 'set frontmost to true' -e 'click (first button of window 1 whose subrole is "AXCloseButton")' -e 'end tell'
+          sleep 2
+          screencapture -x target/mac-closing.png
+          test "$(windows)" = 1
+          osascript -e 'tell application "System Events" to key code 36'
+          sleep 2
+          screencapture -x target/mac-background.png
+          kill -0 $app
+          test "$(windows)" = 0
+          osascript -e 'tell application id "com.hillmanchan.bellboard" to quit'
+          for _ in 1 2 3 4 5 6 7 8; do kill -0 $app 2>/dev/null || break; sleep 1; done
+          if kill -0 $app 2>/dev/null; then echo "it did not quit"; exit 1; fi
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: bellboard-${{ runner.os }}
           if-no-files-found: error
           path: |
             target/Bellboard-unsigned.tar.gz
             target/release/bundle/nsis/*.exe
-            target/windows.png
+            target/windows*.png
+            target/mac*.png

@@ -2,7 +2,7 @@
 
 See every coding agent on your computer in one window: which one is working, which one is waiting for you, which one is done. Answer it, open it, or stop it there.
 
-It works with the agents you already have open. It changes none of their settings, opens no port, and sends nothing anywhere.
+It tells you when one needs you, also when the window is closed. It works with the agents you already have open, changes none of their settings, opens no port, and sends nothing anywhere.
 
 **macOS and Windows. Free and open source.**
 
@@ -25,16 +25,29 @@ You also need at least one of the [tools below](#tools). Bellboard does not chec
 2. **Look at the lamps.** Green works, orange waits for you, red has stalled. Click a number at the top to see only those, or search.
 3. **Click an agent.** Read its conversation, bring its own terminal window to the front, or move the session into Bellboard.
 4. **New agent.** Choose a tool and a folder. The tool's own program starts in a real terminal inside the window, or in your own terminal app.
-5. **Answer.** When Claude Code waits for you, it comes up at the top. For an agent inside Bellboard you see the whole question there, and one click answers it, allows a command, or refuses it.
-6. **Stop** what should not run, and remove background sessions that stalled long ago. The tool keeps the conversation.
+5. **Answer.** An agent that waits for you comes up at the top, the longest wait first. For Claude Code and Codex inside Bellboard you see the whole question there, and one click answers it, allows a command, or refuses it.
+6. **Close the window** and let them work. Bellboard stays in the menu bar (Windows: the notification area) with the number of agents that wait, and sends a notification when one needs you. When you come back, it lists what finished while you were away.
+7. **Past** lists your earlier conversations in Claude Code, Codex and Antigravity. Search, read, and go on with one.
+8. **Stop** what should not run, and remove background sessions that stalled long ago. The tool keeps the conversation.
+
+## On your phone
+
+Bellboard has no server, so it uses what the makers offer. You need nothing else on your computer.
+
+- **Claude Code:** tick "Also use it from my phone" when you open an agent, or press "Continue on phone" on one that is idle. It then shows up in the Claude app under Code, where you can also answer its questions. Type `/remote-control` in its terminal for a QR code. This is Claude's own [Remote Control](https://code.claude.com/docs/en/remote-control); it needs a Claude subscription, not an API key.
+- **Antigravity:** the same two buttons turn on its own [Remote Control](https://antigravity.google/docs/remote-control).
+- **Codex:** the phone connection is set up in the [ChatGPT desktop app](https://learn.chatgpt.com/docs/remote-connections), not from here.
+
+It is off until you turn it on, for each agent. While it is on, the conversation goes through the maker's servers. Your computer has to stay on and awake.
 
 ## What it does and does not do
 
-- **Only the makers' own programs.** Bellboard starts `claude`, `codex`, `agy` and the others exactly as you would, with your own account and settings. It never talks to a model itself. It adds two things to a command at most: the tool's own way to go on with a session, and for Claude Code [a hook that does nothing](SECURITY.md#what-it-can-do), for that session only, so that its questions can be shown.
+- **Only the makers' own programs.** Bellboard starts `claude`, `codex`, `agy` and the others exactly as you would, with your own account and settings. It never talks to a model itself. It adds to a command only the tool's own way to go on with a session, its own phone connection when you ask for it, and for Claude Code [a hook that does nothing](SECURITY.md#what-it-can-do), for that session only, so that its questions can be shown.
 - **Nothing to set up.** It changes no tool's settings. It reads the records your tools already keep and the list of running programs.
 - **Only on your computer.** No server, no account, no tracking, no network requests. [What it reads and writes](SECURITY.md#what-it-can-do).
 - **It does not guess.** When it is not certain what a session is doing, the board says so.
-- **It stays small.** It does not manage worktrees, show diffs, or run on your phone. Other good tools do.
+- **It never answers for you.** There is no automatic approval, and there will not be.
+- **It stays small.** It does not manage worktrees or show diffs. Other good tools do.
 
 It follows the light or dark look of your system, in English and 繁體中文.
 
@@ -43,17 +56,17 @@ It follows the light or dark look of your system, in English and 繁體中文.
 | Tool | State and current step | Subagents | Conversation | Context meter | Questions |
 |---|---|---|---|---|---|
 | Claude Code | yes | yes | yes | yes | yes, in Bellboard |
-| Codex | yes | yes | yes | yes | in its terminal |
-| Antigravity (`agy`) | yes | | yes | | in its terminal |
+| Codex | yes | yes | yes | yes | approvals, in Bellboard |
+| Antigravity (`agy`) | yes | | yes | | shown, answered in its terminal |
 | Grok Build, Gemini CLI, GitHub Copilot, Cursor, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose, Aider | that it is open, where, and for how long | | | | in its terminal |
 
 All of them can be opened, used and stopped in Bellboard. Good to know:
 
-- Codex and Antigravity do not record that they wait for an approval, so the board shows them as working at that moment.
+- Codex, Antigravity and others report in their terminal that they wait for you, through an open standard ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)). Bellboard hears that, or a plain terminal bell, from agents that run inside it. They do not write it down, so for a Codex or Antigravity session in another terminal the board shows "working" at that moment.
 - For a Claude Code session outside Bellboard the board always shows that it waits for you. What it asks can be shown only when your Claude Code has a `PreToolUse` hook, because otherwise it writes the question down after the answer.
-- There is no notification yet: you see a question when you look at the window.
+- Notifications come only while you are not looking at the window. Your system asks once whether it may show them. You can turn them off, or also get one when an agent is done.
 - The tools in the last row were added by the name of their command, and most have not been tried with the real program yet. If one does not show up, please [tell us](../../issues/new/choose).
-- Agents that run inside Bellboard end with it. It asks first, except when you quit from the Dock or log out.
+- Agents that run inside Bellboard go on when you close its window, and end when you quit it. It asks first.
 - The Windows version is tested by GitHub on a real Windows machine at every change, but nobody has used it by hand with a real agent yet.
 - On Windows a program cannot be asked to end from outside, so Stop ends it at once. The conversation up to that point is kept.
 
@@ -90,10 +103,14 @@ Written in Rust with [Tauri](https://tauri.app); the terminal is [xterm.js](http
 2. 看燈號：綠色是執行中，橙色是等待你，紅色是已停滯。點選上方的數字可以篩選。
 3. 點選一個 agent，閱讀它的對話、跳到它的視窗，或把它移到 Bellboard 內繼續。
 4. 按「開新 Agent」，選擇工具和資料夾，便會在視窗內的真正 Terminal 開啟。
-5. Claude Code 有問題或需要批准時，會在最上方彈出；在 Bellboard 內執行的 agent，按一下便可回答。
-6. 可以停止不需要的 agent，或移走早已停滯的 session。對話會由工具保留。
+5. 有 agent 等待你時，會在最上方彈出，等得最久的排最先。在 Bellboard 內執行的 Claude Code 和 Codex，按一下便可回答或批准。
+6. 可以關閉視窗讓 agent 繼續執行。Bellboard 會留在選單列（Windows 是通知區域），顯示有多少個 agent 等你，並在需要你時發出通知。回來時會列出你離開期間完成了甚麼。
+7. 「以前的對話」列出 Claude Code、Codex 和 Antigravity 的舊對話，可以搜尋、閱讀和繼續。
+8. 可以停止不需要的 agent，或移走早已停滯的 session。對話會由工具保留。
 
-Bellboard 只會執行各工具原本的程式，使用你原有的帳戶，不會更改它們的設定。所有資料只在你的電腦讀取，不會傳送到任何地方。
+**用手機操作**：Bellboard 沒有伺服器，所以使用各工具官方的手機連線。開新 agent 時剔選「同時可以用手機操作」，或在閒置的 agent 按「用手機繼續」，然後在手機的 Claude app 開啟 Code 分頁。在它的 Terminal 輸入 `/remote-control` 可以看到 QR code。Antigravity 的做法一樣；Codex 要在 ChatGPT 桌面程式內設定。預設是關閉的；開啟期間，對話內容會經過該公司的伺服器，電腦亦要保持開啟。
+
+Bellboard 只會執行各工具原本的程式，使用你原有的帳戶，不會更改它們的設定。Bellboard 只在你的電腦上讀取資料，本身不會傳送任何東西，也不會代你批准任何要求。
 
 ## Licence
 

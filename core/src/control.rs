@@ -81,7 +81,7 @@ pub struct Place {
 #[cfg(target_os = "macos")]
 pub fn place_of(pid: u32) -> Option<Place> {
     let bundle = |exe: &Path| exe.to_str().and_then(|e| e.find(".app/").map(|i| e[..i + 4].to_string()));
-    let app = ancestors(pid).iter().skip(1).filter_map(|(_, exe)| bundle(exe)).last()?;
+    let app = ancestors(pid).iter().skip(1).filter_map(|(_, exe)| bundle(exe)).next_back()?;
     let out = Command::new("/bin/ps").args(["-o", "tty=", "-p", &pid.to_string()]).output().ok()?;
     Some(Place { app, tty: format!("/dev/{}", String::from_utf8_lossy(&out.stdout).trim()) })
 }

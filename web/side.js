@@ -99,12 +99,12 @@ export function render(state, sessions, t, toolName) {
     if (own || !session) current.key = session?.key ?? null;
   }
   if (session?.terminal && current.terminal === null) return open(session);
-  const lamp = session ? lampOf(session) : "gone";
+  const lamp = session?.past ? "past" : session ? lampOf(session) : "gone";
   const over = !session && !current.starting && (!terminal || terminal.ended);
   document.querySelector(".side-title").dataset.state = lamp;
   const folder = session?.cwd ?? terminal?.folder;
   // Between the end of a session outside and its start here, the name stays.
-  if (session || terminal || current.key === null || over) put($("side-name"), session?.name || lastPart(folder ?? "") || t(over ? "ended" : "starting"));
+  if (session || terminal || current.key === null || over) put($("side-name"), session?.name || terminal?.name || lastPart(folder ?? "") || t(over ? "ended" : "starting"));
   put($("side-tool"), toolName(session?.tool ?? terminal?.tool ?? ""));
   $("side-tool").hidden = !$("side-tool").textContent;
   put($("side-state"), over ? t("ended") : session ? t(`state.${session.status === "shell" ? "shell" : lamp}`) : t("starting"));
@@ -112,8 +112,9 @@ export function render(state, sessions, t, toolName) {
   drawMeter($("side-meter"), session?.meter, t);
   $("side-show").hidden = !session?.pid || current.terminal !== null || Boolean(session.job);
   $("side-here").hidden = !session?.sessionId || current.terminal !== null || current.starting || !["claude", "codex", "antigravity"].includes(session.tool) || lamp === "stalled";
-  put($("side-here"), t(session?.job ? "openHere" : "continueHere"));
-  $("side-stop").hidden = over || (current.starting && !session);
+  put($("side-here"), t(session?.past ? "goOn" : session?.job ? "openHere" : "continueHere"));
+  $("side-here").classList.toggle("go", Boolean(session?.past));
+  $("side-stop").hidden = over || Boolean(session?.past) || (current.starting && !session);
   put($("side-stop"), t(lamp === "stalled" ? "remove" : "stop"));
   $("talk").hidden = current.terminal !== null || (current.starting && current.key === null);
   if (!$("talk").hidden && !talk.turns.length) put($("talk"), t(over ? "ended" : "noTalk"));
