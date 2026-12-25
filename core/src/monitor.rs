@@ -1,0 +1,202 @@
+//! Puts every source together into one snapshot for the window.
+
+use crate::procs::Vitals;
+use crate::project::{find_project_root, project_name};
+use crate::types::{Beat, Counts, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// Nobody is looking at the window: refresh this often.
+pub const HIDDEN_REFRESH_MS: u64 = 10_000;
+/// How long the project of a folder is remembered. Looking it up can be slow on a network drive.
+const ROOT_MS: i64 = 60_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Health {
+    pub source: Source,
+    pub last_error: Option<String>,
+}
+
+/// A way of finding sessions: one for Claude Code, one for all the other tools.
+pub trait AgentAdapter: Send {
+    fn list_sessions(&mut self, now: i64) -> Vec<Session>;
+    fn health(&self) -> Health;
+}
+
+pub fn count_states(sessions: &[Session]) -> Counts {
+    let mut counts = Counts::default();
+    for s in sessions {
+        match s.status {
+            Status::Busy | Status::Shell => counts.working += 1,
+            Status::Waiting => counts.waiting += 1,
+            Status::Blocked if s.pid.is_some() => counts.waiting += 1,
+            // A background session that stopped still says "blocked". Nobody can answer it.
+            Status::Blocked => counts.stalled += 1,
+            Status::Idle => counts.idle += 1,
+            Status::Open => counts.open += 1,
+            Status::Unknown => {}
+        }
+    }
+    counts
+}
+
+/// The order never depends on status, so rows do not jump around while you read.
+pub fn group_by_project(mut sessions: Vec<Session>, home: &Path, mut root_of: impl FnMut(&str) -> String) -> Vec<ProjectGroup> {
+    sessions.sort_by(|a, b| (a.started_at.unwrap_or(i64::MAX), &a.key).cmp(&(b.started_at.unwrap_or(i64::MAX), &b.key)));
+    let mut groups: Vec<ProjectGroup> = vec![];
+    for session in sessions {
+        let root = root_of(&session.cwd);
+        match groups.iter_mut().find(|g| g.root == root) {
+            Some(group) => group.sessions.push(session),
+            None => groups.push(ProjectGroup { project: project_name(&root, home), root, sessions: vec![session] }),
+        }
+    }
+    groups.sort_by_cached_key(|g| (g.project.to_lowercase(), g.root.clone()));
+    groups
+}
+
+/// Two live processes can say they are the same session. The window needs one key per row.
+fn make_keys_unique(sessions: &mut [Session]) {
+    let mut seen = HashSet::new();
+    for s in sessions {
+        if !seen.insert(s.key.clone()) {
+            s.key = format!("{}#{}", s.key, s.pid.unwrap_or(0));
+        }
+    }
+}
+
+pub struct Monitor {
+    adapters: Vec<Box<dyn AgentAdapter>>,
+    home: PathBuf,
+    folder: String,
+    roots: HashMap<String, (String, i64)>,
+    vitals: Vitals,
+    snapshot: Option<Snapshot>,
+}
+
+impl Monitor {
+    pub fn new(adapters: Vec<Box<dyn AgentAdapter>>, home: PathBuf, folder: &Path) -> Self {
+        let folder = folder.to_string_lossy().into_owned();
+        Monitor { adapters, home, folder, roots: HashMap::new(), vitals: Vitals::default(), snapshot: None }
+    }
+
+    /// Returns the new snapshot only when something visible changed.
+    pub fn refresh(&mut self, now: i64, settings: Settings, tools: &[ToolInfo]) -> Option<Snapshot> {
+        let mut sessions: Vec<Session> = self.adapters.iter_mut().flat_map(|a| a.list_sessions(now)).collect();
+        make_keys_unique(&mut sessions);
+        let (home, roots) = (&self.home, &mut self.roots);
+        roots.retain(|cwd, (_, at)| (now - *at).abs() < ROOT_MS && sessions.iter().any(|s| s.cwd == *cwd));
+        let mut root_of = |cwd: &str| match roots.get(cwd) {
+            Some((root, _)) => root.clone(),
+            None => {
+                let root = find_project_root(cwd, home);
+                roots.insert(cwd.to_string(), (root.clone(), now));
+                root
+            }
+        };
+        let worst = self.adapters.iter().map(|a| a.health()).max_by_key(|h| h.source);
+        let next = Snapshot {
+            home: self.home.to_string_lossy().into_owned(),
+            folder: self.folder.clone(),
+            counts: count_states(&sessions),
+            groups: group_by_project(sessions, &self.home, &mut root_of),
+            settings,
+            tools: tools.to_vec(),
+            source: worst.as_ref().map_or(Source::None, |h| h.source),
+            last_error: worst.and_then(|h| h.last_error),
+        };
+        if self.snapshot.as_ref() == Some(&next) {
+            return None;
+        }
+        self.snapshot = Some(next.clone());
+        Some(next)
+    }
+
+    pub fn beat(&mut self, now: i64, started: Instant, visible: bool, settings: Settings) -> Beat {
+        let (rss_mb, cpu_pct) = self.vitals.read();
+        let every_ms = if visible { settings.refresh_ms } else { HIDDEN_REFRESH_MS };
+        Beat { at: now, ms: started.elapsed().as_secs_f64() * 1000.0, every_ms, rss_mb, cpu_pct }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sessions::session_from;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    fn s(id: &str, cwd: &str, status: &str, pid: Option<u32>, started: Option<i64>) -> Session {
+        session_from(&json!({ "sessionId": id, "cwd": cwd, "pid": pid, "startedAt": started }), status, Source::Files)
+    }
+
+    struct Fake(Arc<Mutex<Vec<Session>>>, Health);
+    impl AgentAdapter for Fake {
+        fn list_sessions(&mut self, _now: i64) -> Vec<Session> {
+            self.0.lock().unwrap().clone()
+        }
+        fn health(&self) -> Health {
+            self.1.clone()
+        }
+    }
+
+    #[test]
+    fn counts() {
+        let list = [("busy", Some(1)), ("shell", Some(1)), ("waiting", Some(1)), ("blocked", Some(1)), ("blocked", None), ("idle", Some(1)), ("dreaming", Some(1))]
+            .map(|(status, pid)| s("x", "/a", status, pid, None));
+        assert_eq!(count_states(&list), Counts { working: 2, waiting: 2, stalled: 1, idle: 1, open: 0 });
+    }
+
+    #[test]
+    fn one_repository_is_one_group_in_a_stable_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in ["Alpha/.git", "Alpha/src", "zeta"] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        }
+        let at = |dir: &str| tmp.path().join(dir).to_str().unwrap().to_string();
+        let list = vec![
+            s("2", &at("zeta"), "busy", Some(1), Some(5)),
+            s("3", &at("Alpha"), "idle", Some(1), None),
+            s("1", &at("Alpha/src"), "idle", Some(1), Some(9)),
+            s("0", &at("Alpha"), "busy", Some(1), Some(3)),
+        ];
+        let groups = group_by_project(list, tmp.path(), |cwd| find_project_root(cwd, tmp.path()));
+        let seen: Vec<(&str, Vec<&str>)> = groups
+            .iter()
+            .map(|g| (g.project.as_str(), g.sessions.iter().map(|s| s.session_id.as_deref().unwrap()).collect()))
+            .collect();
+        assert_eq!(seen, [("Alpha", vec!["0", "1", "3"]), ("zeta", vec!["2"])]);
+    }
+
+    #[test]
+    fn refresh_reports_only_visible_changes_and_the_worst_source() {
+        let list = Arc::new(Mutex::new(vec![s("1", "/a", "idle", Some(1), None)]));
+        let good = Fake(list.clone(), Health { source: Source::Files, last_error: None });
+        let bad = Fake(Arc::default(), Health { source: Source::None, last_error: Some("not found".into()) });
+        let mut m = Monitor::new(vec![Box::new(good), Box::new(bad)], "/h".into(), Path::new("/h/.claude"));
+        let settings = Settings::default();
+        let first = m.refresh(1, settings, &[]).unwrap();
+        assert_eq!((first.source, first.last_error.as_deref(), first.groups.len()), (Source::None, Some("not found"), 1));
+        assert!(m.refresh(2, settings, &[]).is_none());
+        list.lock().unwrap()[0].status = Status::Busy;
+        assert_eq!(m.refresh(3, settings, &[]).unwrap().counts.working, 1);
+        assert!(m.refresh(4, Settings { refresh_ms: 5000, ..settings }, &[]).is_some(), "a settings change is visible");
+    }
+
+    #[test]
+    fn hidden_windows_refresh_less_often() {
+        let mut m = Monitor::new(vec![], "/h".into(), Path::new("/h/.claude"));
+        let settings = Settings { refresh_ms: 5000, ..Settings::default() };
+        assert_eq!(m.beat(1, Instant::now(), true, settings).every_ms, 5000);
+        assert_eq!(m.beat(1, Instant::now(), false, settings).every_ms, HIDDEN_REFRESH_MS);
+    }
+
+    #[test]
+    fn two_processes_with_one_session_id_get_different_keys() {
+        let list = Arc::new(Mutex::new(vec![s("1", "/a", "idle", Some(7), None), s("1", "/a", "busy", Some(8), None)]));
+        let mut m = Monitor::new(vec![Box::new(Fake(list, Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
+        let keys: Vec<String> = m.refresh(1, Settings::default(), &[]).unwrap().groups[0].sessions.iter().map(|s| s.key.clone()).collect();
+        assert_eq!(keys, ["claude:1", "claude:1#8"]);
+    }
+}

@@ -1,0 +1,22 @@
+[workspace]
+members = ["core", "app"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Stripping the build-time macro libraries makes them unloadable on current macOS.
+[profile.release.build-override]
+strip = false
+
+# Full debug info for every dependency takes many GB of disk.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Agent Hub</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="bar" data-tauri-drag-region>
+  <ul class="counts" id="counts" data-tauri-drag-region></ul>
+  <span class="fresh" id="fresh"></span>
+  <details class="menu" id="menu">
+    <summary class="btn" data-t="settings"></summary>
+    <div class="sheet">
+      <div class="pref">
+        <span id="refresh-l" data-t="refreshL"></span>
+        <div class="seg" role="group" aria-labelledby="refresh-l">
+          <button type="button" data-set="refreshMs" data-value="1000"></button>
+          <button type="button" data-set="refreshMs" data-value="5000"></button>
+        </div>
+      </div>
+      <div class="pref">
+        <span id="lang-l" data-t="langL"></span>
+        <div class="seg" role="group" aria-labelledby="lang-l">
+          <button type="button" data-set="lang" data-value="zh" lang="zh-Hant">中文</button>
+          <button type="button" data-set="lang" data-value="en" lang="en">English</button>
+        </div>
+      </div>
+      <p class="small" id="cost"></p>
+      <p class="small" data-t="local"></p>
+    </div>
+  </details>
+  <button type="button" class="btn go" data-new data-t="newAgent"></button>
+</header>
+
+<main>
+  <p class="notice" id="notice" role="status" hidden></p>
+  <div class="empty" id="empty" hidden>
+    <h2 id="empty-text"></h2>
+    <p class="small" id="empty-hint" data-t="boardEmptyHint"></p>
+    <button type="button" class="btn go" data-new data-t="newAgent"></button>
+    <p class="small" id="empty-folder"></p>
+  </div>
+  <div id="board"></div>
+</main>
+
+<dialog id="new" aria-labelledby="new-h">
+  <form id="new-form">
+    <h2 id="new-h" data-t="newAgent"></h2>
+    <fieldset>
+      <legend data-t="toolL"></legend>
+      <div class="tools" id="tools"></div>
+      <p class="small" id="absent"></p>
+    </fieldset>
+    <label for="folder" data-t="folderL"></label>
+    <input id="folder" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="~/projects/shop">
+    <div class="chips" id="folders"></div>
+    <p class="small" data-t="launchHint"></p>
+    <p class="error" id="new-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" class="btn" id="new-cancel" data-t="cancel"></button>
+      <button type="submit" class="btn go" id="new-start" data-t="start"></button>
+    </div>
+  </form>
+</dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>

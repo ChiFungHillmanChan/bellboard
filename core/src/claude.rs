@@ -1,0 +1,257 @@
+//! Claude Code: status files, transcripts and subagents, with the CLI as fallback.
+
+use crate::cli::{CliSource, NOT_INSTALLED};
+use crate::monitor::{AgentAdapter, Health};
+use crate::sessions::StatusFiles;
+use crate::subagents::{to_ms, SubagentFolder};
+use crate::transcript::{expected_transcript, read_tail, search_transcript};
+use crate::types::{Doing, Session, Source};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// How long before every project folder is searched again for a missing transcript.
+const SEARCH_AGAIN_MS: i64 = 20_000;
+
+pub type Running = Box<dyn FnMut(&[u32]) -> HashMap<u32, i64> + Send>;
+
+#[derive(Default)]
+struct Known {
+    transcript: Option<PathBuf>,
+    searched_at: Option<i64>,
+    stamp: Option<(u64, i64)>,
+    doing: Option<Doing>,
+    subagents: SubagentFolder,
+}
+
+pub struct ClaudeAdapter {
+    claude_dir: PathBuf,
+    files: StatusFiles,
+    running: Running,
+    cli: Arc<CliSource>,
+    known: HashMap<String, Known>,
+    source: Source,
+}
+
+impl ClaudeAdapter {
+    pub fn new(claude_dir: PathBuf, cli: Arc<CliSource>, running: Running) -> Self {
+        ClaudeAdapter { claude_dir, files: StatusFiles::default(), running, cli, known: HashMap::new(), source: Source::None }
+    }
+}
+
+impl AgentAdapter for ClaudeAdapter {
+    fn list_sessions(&mut self, now: i64) -> Vec<Session> {
+        let files = self.files.read(&self.claude_dir.join("sessions"), &mut self.running);
+        let cli = self.cli.state();
+        self.source = match &files {
+            Some(list) if !list.is_empty() => Source::Files,
+            _ if !cli.list.is_empty() => Source::Cli,
+            Some(_) => Source::Files,
+            None if cli.worked => Source::Cli,
+            None => Source::None,
+        };
+        let mut sessions = files.unwrap_or_default();
+        if sessions.is_empty() {
+            sessions = cli.list;
+            // This list can be 30 s old: drop what has ended since.
+            let pids: Vec<u32> = sessions.iter().filter_map(|s| s.pid).collect();
+            if !pids.is_empty() {
+                let alive = (self.running)(&pids);
+                sessions.retain(|s| s.pid.is_none_or(|pid| alive.contains_key(&pid)));
+            }
+        } else {
+            let extra = cli.list.into_iter().filter(|c| c.pid.is_none() && !sessions.iter().any(|s| s.key == c.key));
+            let extra: Vec<Session> = extra.collect();
+            sessions.extend(extra);
+        }
+
+        for session in &mut sessions {
+            let Some(id) = session.session_id.clone() else { continue };
+            let known = self.known.entry(id.clone()).or_default();
+            if known.transcript.is_none() {
+                known.transcript = expected_transcript(&self.claude_dir, &id, &session.cwd);
+            }
+            if known.transcript.is_none() && known.searched_at.is_none_or(|at| (now - at).abs() >= SEARCH_AGAIN_MS) {
+                known.searched_at = Some(now);
+                known.transcript = search_transcript(&self.claude_dir, &id);
+            }
+            let Some(path) = &known.transcript else { continue };
+            match fs::metadata(path) {
+                Ok(meta) => {
+                    let stamp = Some((meta.len(), meta.modified().map_or(0, to_ms)));
+                    if stamp != known.stamp {
+                        known.stamp = stamp;
+                        known.doing = read_tail(path, meta.len()).and_then(|tail| tail.doing).or(known.doing.take());
+                    }
+                }
+                Err(_) => {
+                    known.transcript = None;
+                    continue;
+                }
+            }
+            let list = known.subagents.list(path, now);
+            session.doing = known.doing.clone();
+            session.subagents = list.items;
+            session.subagent_total = list.total;
+            session.subagent_running = list.running;
+        }
+        self.known.retain(|id, _| sessions.iter().any(|s| s.session_id.as_ref() == Some(id)));
+        sessions
+    }
+
+    fn health(&self) -> Health {
+        let last_error = self.cli.state().last_error;
+        // Someone who only uses other tools has nothing to be warned about.
+        if self.source == Source::None && last_error.as_deref() == Some(NOT_INSTALLED) {
+            return Health { source: Source::Files, last_error: None };
+        }
+        Health { source: self.source, last_error }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{append, assistant_text, assistant_tool, FakeHome};
+    use serde_json::json;
+
+    const NOW: i64 = 1_798_193_000_000;
+
+    fn make(home: &FakeHome, answer: Result<&str, &str>) -> ClaudeAdapter {
+        let answer = answer.map(str::to_string).map_err(str::to_string);
+        let cli = Arc::new(CliSource::new(Box::new(move || answer.clone())));
+        cli.refresh();
+        ClaudeAdapter::new(home.claude_dir.clone(), cli, Box::new(|pids| pids.iter().map(|p| (*p, 0)).collect()))
+    }
+    fn keys(list: &[Session]) -> Vec<(&str, Source)> {
+        list.iter().map(|s| (s.key.as_str(), s.source)).collect()
+    }
+
+    #[test]
+    fn files_first_plus_background_sessions_only_the_cli_knows() {
+        let home = FakeHome::new();
+        home.session(101, json!({ "sessionId": "s-1", "status": "busy" }));
+        let mut a = make(&home, Ok(r#"[{"sessionId":"s-1","pid":101,"status":"busy"},{"sessionId":"bg-9","pid":null,"status":"blocked","kind":"background"}]"#));
+        assert_eq!(keys(&a.list_sessions(NOW)), [("claude:s-1", Source::Files), ("claude:bg-9", Source::Cli)]);
+        assert_eq!(a.health(), Health { source: Source::Files, last_error: None });
+    }
+
+    #[test]
+    fn falls_back_to_the_cli_when_the_folder_is_gone() {
+        let home = FakeHome::new();
+        fs::remove_dir_all(&home.sessions_dir).unwrap();
+        let mut a = make(&home, Ok(r#"[{"sessionId":"c-1","pid":55,"status":"idle"}]"#));
+        assert_eq!(keys(&a.list_sessions(NOW)), [("claude:c-1", Source::Cli)]);
+        assert_eq!(a.health(), Health { source: Source::Cli, last_error: None });
+        a.running = Box::new(|_| HashMap::new());
+        assert!(a.list_sessions(NOW).is_empty(), "a session that ended since the last CLI answer is dropped");
+    }
+
+    #[test]
+    fn nothing_readable_is_none_with_the_reason() {
+        let home = FakeHome::new();
+        fs::remove_dir_all(&home.sessions_dir).unwrap();
+        let mut a = make(&home, Err("not found"));
+        assert!(a.list_sessions(NOW).is_empty());
+        assert_eq!(a.health(), Health { source: Source::None, last_error: Some("not found".into()) });
+    }
+
+    #[test]
+    fn a_computer_without_claude_code_is_not_a_problem() {
+        let home = FakeHome::new();
+        fs::remove_dir_all(&home.claude_dir).unwrap();
+        let mut a = make(&home, Err(NOT_INSTALLED));
+        assert!(a.list_sessions(NOW).is_empty());
+        assert_eq!(a.health(), Health { source: Source::Files, last_error: None });
+    }
+
+    #[test]
+    fn an_empty_but_readable_folder_is_not_an_error() {
+        let home = FakeHome::new();
+        let mut a = make(&home, Ok("[]"));
+        assert!(a.list_sessions(NOW).is_empty());
+        assert_eq!(a.health(), Health { source: Source::Files, last_error: None });
+    }
+
+    #[test]
+    fn cli_garbage_keeps_the_last_good_list() {
+        let cli = CliSource::new(Box::new({
+            let answers = std::sync::Mutex::new(vec!["Usage: claude …", r#"[{"sessionId":"c-1","status":"idle"}]"#]);
+            move || Ok(answers.lock().unwrap().pop().unwrap().to_string())
+        }));
+        cli.refresh();
+        cli.refresh();
+        assert_eq!(cli.state().list.len(), 1);
+        assert!(cli.state().last_error.is_some());
+    }
+
+    #[test]
+    fn attaches_doing_and_subagents_and_keeps_the_last_good_line() {
+        let home = FakeHome::new();
+        home.session(101, json!({ "sessionId": "s-1", "status": "busy", "cwd": "/Users/me/shop" }));
+        let path = home.transcript("/Users/me/shop", "s-1", &[assistant_tool("Bash", json!({ "command": "bun test" }))]);
+        home.subagent(&path, "a1", Some(json!({})), &[assistant_text("x")]);
+        let mut a = make(&home, Ok("[]"));
+        let doing = |a: &mut ClaudeAdapter| a.list_sessions(NOW)[0].doing.clone().unwrap().text;
+        assert_eq!(doing(&mut a), "Bash  bun test");
+        assert_eq!(a.list_sessions(NOW)[0].subagent_total, 1);
+
+        fs::write(&path, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"te").unwrap();
+        assert_eq!(doing(&mut a), "Bash  bun test");
+    }
+
+    #[test]
+    fn re_reads_when_the_size_changes_even_if_the_time_does_not() {
+        let home = FakeHome::new();
+        home.session(101, json!({ "sessionId": "s-1", "status": "busy", "cwd": "/Users/me/shop" }));
+        let path = home.transcript("/Users/me/shop", "s-1", &[assistant_text("first")]);
+        let mut a = make(&home, Ok("[]"));
+        a.list_sessions(NOW);
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        append(&path, &format!("{}\n", assistant_text("second")));
+        fs::File::options().append(true).open(&path).unwrap().set_modified(modified).unwrap();
+        assert_eq!(a.list_sessions(NOW)[0].doing.as_ref().unwrap().text, "second");
+    }
+
+    #[test]
+    fn a_transcript_that_appears_later_shows_at_once() {
+        let home = FakeHome::new();
+        home.session(101, json!({ "sessionId": "s-1", "status": "busy", "cwd": "/Users/me/shop" }));
+        let mut a = make(&home, Ok("[]"));
+        assert_eq!(a.list_sessions(NOW)[0].doing, None);
+        home.transcript("/Users/me/shop", "s-1", &[assistant_text("hello")]);
+        assert_eq!(a.list_sessions(NOW + 1_000)[0].doing.as_ref().unwrap().text, "hello");
+    }
+
+    #[test]
+    fn a_status_file_caught_half_written_keeps_its_session_for_a_moment() {
+        let home = FakeHome::new();
+        home.session(101, json!({ "sessionId": "s-1", "status": "busy" }));
+        let mut a = make(&home, Ok("[]"));
+        assert_eq!(a.list_sessions(NOW).len(), 1);
+        home.raw("101.json", "");
+        assert_eq!(keys(&a.list_sessions(NOW)), [("claude:s-1", Source::Files)]);
+        for _ in 0..10 {
+            a.list_sessions(NOW);
+        }
+        assert!(a.list_sessions(NOW).is_empty(), "but not for ever");
+        home.session(101, json!({ "sessionId": "s-1", "status": "idle" }));
+        assert_eq!(a.list_sessions(NOW).len(), 1);
+    }
+
+    #[test]
+    fn an_old_cli_answer_is_dropped_when_the_cli_stops_working() {
+        let home = FakeHome::new();
+        fs::remove_dir_all(&home.sessions_dir).unwrap();
+        let answers = std::sync::Mutex::new(vec![Err("broken".to_string()), Ok(r#"[{"sessionId":"bg","status":"blocked"}]"#.to_string())]);
+        let cli = Arc::new(CliSource::new(Box::new(move || answers.lock().unwrap().pop().unwrap())));
+        cli.refresh();
+        cli.refresh();
+        let later = |s: u64| std::time::Instant::now() + std::time::Duration::from_secs(s);
+        let state = cli.state_at(later(60));
+        assert_eq!((state.list.len(), state.worked), (1, true));
+        let state = cli.state_at(later(120));
+        assert_eq!((state.list.len(), state.worked, state.last_error.as_deref()), (0, false, Some("broken")));
+    }
+}

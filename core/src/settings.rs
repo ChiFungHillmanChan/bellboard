@@ -1,0 +1,101 @@
+//! The user's choices, in one small JSON file.
+
+use crate::types::{Lang, Settings};
+use serde_json::{json, Value};
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+
+pub struct SettingsStore {
+    path: PathBuf,
+    current: Settings,
+}
+
+fn apply(settings: &mut Settings, key: &str, value: &Value) -> bool {
+    match key {
+        "lang" => match serde_json::from_value::<Lang>(value.clone()) {
+            Ok(lang) => settings.lang = lang,
+            Err(_) => return false,
+        },
+        "refreshMs" => match value.as_u64() {
+            Some(ms @ (1000 | 5000)) => settings.refresh_ms = ms,
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+impl SettingsStore {
+    /// A missing or damaged file, or a value this version does not know, gives the default.
+    pub fn open(path: PathBuf) -> Self {
+        let mut current = Settings::default();
+        let saved = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        for (key, value) in saved.as_ref().and_then(Value::as_object).into_iter().flatten() {
+            apply(&mut current, key, value);
+        }
+        SettingsStore { path, current }
+    }
+
+    pub fn get(&self) -> Settings {
+        self.current
+    }
+
+    /// Takes some of the settings. A bad patch changes nothing.
+    pub fn set(&mut self, patch: &Value) -> Result<Settings, String> {
+        let mut next = self.current;
+        let fields = patch.as_object().ok_or("bad-settings")?;
+        if !fields.iter().all(|(key, value)| apply(&mut next, key, value)) {
+            return Err("bad-settings".into());
+        }
+        self.save(next).map_err(|e| format!("could not save settings: {e}"))?;
+        self.current = next;
+        Ok(next)
+    }
+
+    /// Written beside the real file and moved into place, so a crash cannot leave half a file.
+    fn save(&self, settings: Settings) -> io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let draft = self.path.with_extension("json.new");
+        fs::write(&draft, json!(settings).to_string())?;
+        fs::rename(&draft, &self.path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_across_a_reopen_and_creates_missing_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deep/er/settings.json");
+        let mut store = SettingsStore::open(path.clone());
+        assert_eq!(store.get(), Settings { lang: Lang::Auto, refresh_ms: 1000 });
+        store.set(&json!({ "lang": "en" })).unwrap();
+        store.set(&json!({ "refreshMs": 5000 })).unwrap();
+        assert_eq!(SettingsStore::open(path).get(), Settings { lang: Lang::En, refresh_ms: 5000 });
+    }
+
+    #[test]
+    fn bad_patches_change_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SettingsStore::open(dir.path().join("settings.json"));
+        for bad in [json!({ "lang": "fr" }), json!({ "refreshMs": 2000 }), json!({ "refreshMs": "1000" }), json!({ "lang": "en", "extra": 1 }), json!(null), json!("x"), json!([])] {
+            assert_eq!(store.set(&bad), Err("bad-settings".into()), "{bad}");
+        }
+        assert_eq!(store.get(), Settings::default());
+    }
+
+    #[test]
+    fn a_damaged_file_or_value_falls_back_to_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"lang":"zh","refreshMs":"banana","later":true}"#).unwrap();
+        assert_eq!(SettingsStore::open(path.clone()).get(), Settings { lang: Lang::Zh, refresh_ms: 1000 });
+        fs::write(&path, "{half").unwrap();
+        assert_eq!(SettingsStore::open(path).get(), Settings::default());
+    }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "agent-hub"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+agent-hub-core = { path = "../core" }
+serde_json = "1"
+tauri = { version = "2", features = ["macos-private-api"] }

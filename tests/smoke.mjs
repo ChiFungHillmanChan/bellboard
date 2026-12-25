@@ -1,0 +1,23 @@
+// Checks the real program finder and readers on fake sessions, on this computer's own system.
+//   node tests/smoke.mjs <demo folder>
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+
+const base = process.argv[2];
+const windows = process.platform === "win32";
+const env = { ...process.env, CLAUDE_CONFIG_DIR: base, AGENT_HUB_CLAUDE: join(base, windows ? "fake-claude.cmd" : "fake-claude") };
+const out = execFileSync("cargo", ["run", "--release", "--locked", "-q", "-p", "agent-hub-core", "--example", "snapshot"], { env, encoding: "utf8" });
+const board = JSON.parse(out);
+const sessions = board.groups.flatMap((g) => g.sessions.map((s) => ({ ...s, project: g.project })));
+const demo = sessions.filter((s) => s.key.startsWith("claude:")).map((s) => `${s.name || "-"} | ${s.status}`);
+console.log(demo.join("\n"));
+
+assert.equal(board.lastError, null, "the fake claude program answered");
+for (const expected of ["fix login | waiting", "monthly report | idle", "nightly cleanup | blocked"]) assert.ok(demo.includes(expected), expected);
+assert.equal(sessions.find((s) => s.name === "monthly report").subagentTotal, 27);
+const grok = sessions.find((s) => s.tool === "grok" && s.cwd === join(base, "work", "shop", "src"));
+assert.ok(grok, "a running tool is found, with its folder");
+assert.equal(grok.status, "open");
+assert.equal(grok.project, "shop");
+console.log("smoke test passed");

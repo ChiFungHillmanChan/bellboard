@@ -1,0 +1,189 @@
+//! The coding agents this app knows. Every one is the maker's own command-line program:
+//! this app finds, watches and opens them, and never talks to a model itself.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Tool {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// The command people type.
+    pub program: &'static str,
+}
+
+const fn tool(id: &'static str, name: &'static str, program: &'static str) -> Tool {
+    Tool { id, name, program }
+}
+
+pub const CLAUDE: &str = "claude";
+pub const CODEX: &str = "codex";
+pub const ANTIGRAVITY: &str = "antigravity";
+
+pub const TOOLS: &[Tool] = &[
+    tool(CLAUDE, "Claude Code", "claude"),
+    tool(CODEX, "Codex", "codex"),
+    tool(ANTIGRAVITY, "Antigravity", "agy"),
+    tool("grok", "Grok Build", "grok"),
+    tool("gemini", "Gemini CLI", "gemini"),
+    tool("copilot", "GitHub Copilot", "copilot"),
+    tool("cursor", "Cursor", "cursor-agent"),
+    tool("opencode", "OpenCode", "opencode"),
+    tool("qwen", "Qwen Code", "qwen"),
+    tool("amp", "Amp", "amp"),
+    tool("droid", "Droid", "droid"),
+    tool("kiro", "Kiro", "kiro-cli"),
+    tool("crush", "Crush", "crush"),
+    tool("goose", "Goose", "goose"),
+    tool("aider", "Aider", "aider"),
+];
+
+pub fn by_id(id: &str) -> Option<&'static Tool> {
+    TOOLS.iter().find(|t| t.id == id)
+}
+
+/// Programs that run other programs: the agent's name is then in the arguments.
+const RUNTIMES: &[&str] = &["node", "bun", "deno", "python", "python3", "Python", "uv", "bash", "sh", "zsh"];
+
+/// npm on Windows starts these through a file whose name says nothing, such as `index.js`.
+const PACKAGES: &[(&str, &str)] =
+    &[("@google/gemini-cli/", "gemini"), ("@github/copilot/", "copilot"), ("@qwen-code/qwen-code/", "qwen"), ("@sourcegraph/amp/", "amp")];
+
+fn by_package(script: &str) -> Option<&'static Tool> {
+    let script = script.replace('\\', "/");
+    let (_, inside) = script.rsplit_once("/node_modules/")?;
+    by_id(PACKAGES.iter().find(|(package, _)| inside.starts_with(package))?.1)
+}
+
+/// First arguments that mean "a helper, or a command that ends by itself", not an agent at work.
+const HELPERS: &[&str] = &[
+    "app-server", "mcp-server", "mcp", "exec-server", "daemon", "server", "serve", "lsp", "acp", "web", "agents", "auth", "login", "logout",
+    "update", "upgrade", "install", "config", "configure", "doctor", "completion", "--version", "-v", "-V", "--help", "-h",
+];
+
+/// "/usr/bin/codex.js" and "C:\x\codex.exe" are both "codex".
+pub(crate) fn stem(path: &str) -> &str {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    [".exe", ".cmd", ".js", ".mjs", ".cjs", ".py"].iter().find_map(|end| file.strip_suffix(end)).unwrap_or(file)
+}
+
+pub(crate) fn is_runtime(name: &str) -> bool {
+    RUNTIMES.contains(&stem(name)) || stem(name).starts_with("python3.")
+}
+
+pub(crate) fn by_program(name: &str) -> Option<&'static Tool> {
+    // Exact case on purpose: "Codex" is the desktop app, "codex" is the agent.
+    TOOLS.iter().find(|t| t.program == stem(name))
+}
+
+/// Which agent a process is, from its name and its full command line.
+pub fn which_tool(name: &str, args: &[String]) -> Option<&'static Tool> {
+    let command = args.first().map(String::as_str).unwrap_or("");
+    let (tool, rest) = if let Some(tool) = by_program(name).or(by_program(command)) {
+        (tool, args.get(1..).unwrap_or(&[]))
+    } else if is_runtime(name) || is_runtime(command) {
+        let script = args.iter().skip(1).position(|a| !a.starts_with(['-', '/']) || a.len() > 3 && a.starts_with('/'))? + 1;
+        (by_program(&args[script]).or_else(|| by_package(&args[script]))?, &args[script + 1..])
+    } else {
+        return None;
+    };
+    let helper = rest.first().is_some_and(|a| HELPERS.contains(&a.as_str()));
+    (!helper).then_some(tool)
+}
+
+/// Where programs are looked for. An app opened from the Dock does not get the PATH that a
+/// terminal has, so the login shell is asked for it, and the usual places are added.
+#[derive(Clone, Debug, Default)]
+pub struct Programs {
+    dirs: Vec<PathBuf>,
+}
+
+impl Programs {
+    pub fn new(home: &Path, shell_path: Option<String>) -> Self {
+        let own = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = shell_path.iter().flat_map(std::env::split_paths).collect();
+        dirs.extend(std::env::split_paths(&own));
+        dirs.extend([".local/bin", ".claude/local", ".grok/bin", ".bun/bin", ".volta/bin", ".npm-global/bin", ".cargo/bin"].map(|d| home.join(d)));
+        if cfg!(windows) {
+            dirs.push(home.join("AppData").join("Roaming").join("npm"));
+        } else {
+            dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        }
+        Self::from_dirs(dirs)
+    }
+
+    pub fn from_dirs(dirs: Vec<PathBuf>) -> Self {
+        let mut unique: Vec<PathBuf> = vec![];
+        // A relative entry would depend on where the app was started from.
+        for dir in dirs.into_iter().filter(|d| d.is_absolute()) {
+            if !unique.contains(&dir) {
+                unique.push(dir);
+            }
+        }
+        Programs { dirs: unique }
+    }
+
+    pub fn find(&self, program: &str) -> Option<PathBuf> {
+        let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd"] } else { &[""] };
+        self.dirs.iter().flat_map(|dir| endings.iter().map(move |end| dir.join(format!("{program}{end}")))).find(|p| p.is_file())
+    }
+
+    /// A PATH for starting `program`: its own folder first, because an npm install is a script
+    /// that needs the `node` beside it.
+    pub fn path_for(&self, program: &Path) -> std::ffi::OsString {
+        let own = program.parent().map(Path::to_path_buf);
+        std::env::join_paths(own.into_iter().chain(self.dirs.iter().cloned())).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn which(name: &str, line: &str) -> Option<&'static str> {
+        let args: Vec<String> = line.split('|').filter(|a| !a.is_empty()).map(str::to_string).collect();
+        which_tool(name, &args).map(|t| t.id)
+    }
+
+    #[test]
+    fn recognises_agents_however_they_are_installed() {
+        assert_eq!(which("codex", "codex"), Some("codex"));
+        assert_eq!(which("codex", "/opt/homebrew/bin/codex|exec|fix the bug"), Some("codex"));
+        assert_eq!(which("node", "node|/Users/me/.nvm/versions/node/v24/bin/codex|resume"), Some("codex"));
+        assert_eq!(which("node", "/usr/bin/node|--no-warnings|/usr/local/bin/gemini"), Some("gemini"));
+        assert_eq!(which("node", "/Users/me/.local/bin/cursor-agent|--use-system-ca|/x/index.js"), Some("cursor"));
+        assert_eq!(which("python3.12", "/usr/bin/python3.12|/Users/me/.local/bin/aider"), Some("aider"));
+        assert_eq!(which("agy", "agy|-p|hello"), Some("antigravity"));
+        assert_eq!(which("grok.exe", "C:\\Users\\me\\.grok\\bin\\grok.exe"), Some("grok"));
+        assert_eq!(which("node.exe", "node|C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js"), Some("codex"));
+        assert_eq!(which("node.exe", "node|C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@google\\gemini-cli\\dist\\index.js"), Some("gemini"));
+        assert_eq!(which("codex", ""), Some("codex"), "a command line we may not read");
+    }
+
+    #[test]
+    fn ignores_helpers_desktop_apps_and_other_programs() {
+        assert_eq!(which("codex", "codex|app-server"), None);
+        assert_eq!(which("node", "node|/x/bin/codex|mcp-server"), None);
+        assert_eq!(which("codex", "codex|--version"), None);
+        assert_eq!(which("Codex", "/Applications/Codex.app/Contents/MacOS/Codex"), None);
+        assert_eq!(which("node", "node|/Users/me/goose/server.js"), None);
+        assert_eq!(which("vim", "vim|codex"), None);
+        assert_eq!(which("cmd.exe", "cmd.exe|/K|codex"), None, "this window stays open after the agent has ended");
+        assert_eq!(which("node", "node|/x/node_modules/@google/other/index.js"), None);
+        assert_eq!(which("node", "node"), None);
+        assert_eq!(which("", ""), None);
+    }
+
+    #[test]
+    fn finds_the_first_real_file_and_ignores_relative_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let file = if cfg!(windows) { "codex.cmd" } else { "codex" };
+        std::fs::create_dir_all(a.join(file)).unwrap(); // a folder with that name is not the program
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join(file), "").unwrap();
+        let programs = Programs::from_dirs(vec![PathBuf::from("."), a, b.clone(), b.clone()]);
+        assert_eq!(programs.find("codex"), Some(b.join(file)));
+        assert_eq!(programs.find("grok"), None);
+        assert_eq!(std::env::split_paths(&programs.path_for(&b.join(file))).next(), Some(b));
+    }
+}
