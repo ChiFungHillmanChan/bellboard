@@ -74,6 +74,8 @@ jobs:
           "window: $($app.MainWindowTitle)  memory: $([int]($app.WorkingSet64 / 1MB)) MB  cpu: $($app.CPU) s"
           if ($app.MainWindowTitle -ne "Bellboard") { throw "no window" }
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type 'using System; using System.Runtime.InteropServices; public static class Win { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string kind, string title); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window); }'
+          function Test-Shown { [Win]::IsWindowVisible([Win]::FindWindowW([NullString]::Value, "Bellboard")) }
           function Save-Screen($name) {
             $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
             $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
@@ -93,13 +95,13 @@ jobs:
           Save-Screen windows-background
           $app.Refresh()
           if ($app.HasExited) { throw "it did not stay in the background" }
-          if ($app.MainWindowHandle -ne 0) { throw "the window is still there" }
+          if (Test-Shown) { throw "the window is still there" }
           # Opened again: the second one ends, and the window of the first is back.
           $again = Start-Process -FilePath target\release\bellboard.exe -PassThru
           if (-not $again.WaitForExit(8000)) { throw "two are running" }
           Start-Sleep 2
-          $app.Refresh()
-          if ($app.MainWindowTitle -ne "Bellboard") { throw "the window did not come back" }
+          Save-Screen windows-again
+          if (-not (Test-Shown)) { throw "the window did not come back" }
           Stop-Process $app
       - name: Open the app, close its window and quit it (macOS)
         if: runner.os == 'macOS'
