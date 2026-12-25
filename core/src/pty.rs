@@ -460,7 +460,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join(if cfg!(windows) { "reports.cmd" } else { "reports" });
         let script = if cfg!(windows) {
-            "@echo off\r\npowershell -NoProfile -Command \"[Console]::Write([char]27+']7501;state=blocked:app=x:kind=permission'+[char]27+'\\'); Start-Sleep 60\"\r\n"
+            "@echo off\r\n%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -Command \"[Console]::Write([char]27+']7501;state=blocked:app=x:kind=permission'+[char]27+'\\'); Start-Sleep 60\"\r\n"
         } else {
             "#!/bin/sh\nprintf '\\033]7501;state=blocked:app=x:kind=permission\\033\\\\'\nsleep 60\n"
         };
