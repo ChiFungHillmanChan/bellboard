@@ -19,6 +19,7 @@ export function prepare() {
 }
 
 export function open(session, terminal = session?.terminal ?? null) {
+  if (current.terminal !== terminal && terminals.get(current.terminal)?.ended) forget(current.terminal);
   current.key = session?.key ?? null;
   current.terminal = terminal;
   current.starting = false;
@@ -86,7 +87,7 @@ function drawTalk() {
   if (atEnd) box.scrollTop = box.scrollHeight;
 }
 
-export function render(state, sessions, t, toolName) {
+export function render(state, sessions, t, toolOf) {
   if (!isOpen()) return;
   let session = sessions.find((s) => s.key === current.key);
   const terminal = terminals.get(current.terminal);
@@ -98,14 +99,15 @@ export function render(state, sessions, t, toolName) {
     else if (terminal?.ended || session?.terminal) session = undefined;
     if (own || !session) current.key = session?.key ?? null;
   }
-  if (session?.terminal && current.terminal === null) return open(session);
+  // One that goes on with another account still has its old terminal for a moment.
+  if (session?.terminal && current.terminal === null && !current.starting) return open(session);
   const lamp = session?.past ? "past" : session ? lampOf(session) : "gone";
   const over = !session && !current.starting && (!terminal || terminal.ended);
   document.querySelector(".side-title").dataset.state = lamp;
   const folder = session?.cwd ?? terminal?.folder;
   // Between the end of a session outside and its start here, the name stays.
   if (session || terminal || current.key === null || over) put($("side-name"), session?.name || terminal?.name || lastPart(folder ?? "") || t(over ? "ended" : "starting"));
-  put($("side-tool"), toolName(session?.tool ?? terminal?.tool ?? ""));
+  put($("side-tool"), session || terminal ? toolOf(session ?? terminal) : "");
   $("side-tool").hidden = !$("side-tool").textContent;
   put($("side-state"), over ? t("ended") : session ? t(`state.${session.status === "shell" ? "shell" : lamp}`) : t("starting"));
   put($("side-folder"), shortPath(folder ?? "", state.home));

@@ -1,8 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use bellboard_core::accounts::{Accounts, Shared};
 use bellboard_core::attention::{Event, EventKind};
-use bellboard_core::claude::{asks_now, ClaudeAdapter, SESSION_SETTINGS};
-use bellboard_core::cli::{login_shell_path, run_claude_agents, CliSource, NOT_INSTALLED};
+use bellboard_core::claude::{asks_now, ClaudeAccounts};
+use bellboard_core::cli::{login_shell_path, run_claude_agents, Clis, NOT_INSTALLED};
 use bellboard_core::control::{background, end, place_of, Background};
 use bellboard_core::history::{History, Past};
 use bellboard_core::launch::open_in_terminal;
@@ -14,9 +15,11 @@ use bellboard_core::settings::SettingsStore;
 use bellboard_core::signals::Listener;
 use bellboard_core::single;
 use bellboard_core::status::State as Said;
+use bellboard_core::status_line;
 use bellboard_core::talk::{read_talk, Turn};
 use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, TOOLS};
 use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo};
+use bellboard_core::usage::Usage;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -33,7 +36,9 @@ use tauri::{App, AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, State,
 mod mac;
 #[cfg(windows)]
 mod win;
+mod accounts;
 mod tray;
+mod update;
 mod words;
 
 #[cfg(target_os = "macos")]
@@ -72,11 +77,14 @@ struct Hub {
     /// For the small scripts that open a terminal window.
     scratch: PathBuf,
     home: PathBuf,
-    claude_dir: PathBuf,
-    codex_dir: PathBuf,
+    accounts: Mutex<Accounts>,
+    /// The accounts that were there at the last look.
+    shared: Shared,
+    /// What the tools have said about their accounts, by the id of the account.
+    usages: Mutex<HashMap<String, Usage>>,
+    clis: Arc<Clis>,
     /// Conversations from before, as they were last listed.
     past: Mutex<(History, Vec<Past>)>,
-    cli: Arc<CliSource>,
     /// The terminals inside this window, by their number.
     terminals: Mutex<Terminals>,
     /// The language of the page. Nothing until the page has started.
@@ -84,6 +92,8 @@ struct Hub {
     /// How many questions went to the page, and how many of them it has heard.
     asked: AtomicU64,
     heard: AtomicU64,
+    /// A newer version, once one is out.
+    newer: Mutex<Option<update::Newer>>,
     /// What the icon's menu shows now.
     menu: Mutex<Option<tray::Shown>>,
     /// Agents with a notification that is still on the screen.
@@ -125,11 +135,10 @@ impl Hub {
         self.session(key).or_else(|| lock(&self.past).1.iter().find(|p| p.key == key).map(Past::session))
     }
 
-    /// Whether this conversation is open somewhere now.
+    /// Whether this conversation is open somewhere now, with any account.
     fn is_open(&self, tool: &str, id: &str) -> bool {
         // One that was just started here may not be on the board yet, or not by its own id.
-        let names = [format!("{tool}:{id}"), format!("past:{tool}:{id}")];
-        let here: Vec<u32> = lock(&self.terminals).1.values().filter(|(_, t, _)| t.key.as_ref().is_some_and(|key| names.contains(key))).map(|(_, t, _)| t.id).collect();
+        let here: Vec<u32> = lock(&self.terminals).1.values().filter(|(_, t, _)| t.key.as_ref().is_some_and(|key| accounts::is_conversation(key, tool, id))).map(|(_, t, _)| t.id).collect();
         let latest = lock(&self.latest);
         let sessions: Vec<_> = latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).filter(|s| s.tool == tool && s.session_id.is_some()).collect();
         // It has gone on to another conversation since.
@@ -140,17 +149,6 @@ impl Hub {
     fn program(&self, tool: &str) -> Option<PathBuf> {
         let ours = env_path("BELLBOARD_CLAUDE").filter(|_| tool == CLAUDE);
         ours.or_else(|| lock(&self.programs).find(by_id(tool)?.program))
-    }
-
-    /// Without this file an agent still runs; its questions are then answered in its terminal.
-    fn claude_settings(&self) -> Option<PathBuf> {
-        let file = self.scratch.with_file_name("claude-session.json");
-        let there = || std::fs::read_to_string(&file).is_ok_and(|text| text == SESSION_SETTINGS);
-        if !there() {
-            std::fs::create_dir_all(file.parent()?).ok()?;
-            std::fs::write(&file, SESSION_SETTINGS).ok()?;
-        }
-        Some(file)
     }
 
     /// What the user typed as a folder. `~` is their home.
@@ -183,11 +181,12 @@ fn set_settings(hub: State<Hub>, patch: Value) -> Result<Settings, String> {
 
 /// Opens a tool in the user's own terminal app.
 #[tauri::command(async)]
-fn launch(hub: State<Hub>, tool: &str, folder: &str) -> Result<(), &'static str> {
+fn launch(hub: State<Hub>, tool: &str, folder: &str, account: Option<&str>) -> Result<(), &'static str> {
     let folder = hub.folder(folder)?;
     let program = hub.program(tool).ok_or("notInstalled")?;
+    let account = hub.account_for(tool, account)?;
     let programs = lock(&hub.programs).clone();
-    open_in_terminal(&program, &programs, &folder, &hub.scratch).map_err(|_| "failed")?;
+    open_in_terminal(&program, &programs, &folder, &account, &hub.scratch).map_err(|_| "failed")?;
     hub.refresh_now();
     Ok(())
 }
@@ -198,13 +197,16 @@ enum What {
     New {
         tool: String,
         folder: String,
+        /// The name of the account. Without one it is the account that the user has chosen.
+        account: Option<String>,
         /// Also on the maker's own phone app.
         #[serde(default)]
         phone: bool,
     },
     /// Go on with a session here, in the tool's own way. If it is open somewhere else it is
-    /// ended there first: two programs must not write one conversation.
-    Continue { key: String },
+    /// ended there first: two programs must not write one conversation. `account`: with another
+    /// account of the same tool.
+    Continue { key: String, account: Option<String> },
 }
 
 /// Opens a terminal inside the window and returns its number.
@@ -212,40 +214,55 @@ enum What {
 fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u16, rows: u16, output: Channel<InvokeResponseBody>) -> Result<u32, &'static str> {
     let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
     // `ours`: this app starts Claude Code itself, so its questions can come up here.
-    let (program, folder, args, key, ours) = match what {
-        What::New { tool, folder, phone } => {
+    // `record`: the file of a conversation that began with another account.
+    let (program, folder, args, record, key, ours, account) = match what {
+        What::New { tool, folder, account, phone } => {
             let args = if phone && HAS_PHONE.contains(&tool.as_str()) { vec!["--remote-control".to_string()] } else { vec![] };
-            (find(&tool)?, hub.folder(&folder)?, args, None, tool == CLAUDE)
+            (find(&tool)?, hub.folder(&folder)?, args, None, None, tool == CLAUDE, hub.account_for(&tool, account.as_deref())?)
         }
-        What::Continue { key } => {
+        What::Continue { key, account } => {
             let s = hub.session_or_past(&key).ok_or("gone")?;
+            let other = account.filter(|name| *name != s.account);
+            // Codex forbids going around its limits, and has no way to do this either.
+            if other.is_some() && (s.tool != CLAUDE || s.job.is_some()) {
+                return Err("cannotContinue");
+            }
+            let account = hub.account(s.tool, other.as_ref().unwrap_or(&s.account))?;
             if s.pid.is_none() && s.job.is_none() && s.session_id.as_deref().is_some_and(|id| hub.is_open(s.tool, id)) {
                 return Err("isOpen");
             }
             // Everything that can be missing comes first: after that the other one is ended.
             let (program, folder) = (find(s.tool)?, hub.folder(&s.cwd)?);
-            let words = match (s.tool, s.job, s.session_id) {
-                (CLAUDE, Some(job), _) => ["attach".to_string(), job],
-                (tool, None, Some(id)) if s.record.is_some() => {
+            let mut record = None;
+            let words = match (s.tool, s.job, s.session_id, s.record) {
+                (CLAUDE, Some(job), ..) => vec!["attach".to_string(), job],
+                (tool, None, Some(id), Some(file)) => {
                     let word = [(CLAUDE, "--resume"), (CODEX, "resume"), (ANTIGRAVITY, "--conversation")].into_iter().find(|(t, _)| *t == tool);
                     let word = word.ok_or("cannotContinue")?.1;
                     if s.pid.is_some_and(|pid| !end(pid, s.started_at, false)) {
                         return Err("stillRunning");
                     }
-                    [word.to_string(), id]
+                    // An account finds its own conversations by their id, and others by their file.
+                    if tool == CLAUDE && !file.starts_with(&account.folder) {
+                        record = Some(file);
+                        vec![]
+                    } else {
+                        vec![word.to_string(), id]
+                    }
                 }
                 _ => return Err("cannotContinue"),
             };
-            let ours = words[0] == "--resume";
-            (program, folder, words.to_vec(), Some(key), ours)
+            let ours = s.tool == CLAUDE && words.first().is_none_or(|word| word != "attach");
+            (program, folder, words, record, Some(key), ours, account)
         }
     };
     let programs = lock(&hub.programs).clone();
     // Held until the terminal is on the list, so its end cannot come first.
     let mut terminals = lock(&hub.terminals);
     let id = terminals.0 + 1;
-    let file = ours.then(|| hub.claude_settings()).flatten();
-    let start = Start { program: &program, file: file.as_deref().map(|f| ("--settings", f)), args: &args, folder: &folder, cols, rows };
+    let settings = ours.then(|| hub.claude_settings(&account, &folder)).flatten();
+    let files: Vec<(&str, &Path)> = [("--settings", &settings), ("--resume", &record)].into_iter().filter_map(|(word, file)| Some((word, file.as_deref()?))).collect();
+    let start = Start { program: &program, files: &files, args: &args, variable: account.variable(), folder: &folder, cols, rows };
     let listening = Listening::default();
     let (listener, handle) = (listening.clone(), app.clone());
     let on_output = Box::new(move |bytes: &[u8]| {
@@ -268,7 +285,7 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
         hub.refresh_now();
     });
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
-    let terminal = Terminal { id, pid: pty.pid, key, says: None };
+    let terminal = Terminal { id, pid: pty.pid, account: Some(account.name), key, says: None };
     terminals.0 = id;
     terminals.1.insert(id, (pty, terminal, listening));
     drop(terminals);
@@ -309,8 +326,9 @@ fn stop(hub: State<Hub>, key: &str, remove: bool, force: bool, window: bool) -> 
     if let Some(job) = &s.job {
         let claude = hub.program(CLAUDE).ok_or("notInstalled")?;
         let programs = lock(&hub.programs).clone();
-        background(if remove { Background::Remove } else { Background::Stop }, &claude, &programs, &hub.home, job)?;
-        hub.cli.refresh();
+        let account = hub.account(s.tool, &s.account)?;
+        background(if remove { Background::Remove } else { Background::Stop }, &claude, &programs, &hub.home, &account, job)?;
+        hub.clis.of(&account).refresh();
     } else if let Some(id) = s.terminal {
         terminal_close(hub.clone(), id);
     } else if let Some(pid) = s.pid {
@@ -346,8 +364,9 @@ fn talk(hub: State<Hub>, key: &str, seen: Option<Stamp>) -> Option<(Stamp, Vec<T
 /// The conversations from before, newest first.
 #[tauri::command(async)]
 fn past(hub: State<Hub>) -> Vec<Past> {
+    let accounts = lock(&hub.shared).clone();
     let mut past = lock(&hub.past);
-    past.1 = past.0.list(&hub.claude_dir, &hub.codex_dir, &antigravity_dir(&hub.home));
+    past.1 = past.0.list(&accounts, &antigravity_dir(&hub.home));
     past.1.clone()
 }
 
@@ -385,7 +404,8 @@ fn to_phone(hub: State<Hub>, key: &str, step: Step) -> Result<(), &'static str> 
 #[tauri::command(async)]
 fn answer(hub: State<Hub>, key: &str, ask: &str, choice: u8) -> Result<(), &'static str> {
     let s = hub.session(key).ok_or("gone")?;
-    let now = asks_now(&hub.claude_dir, &s).filter(|now| s.ask.as_ref() == Some(now) && now.id == ask && now.simple).ok_or("gone")?;
+    let account = hub.account(s.tool, &s.account)?;
+    let now = asks_now(&account.folder, &s).filter(|now| s.ask.as_ref() == Some(now) && now.id == ask && now.simple).ok_or("gone")?;
     let keys = match (now.kind, choice) {
         (AskKind::Permission, 0) => "\x1b".to_string(),
         (AskKind::Permission, 1) => "1".to_string(),
@@ -423,11 +443,17 @@ fn pick(hub: State<Hub>, key: &str, number: u64, choice: u8) -> Result<(), &'sta
 fn page_language<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, zh: bool) {
     let words = Words { zh };
     if lock(&hub.page).replace(words) != Some(words) {
-        // Not while it is locked: the menu is made by the main thread, which may want it too.
-        let snapshot = lock(&hub.latest).0.clone();
-        if let Some(snapshot) = snapshot {
-            tray::update(&app, &words, &snapshot);
-        }
+        refresh_tray(&app);
+    }
+}
+
+/// Something in the icon's menu has changed that is not on the board.
+fn refresh_tray<R: Runtime>(app: &AppHandle<R>) {
+    let hub = app.state::<Hub>();
+    // Not while it is locked: the menu is made by the main thread, which may want it too.
+    let snapshot = lock(&hub.latest).0.clone();
+    if let Some(snapshot) = snapshot {
+        tray::update(app, &hub.words(), &snapshot);
     }
 }
 
@@ -456,9 +482,8 @@ fn bring_up<R: Runtime>(app: &AppHandle<R>, key: Option<&str>) {
     }
 }
 
-/// Ends the app, and first the terminals inside it.
-#[tauri::command(async)]
-fn quit<R: Runtime>(app: AppHandle<R>, hub: State<Hub>) {
+fn end_terminals<R: Runtime>(app: &AppHandle<R>) {
+    let hub = app.state::<Hub>();
     lock(&hub.terminals).1.values().for_each(|(pty, ..)| pty.close());
     for _ in 0..30 {
         if lock(&hub.terminals).1.is_empty() {
@@ -466,6 +491,12 @@ fn quit<R: Runtime>(app: AppHandle<R>, hub: State<Hub>) {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Ends the app, and first the terminals inside it.
+#[tauri::command(async)]
+fn quit<R: Runtime>(app: AppHandle<R>) {
+    end_terminals(&app);
     app.exit(0);
 }
 
@@ -548,17 +579,19 @@ fn tell<R: Runtime>(app: &AppHandle<R>, news: &[Event], snapshot: &Snapshot, set
     });
 }
 
-fn installed(programs: &Programs) -> Vec<ToolInfo> {
-    TOOLS.iter().map(|t| ToolInfo { id: t.id, name: t.name, installed: programs.find(t.program).is_some() }).collect()
+fn installed(hub: &Hub) -> Vec<ToolInfo> {
+    TOOLS.iter().map(|t| ToolInfo { id: t.id, name: t.name, installed: hub.program(t.id).is_some() }).collect()
 }
 
 /// The slow, supported sources, away from the once-a-second refresh.
 fn look_around<R: Runtime>(app: AppHandle<R>) {
     let hub = app.state::<Hub>();
     let look = || {
-        let programs = lock(&hub.programs).clone();
-        *lock(&hub.tools) = installed(&programs);
-        hub.cli.refresh();
+        let tools = installed(&hub);
+        *lock(&hub.tools) = tools;
+        hub.find_accounts();
+        let accounts = lock(&hub.shared).clone();
+        accounts.iter().filter(|a| a.tool == CLAUDE).for_each(|a| hub.clis.of(a).refresh());
         hub.refresh_now();
     };
     look();
@@ -608,7 +641,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
                 open.1.values().map(|(_, t, listening)| Terminal { says: lock(listening).says(), ..t.clone() }).collect()
             };
             terminals.sort_by_key(|t| t.id);
-            monitor.refresh(now_ms(), settings, &tools, &terminals)
+            monitor.refresh(now_ms(), settings, &tools, hub.account_info(), &terminals)
         };
         let visible = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
         let beat = monitor.beat(now_ms(), started, visible, settings);
@@ -669,20 +702,25 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
     let data_dir = env_path("BELLBOARD_DATA_DIR").map_or_else(|| app.path().app_data_dir(), Ok)?;
 
     let programs = Arc::new(Mutex::new(Programs::new(&home, None)));
-    let cli = {
+    let clis = {
         let (home, programs) = (home.clone(), programs.clone());
-        Arc::new(CliSource::new(Box::new(move || {
-            let programs = lock(&programs).clone();
-            let claude = env_path("BELLBOARD_CLAUDE").or_else(|| programs.find("claude")).ok_or(NOT_INSTALLED)?;
-            run_claude_agents(&claude, &programs, &home)
-        })))
+        Arc::new(Clis::new(move |account| {
+            let (home, programs, account) = (home.clone(), programs.clone(), account.clone());
+            Box::new(move || {
+                let programs = lock(&programs).clone();
+                let claude = env_path("BELLBOARD_CLAUDE").or_else(|| programs.find("claude")).ok_or(NOT_INSTALLED)?;
+                run_claude_agents(&claude, &programs, &home, &account)
+            })
+        }))
     };
     let codex_dir = env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
+    let accounts = Accounts::open(data_dir.join("accounts.json"), &home, &claude_dir, &codex_dir);
+    let shared = Shared::new(Mutex::new(accounts.list()));
     let others = {
         let mut scanner = AgentScanner::default();
-        OtherTools::new(Box::new(move || scanner.scan()), &codex_dir, &antigravity_dir(&home))
+        OtherTools::new(Box::new(move || scanner.scan()), shared.clone(), &antigravity_dir(&home))
     };
-    let claude = ClaudeAdapter::new(claude_dir.clone(), cli.clone(), Box::new(running));
+    let claude = ClaudeAccounts::new(shared.clone(), clis.clone(), running);
 
     let (wake, woken) = channel();
     app.manage(Hub {
@@ -692,15 +730,17 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
         programs,
         scratch: data_dir.join("launch"),
         home: home.clone(),
-        claude_dir: claude_dir.clone(),
-        codex_dir: codex_dir.clone(),
+        accounts: Mutex::new(accounts),
+        shared,
+        usages: Mutex::default(),
+        clis,
         past: Mutex::default(),
         wake: Mutex::new(wake),
-        cli,
         terminals: Mutex::default(),
         page: Mutex::default(),
         asked: AtomicU64::new(0),
         heard: AtomicU64::new(0),
+        newer: Mutex::default(),
         menu: Mutex::default(),
         told: Mutex::default(),
         answered: Mutex::default(),
@@ -708,6 +748,8 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
 
     let handle = app.handle().clone();
     std::thread::spawn(move || look_around(handle));
+    let handle = app.handle().clone();
+    std::thread::spawn(move || accounts::watch(handle));
     let handle = app.handle().clone();
     std::thread::spawn(move || watch(handle, Monitor::new(vec![Box::new(claude), Box::new(others)], home, &claude_dir), woken));
     Ok(())
@@ -733,14 +775,32 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             heard,
             page_language,
             hide,
-            quit
+            quit,
+            accounts::choose_account,
+            accounts::add_account,
+            update::get_newer,
+            update::update_now
         ])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" if may_quit(app) => app.exit(0),
             "open" => bring_up(app, None),
+            // The page asks first when agents run in the window.
+            tray::UPDATE => {
+                bring_up(app, None);
+                let _ = app.emit("update-asked", ());
+            }
+            tray::ACCOUNTS => {
+                bring_up(app, None);
+                let _ = app.emit("accounts-asked", ());
+            }
             id => {
                 if let Some(key) = id.strip_prefix(tray::GO) {
                     bring_up(app, Some(key));
+                } else if let Some(account) = id.strip_prefix(tray::USE) {
+                    accounts::choose_from_menu(&app.state::<Hub>(), account);
+                    // The system has moved the mark itself already, also when nothing has changed.
+                    *lock(&app.state::<Hub>().menu) = None;
+                    refresh_tray(app);
                 }
             }
         })
@@ -766,6 +826,11 @@ fn settle_in<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Err
 }
 
 fn main() {
+    // Claude Code runs this same program as a status line: see `status_line`.
+    let mut args = env::args_os().skip(1);
+    if args.next().is_some_and(|word| word == status_line::WORD) {
+        std::process::exit(status_line::run(args, now_ms()));
+    }
     let (send, opened_again) = channel();
     if !single::first("com.hillmanchan.bellboard", move || {
         let _ = send.send(());
@@ -775,6 +840,11 @@ fn main() {
     let builder = with_hub(Builder::default()).setup(move |app| {
         start(app)?;
         settle_in(app)?;
+        if update::signed(app.handle()) {
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            let handle = app.handle().clone();
+            std::thread::spawn(move || update::watch(handle));
+        }
         let handle = app.handle().clone();
         std::thread::spawn(move || opened_again.iter().for_each(|()| bring_up(&handle, None)));
         Ok(())

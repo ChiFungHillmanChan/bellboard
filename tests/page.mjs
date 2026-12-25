@@ -24,7 +24,7 @@ window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
 const push = (...list) => {
   on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } });
-  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0 }, settings: { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask" }, tools: [{ id: "claude", name: "Claude Code", installed: true }, { id: "codex", name: "Codex", installed: true }], limits: [], events: window.events ?? [], source: "files", lastError: null } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0 }, settings: { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false }, tools: [{ id: "claude", name: "Claude Code", installed: true }, { id: "codex", name: "Codex", installed: true }], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -215,7 +215,7 @@ try {
     await run(`$$("#past .name")[0].click(); await wait(200)`);
     assert.deepEqual(await run(`return [$$(".turn").length, $$("#side-stop")[0].hidden, $$("#side-here")[0].textContent]`), [1, true, "Continue this conversation"]);
     await run(`$$("#side-here")[0].click(); await wait(200)`);
-    assert.deepEqual((await called("open_here")).map((c) => c.what), [{ continue: { key: "past:claude:p1" } }]);
+    assert.deepEqual((await called("open_here")).map((c) => c.what), [{ continue: { key: "past:claude:p1", account: null } }]);
   });
 
   await scene("closing the window asks once and remembers", async () => {
@@ -244,6 +244,78 @@ try {
     assert.deepEqual(await turnOn("❯ delete the old"), ["type", "undo"]);
     assert.match(await run(`return $$("#side-error")[0].textContent`), /nothing was sent/);
     assert.deepEqual(await turnOn("❯ "), ["type", "enter"]);
+  });
+
+  await scene("a newer version is one click, and asks first when agents would end", async () => {
+    const button = `$$("#update")[0]`;
+    assert.equal(await run(`push(); await wait(50); return ${button}.hidden`), true);
+    await run(`on.newer({ payload: { version: "9.9.9", notes: "<b>news</b>", percent: null } }); calls.length = 0`);
+    assert.deepEqual(await run(`return [${button}.hidden, ${button}.textContent, ${button}.title]`), [false, "Update to 9.9.9", "<b>news</b>"]);
+    await click("#update");
+    assert.deepEqual(await called("update_now"), [{ end: false }], "nothing runs here, so one click is enough");
+    await run(`on.newer({ payload: { version: "9.9.9", notes: "", percent: 40 } })`);
+    assert.deepEqual(await run(`${button}.click(); return [${button}.disabled, ${button}.textContent]`), [true, "Downloading 40%"]);
+    assert.equal((await called("update_now")).length, 1, "not twice");
+    await run(`on.newer({ payload: { version: "9.9.9", notes: "", percent: null } }); replies.update_now = ({ end }) => (end ? Promise.reject("updateWrong") : Promise.reject("agentsRun")); calls.length = 0`);
+    await click("#update");
+    assert.deepEqual(await called("update_now"), [{ end: false }], "it waits for the answer");
+    await click('#confirm button[value=""]');
+    assert.deepEqual(await called("update_now"), [{ end: false }], "Cancel means no");
+    await run(`on["update-asked"]({})`);
+    await click("#confirm-yes");
+    assert.deepEqual(await called("update_now"), [{ end: false }, { end: false }, { end: true }]);
+    assert.match(await run(`return $$("#notice")[0].textContent`), /signature/);
+  });
+
+  // Two accounts of one tool and one of another.
+  const accounts = `const limit = (minutes, percent) => ({ minutes, percent, resetsAt: Date.now() / 1000 + 4000 });
+    const A = (id, chosen, more) => ({ id, tool: id.split("@")[0], name: id.split("@")[1] ?? "", chosen, signedIn: true, plan: "max", email: "", limits: [], at: Date.now(), ...more });
+    window.madeAccounts = [A("claude", true, { limits: [limit(300, 42.6), limit(10080, 91)] }), A("claude@work", false, { email: "<b>me@example.com</b>" }), A("codex", true, { limits: [limit(10080, 14)] })];`;
+
+  await scene("all accounts and their use, and which one new agents get", async () => {
+    assert.equal(await run(`push(); await wait(50); return $$("#accounts")[0].hidden`), true, "nothing is known");
+    await run(`${accounts} push(); await wait(50)`);
+    assert.deepEqual(await run(`return $$("#limits .meter").map((m) => [m.textContent, m.dataset.level])`), [["Claude91%", "full"], ["Codex14%", "fine"]]);
+    await click("#limits");
+    const seen = await run(`await wait(50); return $$(".account").map((n) => [n.querySelector("b").textContent, n.querySelector("input").hidden, n.querySelector("input").checked, n.querySelectorAll(".account-limits .line").length])`);
+    assert.deepEqual(seen, [["Claude Code · usual account", false, true, 2], ["Claude Code · work", false, false, 0], ["Codex", true, true, 1]]);
+    assert.equal(await run(`return $$(".account")[1].textContent.includes("<b>me@example.com</b>")`), true, "text, not HTML");
+    await run(`$$(".account input")[1].click()`);
+    assert.deepEqual(await called("choose_account"), [{ tool: "claude", name: "work" }]);
+    await run(`on["accounts-asked"]({}); await wait(20)`);
+    assert.equal(await run(`return $$("#accounts")[0].open`), true, "from the icon's menu");
+    await click("#search");
+    assert.equal(await run(`return $$("#accounts")[0].open`), false);
+  });
+
+  await scene("a new agent with a new account", async () => {
+    await run(`${accounts} push(); $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"; $$("#tools input")[0].click(); await wait(20)`);
+    assert.deepEqual(await run(`return [$$("#account")[0].value, $$("#account option").map((o) => o.textContent), $$("#account-name")[0].hidden]`), ["", ["usual account", "work (<b>me@example.com</b>)", "Add another account…"], true]);
+    await run(`const a = $$("#account")[0]; a.value = "+"; a.dispatchEvent(new Event("change")); $$("#account-name")[0].value = "a b"; replies.add_account = () => Promise.reject("accountName"); $$("#new-start")[0].click(); await wait(100)`);
+    assert.match(await run(`return $$("#new-error")[0].textContent`), /letters/);
+    assert.deepEqual(await called("open_here"), [], "nothing is opened with the wrong account");
+    await run(`replies.add_account = async () => "lab"; $$("#account-name")[0].value = "lab"; $$("#new-start")[0].click(); await wait(200)`);
+    assert.equal((await called("open_here"))[0].what.new.account, "lab");
+    await run(`$$("[data-new]")[0].click(); await wait(50); $$("#tools input")[1].click(); await wait(20); $$("#new-start")[0].click(); await wait(200)`);
+    assert.equal((await called("open_here"))[1].what.new.account, "", "each tool has its own");
+  });
+
+  await scene("a conversation goes on with another account, only after a yes", async () => {
+    await run(`${accounts} push({ id: "A", job: "a" }); await bring(0); push({ id: "A", terminal: 1 }); await wait(50); calls.length = 0;
+      window.choose = (name) => { const a = $$("#side-account")[0]; a.value = name; a.dispatchEvent(new Event("change")); }; choose("work"); await wait(100)`);
+    assert.deepEqual(await run(`return [$$("#confirm")[0].open, $$("#side-account")[0].value]`), [true, ""]);
+    await click('#confirm button[value=""]');
+    assert.deepEqual(await called("open_here"), [], "Cancel means no");
+    // The old one ends while the new one is on its way.
+    await run(`replies.open_here = () => new Promise((done) => { window.finish = () => done(2); }); choose("work"); await wait(50); $$("#confirm-yes")[0].click(); await wait(100);
+      push({ id: "A", terminal: 1 }); on["terminal-ended"]({ payload: 1 }); push(); await wait(50); finish(); await wait(150);
+      push({ id: "A", key: "claude@work:A", account: "work", terminal: 2 }); await wait(50)`);
+    assert.deepEqual((await called("open_here"))[0].what, { continue: { key: "claude:A", account: "work" } });
+    assert.deepEqual(await run(`return [$$("#side-tool")[0].textContent, $$("#side-account")[0].value, $$(".row .tag")[0].textContent, $$("#terms > *").filter((n) => !n.hidden).length]`), ["Claude Code · work", "work", "Claude Code · work", 1]);
+    await press("x");
+    assert.deepEqual((await called("terminal_type")).at(-1), { id: 2, text: "x" });
+    await run(`push({ id: "C", tool: "codex", key: "codex:C" }); await wait(20); $$(".row .name")[0].click(); await wait(50)`);
+    assert.equal(await run(`return $$("#side-account")[0].hidden`), true, "Codex has no way to do this");
   });
 
   await scene("text from a session is never HTML", async () => {

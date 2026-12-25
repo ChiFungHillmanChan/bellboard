@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0
+
+**Your accounts and how much is used**
+
+- The icon's menu and the window show the limits of your plans in Claude Code, Codex and Antigravity, and when they start again. On a Mac they can also stand beside the icon in the menu bar (Settings).
+- Several accounts for Claude Code and Codex, each in a folder of its own, through the tool's own setting for it. You sign in on the tool's own screen.
+- Choose the account for new agents from the menu, or for one agent when you open it.
+- A Claude Code conversation can go on with another account, after you say yes. Bellboard never changes accounts by itself.
+
+**New versions with one click**
+
+- When a new version is out, an "Update" button appears in the window and in the icon's menu. It asks first when agents run in the window, and it installs only a file with the right signature.
+
+**What goes out**
+
+- Until now Bellboard made no network requests at all. It now asks GitHub about a new version, when it starts and once a day, and asks the tools' own programs every five minutes how much is used. You can turn off both in the settings.
+
+If you have 0.1 or 0.2, please download this version once by hand. After that the button does it.
+
+The Windows installer is not signed yet, so Windows shows a warning the first time: choose "More info", then "Run anyway".
+
 ## 0.2.0
 
 **It reaches you when you are not looking**

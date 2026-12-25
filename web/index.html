@@ -13,7 +13,15 @@
   <div class="counts" id="counts" role="group" data-tauri-drag-region></div>
   <input id="search" type="search" spellcheck="false" autocomplete="off">
   <select id="tool-filter"></select>
-  <span class="limits" id="limits" data-tauri-drag-region></span>
+  <details class="menu" id="accounts" hidden>
+    <summary class="btn limits" id="limits"></summary>
+    <div class="sheet">
+      <div><h2 data-t="accounts.h"></h2><p class="small" id="accounts-pick" data-t="accounts.pick"></p></div>
+      <div id="account-list"></div>
+      <p class="small" data-t="accounts.hint"></p>
+      <div><button type="button" class="btn" id="account-add" data-t="accounts.add"></button></div>
+    </div>
+  </details>
   <button type="button" class="btn" id="past-toggle" data-t="past" aria-pressed="false"></button>
   <details class="menu" id="menu">
     <summary class="btn" data-t="settings"></summary>
@@ -47,11 +55,33 @@
           <button type="button" data-set="onClose" data-value="quit" data-t="close.quit"></button>
         </div>
       </div>
+      <div class="pref">
+        <span id="updates-l" data-t="updatesL"></span>
+        <div class="seg" role="group" aria-labelledby="updates-l">
+          <button type="button" data-set="updates" data-value="true" data-t="updates.on"></button>
+          <button type="button" data-set="updates" data-value="false" data-t="updates.off"></button>
+        </div>
+      </div>
+      <div class="pref">
+        <span id="usage-l" data-t="usageL"></span>
+        <div class="seg" role="group" aria-labelledby="usage-l">
+          <button type="button" data-set="usage" data-value="true" data-t="usage.on"></button>
+          <button type="button" data-set="usage" data-value="false" data-t="usage.off"></button>
+        </div>
+      </div>
+      <div class="pref mac-only">
+        <span id="bar-l" data-t="barUsageL"></span>
+        <div class="seg" role="group" aria-labelledby="bar-l">
+          <button type="button" data-set="barUsage" data-value="true" data-t="barUsage.on"></button>
+          <button type="button" data-set="barUsage" data-value="false" data-t="barUsage.off"></button>
+        </div>
+      </div>
       <p class="small" id="fresh"></p>
       <p class="small" id="cost"></p>
       <p class="small" data-t="local"></p>
     </div>
   </details>
+  <button type="button" class="btn update" id="update" hidden></button>
   <button type="button" class="btn go" data-new data-t="newAgent"></button>
 </header>
 
@@ -86,6 +116,7 @@
         <span class="meter" id="side-meter" hidden><i><b></b></i><span></span></span>
         <button type="button" class="btn" id="side-show" data-t="showWindow"></button>
         <button type="button" class="btn" id="side-here" data-t="continueHere"></button>
+        <select id="side-account" data-label="accountL"></select>
         <button type="button" class="btn" id="side-phone" data-t="phone"></button>
         <button type="button" class="btn danger" id="side-stop"></button>
       </div>
@@ -104,6 +135,11 @@
       <div class="tools" id="tools"></div>
       <p class="small" id="absent"></p>
     </fieldset>
+    <div id="account-row">
+      <label for="account" data-t="accountL"></label>
+      <div class="line"><select id="account"></select><input id="account-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="work" data-label="accounts.name"></div>
+      <p class="small" id="account-hint"></p>
+    </div>
     <label for="folder" data-t="folderL"></label>
     <input id="folder" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="~/projects/shop">
     <div class="chips" id="folders"></div>

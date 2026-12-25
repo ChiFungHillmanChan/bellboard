@@ -5,9 +5,9 @@
 use crate::others::{link, stamp, status_of, Stamp, START_SLACK_MS};
 use crate::procs::{open_files, AgentProcess};
 use crate::subagents::{QUIET_MS, SHOW_MAX};
-use crate::tools::CODEX;
 use crate::transcript::{last_entries, one_line, scan_tail, time_ms, Tail};
-use crate::types::{Doing, Limit, Meter, Session, Subagent, SubagentState};
+use crate::usage::Limit;
+use crate::types::{Doing, Meter, Session, Subagent, SubagentState};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -49,7 +49,7 @@ pub struct CodexReader {
     tails: HashMap<PathBuf, (Stamp, Tail)>,
     meters: HashMap<PathBuf, (Stamp, Option<Meter>)>,
     /// How much of the plan is used, from the newest record that says so.
-    pub limit: Option<Limit>,
+    pub limits: Option<(i64, Vec<Limit>)>,
     open_files: OpenFiles,
 }
 
@@ -63,9 +63,15 @@ impl CodexReader {
             linked: HashMap::new(),
             tails: HashMap::new(),
             meters: HashMap::new(),
-            limit: None,
+            limits: None,
             open_files: Box::new(open_files),
         }
+    }
+
+    /// Whether this process has a file open in this folder. Then it certainly belongs here.
+    pub fn owns(&self, process: &AgentProcess) -> bool {
+        let Ok(folder) = fs::canonicalize(&self.sessions_dir) else { return false };
+        (self.open_files)(&process.pids).iter().any(|file| file.starts_with(&folder))
     }
 
     /// Fills in what each Codex process is doing. `agents` pairs a process with its row.
@@ -176,11 +182,10 @@ impl CodexReader {
         let entries = last_entries(path, 300_000);
         let counts = || entries.iter().rev().map(|e| &e["payload"]).filter(|p| p["type"] == "token_count");
         let meter = counts().find_map(|p| Some(Meter { used: p["info"]["last_token_usage"]["total_tokens"].as_u64()?, window: p["info"]["model_context_window"].as_u64() }));
-        let limit = counts().find_map(|p| {
-            let first = &p["rate_limits"]["primary"];
-            Some(Limit { tool: CODEX, percent: first["used_percent"].as_f64()?, window_minutes: first["window_minutes"].as_u64()?, resets_at: first["resets_at"].as_i64() })
-        });
-        self.limit = limit.or(self.limit);
+        let limits = counts().map(|p| recorded_limits(&p["rate_limits"])).find(|list| !list.is_empty());
+        if let Some(limits) = limits.filter(|_| self.limits.as_ref().is_none_or(|(at, _)| *at <= now.1)) {
+            self.limits = Some((now.1, limits));
+        }
         let meter = meter.or(self.meters.get(path).and_then(|(_, before)| *before));
         self.meters.insert(path.to_path_buf(), (now, meter));
         meter
@@ -206,6 +211,17 @@ impl CodexReader {
         all.sort_by(|a, b| (a.state, &a.id).cmp(&(b.state, &b.id)));
         all
     }
+}
+
+/// Codex writes the limits of the plan down with every answer.
+fn recorded_limits(v: &Value) -> Vec<Limit> {
+    let one = |name: &&str| {
+        let limit = &v[*name];
+        Some(Limit { models: String::new(), minutes: limit["window_minutes"].as_u64()?, percent: limit["used_percent"].as_f64()?, resets_at: limit["resets_at"].as_i64() })
+    };
+    let mut list: Vec<Limit> = ["primary", "secondary"].iter().filter_map(one).collect();
+    list.sort_by_key(|l| l.minutes);
+    list
 }
 
 fn read_head(path: &Path) -> Option<Head> {
@@ -375,7 +391,7 @@ mod tests {
             "rate_limits": { "primary": { "used_percent": 14.0, "window_minutes": 10_080, "resets_at": 1_798_323_587 } } } });
         codex.record("a", 1, "/w/shop", json!({}), &[event("task_started"), count]);
         assert_eq!(codex.see(&[process(7, 0, "/w/shop")], now() + 2_500)[0].meter, Some(Meter { used: 50_000, window: Some(200_000) }));
-        assert_eq!(codex.1.limit.map(|l| (l.percent, l.window_minutes)), Some((14.0, 10_080)));
+        assert_eq!(codex.1.limits.as_ref().map(|(_, l)| (l.len(), l[0].percent, l[0].minutes)), Some((1, 14.0, 10_080)));
 
         codex.record("a", 1, "/w/shop", json!({}), &[event("task_started"), run, event("task_complete"), event("token_count")]);
         let s = &codex.see(&[process(7, 0, "/w/shop")], now() + 5_000)[0];

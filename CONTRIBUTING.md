@@ -5,7 +5,8 @@ Bug reports and pull requests are welcome. For a larger change, please open an i
 ## What stays true
 
 - **Only the makers' own programs.** Bellboard starts each tool's real command with the user's own account and settings. It never talks to a model and never wraps a tool in its own agent loop.
-- **Only on this computer.** No server, no account, no tracking, no network requests.
+- **Only on this computer.** No server, no Bellboard account, no tracking. The one network request is the question to GitHub about a new version, at the start and once a day, and it can be turned off.
+- **Accounts stay with their makers.** Several accounts only through a tool's own, documented setting. No sign-in page of our own, no copying of sign-ins, no change of account that the user did not ask for, and only documented ways to learn how much is used.
 - **It never reads secrets**: no key files, no login files of any tool. It does not write to a tool's folder or change its settings.
 - **It does not guess.** When it is not certain what a session is doing, it says so.
 - **Text from a session is never HTML.** It enters the page through `textContent` only.

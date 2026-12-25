@@ -23,6 +23,8 @@ const span = (ms) => {
 
 const toolName = (id) => state?.tools.find((tool) => tool.id === id)?.name ?? id;
 const sessions = () => state?.groups.flatMap((g) => g.sessions) ?? [];
+/** The tool, and the account if it is not the usual one. */
+const toolOf = (s) => toolName(s.tool) + (s.account ? ` · ${s.account}` : "");
 const nameOf = (s) => s.name || lastPart(s.cwd) || toolName(s.tool);
 /** The page's own words for a code; anything else is the tool's own message. */
 const reason = (error) => {
@@ -53,6 +55,7 @@ $("clear").addEventListener("click", () => {
 let trouble = null; // { key, text }: shown in the open view, or at the top
 let past = null; // conversations from before, once they have been asked for
 const find = (key) => sessions().find((s) => s.key === key) ?? past?.find((s) => s.key === key);
+const HAS_ACCOUNTS = ["claude", "codex"]; // the makers that have a way to use several accounts
 const PHONE = ["claude", "antigravity"]; // the makers whose own phone app takes over a session
 function fail(key, error) {
   trouble = { key, text: reason(error) };
@@ -78,25 +81,27 @@ async function stop(s) {
 
 const moving = new Set(); // sessions on their way into this window
 
-/** Goes on with a session in a terminal of this window. */
-async function bringHere({ key }) {
+/** Goes on with a session in a terminal of this window. `account`: with this other account. */
+async function bringHere({ key }, account = null) {
   let s = find(key);
   if (!s || moving.has(key)) return;
-  if (s.terminal) return openSide(s);
+  if (s.terminal && account === null) return openSide(s);
+  const other = account !== null && { title: t("confirm.accountH", nameOf(s), account || t("accounts.usual")), text: t(s.past ? "confirm.accountPast" : "confirm.account"), yes: t("goOn"), calm: true };
   // A background session has no window of its own, and one from before has ended already.
-  if (!s.job && !s.past && !(await confirmed({ title: t("confirm.hereH", nameOf(s)), text: t("confirm.here"), yes: t("continueHere") }))) return;
+  const here = !s.job && !s.past && { title: t("confirm.hereH", nameOf(s)), text: t("confirm.here"), yes: t("continueHere") };
+  if ((other || here) && !(await confirmed(other || here))) return;
   s = find(key);
   if (!s) return fail(key, "gone");
-  if (s.terminal) return openSide(s);
+  if (s.terminal && account === null) return openSide(s);
   moving.add(key);
   trouble = null;
-  side.open(s);
+  side.open(s, null);
   side.current.starting = true;
   render();
   // It can take seconds. Someone who looks at something else by then stays there.
   const waiting = () => side.current.starting && side.current.key === key;
   try {
-    const id = await openHere({ continue: { key } }, { tool: s.tool, folder: s.cwd, name: s.name });
+    const id = await openHere({ continue: { key, account } }, { tool: s.tool, account: account ?? s.account, folder: s.cwd, name: s.name });
     if (waiting()) side.open(s, id);
   } catch (error) {
     if (waiting()) side.current.starting = false;
@@ -189,7 +194,7 @@ function updateAsk(node, s) {
   const p = node.parts;
   node.dataset.state = "waiting";
   put(p.name, nameOf(s));
-  put(p.tool, toolName(s.tool));
+  put(p.tool, toolOf(s));
   const { ask, says } = s;
   const here = Boolean(s.terminal);
   put(p.what, ask?.kind === "permission" ? t("ask.permission", ask.tool) : ask ? "" : says?.need ? t(`ask.need.${says.need}`) : t(here ? "ask.otherHere" : "ask.other"));
@@ -276,7 +281,7 @@ function updateRow(row, s) {
   side.drawMeter(p.meter, s.meter, t);
   put(p.name, nameOf(s));
   p.name.title = s.cwd;
-  put(p.tool, toolName(s.tool));
+  put(p.tool, toolOf(s));
   p.kind.hidden = s.kind !== "background";
   put(p.kind, t("background"));
   const state = t(`state.${s.status === "shell" ? "shell" : lamp}`);
@@ -372,8 +377,9 @@ function renderPast() {
   $("past").hidden = !showsPast;
   $("board").hidden = $("asks").hidden = showsPast;
   if (!showsPast) return;
-  const live = new Map(sessions().map((s) => [`past:${s.tool}:${s.sessionId}`, s]));
-  const found = (past ?? []).filter((p) => matches(p, { chosen: new Set(), tool: filter.tool, text: filter.text }, toolName(p.tool)));
+  const live = new Map(sessions().map((s) => [`${s.tool}:${s.sessionId}`, s])); // with any account: it is one file
+  const now = (p) => live.get(`${p.tool}:${p.sessionId}`);
+  const found = (past ?? []).filter((p) => matches(p, { chosen: new Set(), tool: filter.tool, text: filter.text }, toolOf(p)));
   const days = new Map();
   for (const p of found) {
     const ago = daysAgo(Date.now(), p.at);
@@ -386,18 +392,18 @@ function renderPast() {
     put(node.parts.name, day);
     node.parts.rows.hidden = !list.length;
     sync(node.parts.rows, list, (p) => p.key, (p) => {
-      const parts = { name: button("name", () => openSide(live.get(p.key) ?? p)), tool: el("span", "tag"), open: el("span", "state"), age: el("span", "age"), folder: el("div", "doing") };
+      const parts = { name: button("name", () => openSide(now(p) ?? p)), tool: el("span", "tag"), open: el("span", "state"), age: el("span", "age"), folder: el("div", "doing") };
       const row = el("div", "row", el("span", "lamp"), el("div", "", el("div", "line", parts.name, parts.tool, parts.open, parts.age), el("div", "line", parts.folder)));
       row.addEventListener("click", (event) => { if (!event.target.closest("button") && !String(getSelection())) parts.name.click(); });
       row.parts = parts;
       return row;
     }, (row, p) => {
-      const now = live.get(p.key);
-      row.dataset.state = now ? lampOf(now) : "past";
-      row.classList.toggle("chosen", side.current.key === (now?.key ?? p.key));
+      const open = now(p);
+      row.dataset.state = open ? lampOf(open) : "past";
+      row.classList.toggle("chosen", side.current.key === (open?.key ?? p.key));
       put(row.parts.name, nameOf(p));
-      put(row.parts.tool, toolName(p.tool));
-      put(row.parts.open, now ? t("isOpen") : "");
+      put(row.parts.tool, toolOf(p));
+      put(row.parts.open, open ? t("isOpen") : "");
       put(row.parts.folder, shortPath(p.cwd, state?.home ?? ""));
       put(row.parts.age, new Date(p.at).toLocaleTimeString(t("htmlLang"), { hour: "2-digit", minute: "2-digit" }));
     });
@@ -440,7 +446,7 @@ function render() {
   renderRecap();
   renderPast();
   const all = sessions();
-  const groups = (state?.groups ?? []).map((g) => ({ ...g, sessions: g.sessions.filter((s) => matches(s, filter, toolName(s.tool))) })).filter((g) => g.sessions.length);
+  const groups = (state?.groups ?? []).map((g) => ({ ...g, sessions: g.sessions.filter((s) => matches(s, filter, toolOf(s))) })).filter((g) => g.sessions.length);
   $("empty").hidden = showsPast || all.length > 0;
   $("no-match").hidden = showsPast || !all.length || groups.length > 0;
   const used = [...new Set([...all.map((s) => s.tool), ...(showsPast ? past ?? [] : []).map((p) => p.tool), filter.tool])].filter(Boolean);
@@ -456,12 +462,7 @@ function render() {
   if (settle.shown !== cards) Object.assign(settle, { shown: cards, until: performance.now() + 600 });
   for (const id of sent.keys()) if (!all.some((s) => askId(s) === id)) sent.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
-  sync($("limits"), state?.limits ?? [], (l) => l.tool, () => el("span", "meter", el("i", "", el("b")), el("span")), (node, l) => {
-    node.dataset.level = l.percent > 90 ? "full" : l.percent > 70 ? "high" : "fine";
-    node.querySelector("b").style.width = `${Math.min(100, l.percent)}%`;
-    put(node.children[1], t("limit", toolName(l.tool), Math.round(l.percent)));
-    node.title = l.resetsAt ? t("limitHint", Math.round(l.windowMinutes / 144) / 10, new Date(l.resetsAt * 1000).toLocaleString(t("htmlLang"))) : "";
-  });
+  renderAccounts();
   put($("empty-text"), t(state ? "boardEmpty" : "starting"));
   $("empty-hint").hidden = !state;
   put($("empty-folder"), state ? t("watching", shortPath(state.folder, state.home)) : "");
@@ -472,11 +473,13 @@ function render() {
     sync(node.parts.rows, g.sessions, (s) => s.key, createRow, updateRow);
   });
   for (const key of opened) if (!all.some((s) => s.key === key)) opened.delete(key);
-  if (state) side.render(state, past ? [...all, ...past] : all, t, toolName);
+  if (state) side.render(state, past ? [...all, ...past] : all, t, toolOf);
   const open = all.find((s) => s.key === side.current.key);
+  renderSideAccount(open ?? past?.find((p) => p.key === side.current.key));
   $("side-phone").hidden = !open?.terminal || !PHONE.includes(open.tool) || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   renderNew();
+  renderNewer();
   renderBeat();
 }
 
@@ -497,7 +500,7 @@ document.addEventListener("click", async (event) => {
   const { set, value } = event.target.closest?.("[data-set]")?.dataset ?? {};
   if (!set || !state) return;
   try {
-    const settings = await invoke("set_settings", { patch: { [set]: set === "refreshMs" ? Number(value) : value } });
+    const settings = await invoke("set_settings", { patch: { [set]: set === "refreshMs" ? Number(value) : value === "true" || value === "false" ? value === "true" : value } });
     failure = null;
     onState({ ...state, settings });
   } catch {
@@ -506,8 +509,122 @@ document.addEventListener("click", async (event) => {
   render();
 });
 
+// ---- the accounts of the tools
+const accountsOf = (tool) => (state?.accounts ?? []).filter((a) => a.tool === tool);
+const accountName = (a) => a.name || t("accounts.usual");
+/** The one that new agents of this tool use. */
+const chosenName = (tool) => accountsOf(tool).find((a) => a.chosen)?.name ?? "";
+
+function drawLimit(meter, percent) {
+  meter.dataset.level = percent > 90 ? "full" : percent > 70 ? "high" : "fine";
+  meter.querySelector("b").style.width = `${Math.min(100, percent)}%`;
+}
+const createMeter = (...name) => el("span", "meter", el("i", "", el("b")), ...name, el("span"));
+
+function renderAccounts() {
+  const all = state?.accounts ?? [];
+  $("accounts").hidden = !all.length;
+  // In the bar: the accounts in use, each by its fullest limit, and the fullest first. A narrow
+  // window has room for that one only.
+  const used = all.filter((a) => a.chosen && a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) })).sort((a, b) => b.most - a.most);
+  sync($("limits"), used.length ? used : [null], (a) => a?.id ?? "", (a) => (a ? createMeter(el("em")) : el("span")), (node, a) => {
+    if (!a) return put(node, t("accounts.h"));
+    drawLimit(node, a.most);
+    put(node.children[1], toolOf(a).replace("Claude Code", "Claude"));
+    put(node.children[2], `${Math.round(a.most)}%`);
+  });
+  $("limits").title = t("accounts.h");
+  if (!$("accounts").open) return;
+  $("accounts-pick").hidden = !all.some((a) => a.name);
+  sync($("account-list"), all, (a) => a.id, createAccount, updateAccount);
+}
+
+function createAccount(a) {
+  const pick = el("input");
+  Object.assign(pick, { type: "radio", name: `account-${a.tool}` });
+  pick.addEventListener("change", async () => {
+    failure = null;
+    await invoke("choose_account", { tool: a.tool, name: a.name }).catch((error) => { failure = reason(error); });
+    render();
+  });
+  const parts = { pick, name: el("b"), plan: el("span", "tag"), email: el("div", "small"), limits: el("div", "account-limits"), at: el("div", "small") };
+  const node = el("div", "account", el("label", "line", pick, parts.name, parts.plan), parts.email, parts.limits, parts.at);
+  node.parts = parts;
+  return node;
+}
+
+function updateAccount(node, a) {
+  const p = node.parts;
+  const several = accountsOf(a.tool).length > 1;
+  p.pick.hidden = !several;
+  p.pick.checked = a.chosen;
+  put(p.name, several ? `${toolName(a.tool)} · ${accountName(a)}` : toolName(a.tool));
+  put(p.plan, a.plan);
+  p.plan.hidden = !a.plan;
+  put(p.email, a.email);
+  p.email.hidden = !a.email;
+  sync(p.limits, a.limits, (l) => `${l.models ?? ""}:${l.minutes}`, () => el("div", "line", el("span", "small"), createMeter(), el("span", "resets")), (line, l) => {
+    const [name, meter, resets] = line.children;
+    const length = l.minutes % 1440 ? t("accounts.hours", l.minutes / 60) : t("dur.d", l.minutes / 1440);
+    put(name, [l.models, length].filter(Boolean).join(" · "));
+    drawLimit(meter, l.percent);
+    put(meter.children[1], `${Math.round(l.percent)}%`);
+    const at = new Date(l.resetsAt * 1000);
+    const soon = at - Date.now() < 20 * 3_600_000;
+    put(resets, l.resetsAt ? t("accounts.resets", at.toLocaleString(t("htmlLang"), { ...(soon ? {} : { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit", hourCycle: "h23" })) : "");
+  });
+  put(p.at, a.signedIn === false ? t("accounts.signedOut") : a.limits.length ? t("accounts.at", span(Date.now() - a.at)) : t(a.tool === "claude" ? "accounts.noneClaude" : "accounts.none"));
+}
+$("accounts").addEventListener("toggle", render);
+$("account-add").addEventListener("click", () => { $("accounts").open = false; openNew(true); });
+
+/** Claude Code can go on with a conversation with another account. The others have no way to. */
+function renderSideAccount(s) {
+  const list = accountsOf("claude");
+  const select = $("side-account");
+  select.hidden = list.length < 2 || s?.tool !== "claude" || !s.sessionId || Boolean(s.job) || side.current.starting;
+  if (select.hidden || document.activeElement === select) return;
+  sync(select, list, (a) => a.id, (a) => { const o = el("option"); o.value = a.name; return o; }, (o, a) => put(o, t("accounts.with", accountName(a))));
+  select.value = s.account ?? "";
+}
+$("side-account").addEventListener("change", () => {
+  const name = $("side-account").value;
+  $("side-account").blur();
+  const s = find(side.current.key);
+  if (s && name !== (s.account ?? "")) bringHere(s, name);
+  render();
+});
+
+// ---- a newer version of this app
+let newer = null; // { version, notes, percent }: percent only while it is on its way
+function renderNewer() {
+  $("update").hidden = !newer;
+  if (!newer) return;
+  $("update").disabled = newer.percent !== null;
+  $("update").title = newer.notes;
+  put($("update"), newer.percent === null ? t("update.to", newer.version) : t("update.loading", newer.percent));
+}
+async function update() {
+  if (!newer || newer.percent !== null) return;
+  failure = null;
+  for (const end of [false, true]) {
+    try {
+      return await invoke("update_now", { end });
+    } catch (error) {
+      if (error !== "agentsRun" || end) {
+        failure = reason(error);
+        return render();
+      }
+      if (!(await confirmed({ title: t("confirm.updateH", newer.version), text: t("confirm.update"), yes: t("confirm.updateYes") }))) return;
+    }
+  }
+}
+$("update").addEventListener("click", update);
+
 // ---- a new agent
 let chosen = null;
+let account = ""; // its name, or ANOTHER
+const ANOTHER = "+"; // no account can have this name
 let recent = []; // folders used before, newest first
 try {
   recent = JSON.parse(localStorage.getItem("folders")) ?? [];
@@ -516,7 +633,7 @@ try {
 function createTool(tool) {
   const input = el("input");
   Object.assign(input, { type: "radio", name: "tool", value: tool.id });
-  input.addEventListener("change", () => { chosen = tool.id; put($("new-error"), ""); renderNew(); });
+  input.addEventListener("change", () => { chosen = tool.id; account = chosenName(chosen); put($("new-error"), ""); renderNew(); });
   const node = el("label", "tool", input, el("span"));
   input.addEventListener("focus", () => node.classList.toggle("focus", input.matches(":focus-visible")));
   input.addEventListener("blur", () => node.classList.remove("focus"));
@@ -531,6 +648,12 @@ function renderNew() {
     node.classList.toggle("chosen", input.checked);
     put(name, tool.name);
   });
+  const accounts = accountsOf(chosen);
+  $("account-row").hidden = !HAS_ACCOUNTS.includes(chosen) || !accounts.length;
+  sync($("account"), [...accounts, { id: ANOTHER, name: ANOTHER }], (a) => a.id, (a) => { const o = el("option"); o.value = a.name; return o; }, (o, a) => put(o, a.name === ANOTHER ? t("accounts.add") : a.email ? `${accountName(a)} (${a.email})` : accountName(a)));
+  $("account").value = account;
+  $("account-name").hidden = account !== ANOTHER;
+  put($("account-hint"), account === ANOTHER ? t("accounts.addHint", `~/.${chosen}-${$("account-name").value.trim() || "work"}`) : "");
   $("phone-check").hidden = !PHONE.includes(chosen);
   $("phone-check").querySelector("input").disabled = $("outside").checked;
   put($("phone-hint"), PHONE.includes(chosen) ? ($("phone").checked ? t(`confirm.phone.${chosen}`) : "") : chosen === "codex" ? t("phoneCodex") : "");
@@ -546,18 +669,23 @@ function renderNew() {
   }, (button, folder) => put(button, shortPath(folder, state.home)));
 }
 
-function openNew() {
+function openNew(another = false) {
   if (!state || $("new").open) return;
   $("menu").open = false;
   put($("new-error"), "");
   const usable = (id) => state.tools.some((tool) => tool.id === id && tool.installed);
   if (!usable(chosen)) chosen = [localStorage.getItem("tool"), ...state.tools.map((tool) => tool.id)].find(usable) ?? null;
   $("folder").value ||= shortPath(recent[0] ?? state.groups[0]?.root ?? "", state.home);
+  if (another && !HAS_ACCOUNTS.includes(chosen)) chosen = HAS_ACCOUNTS.find(usable) ?? chosen;
+  account = another ? ANOTHER : chosenName(chosen);
+  $("account-name").value = "";
   $("phone").checked = false; // each time a new choice: it sends the conversation to the maker's servers
   $("new").showModal();
   renderNew();
-  $("folder").focus();
+  $(another ? "account-name" : "folder").focus();
 }
+$("account").addEventListener("change", () => { account = $("account").value; renderNew(); if (account === ANOTHER) $("account-name").focus(); });
+$("account-name").addEventListener("input", renderNew);
 for (const id of ["phone", "outside"]) $(id).addEventListener("change", renderNew);
 
 $("new-cancel").addEventListener("click", () => $("new").close());
@@ -568,11 +696,15 @@ $("new-form").addEventListener("submit", async (event) => {
   $("new-start").disabled = true;
   try {
     const folder = typed.startsWith("~") ? state.home + typed.slice(1) : typed;
-    if ($("outside").checked) await invoke("launch", { tool: chosen, folder: typed });
+    const own = HAS_ACCOUNTS.includes(chosen);
+    // From now on it is there, also if the rest fails: the tool asks the user to sign in to it.
+    if (own && account === ANOTHER) account = await invoke("add_account", { tool: chosen, name: $("account-name").value });
+    const name = own ? account : null;
+    if ($("outside").checked) await invoke("launch", { tool: chosen, folder: typed, account: name });
     else {
       $("new").close(); // the terminal has to be visible to know its size
       side.prepare();
-      const id = await openHere({ new: { tool: chosen, folder: typed, phone: $("phone").checked && PHONE.includes(chosen) } }, { tool: chosen, folder });
+      const id = await openHere({ new: { tool: chosen, folder: typed, account: name, phone: $("phone").checked && PHONE.includes(chosen) } }, { tool: chosen, account: name, folder });
       if (side.current.starting && side.current.key === null) side.open(null, id);
       render();
     }
@@ -591,11 +723,11 @@ $("new-form").addEventListener("submit", async (event) => {
 });
 document.addEventListener("click", (event) => {
   if (event.target.closest?.("[data-new]")) openNew();
-  if (!event.target.closest?.("#menu")) $("menu").open = false;
+  for (const id of ["menu", "accounts"]) if (!event.target.closest?.(`#${id}`)) $(id).open = false;
 });
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") { event.preventDefault(); openNew(); }
-  if (event.key === "Escape") $("menu").open = false;
+  if (event.key === "Escape") $("menu").open = $("accounts").open = false;
 });
 
 // A reload would lose the screens of the terminals that run here.
@@ -607,6 +739,7 @@ addEventListener("contextmenu", (event) => { if (!event.target.closest?.("input"
 // Listen first, then ask for what was sent before this page was ready.
 await listen("state", ({ payload }) => { onState(payload); render(); });
 await listen("beat", ({ payload }) => { beat = payload; renderBeat(); side.readTalk(); });
+await listen("accounts-asked", () => { $("accounts").open = true; });
 await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); render(); });
 await listen("quit-asked", async ({ payload }) => {
   invoke("heard");
@@ -632,6 +765,9 @@ await listen("close-asked", async ({ payload }) => {
   if ($("closing-box").checked) await invoke("set_settings", { patch: { onClose: choice } }).catch(() => {});
   invoke(choice === "stay" ? "hide" : "quit");
 });
+await listen("newer", ({ payload }) => { newer = payload; renderNewer(); });
+await listen("update-asked", update);
+newer ??= await invoke("get_newer");
 const [firstState, firstBeat] = await invoke("get_state");
 if (firstState && !state) onState(firstState);
 beat ??= firstBeat;

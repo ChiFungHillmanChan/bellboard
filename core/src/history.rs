@@ -1,6 +1,7 @@
 //! Conversations from before, to find one again and go on with it. Only their files are read:
 //! the end of each for its name, never the whole of it.
 
+use crate::accounts::Account;
 use crate::antigravity;
 use crate::codex;
 use crate::others::{stamp, Stamp};
@@ -22,9 +23,11 @@ const TITLE: usize = 120;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Past {
-    /// "past:", the tool and the id.
+    /// "past:", the account and the id.
     pub key: String,
     pub tool: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account: String,
     pub session_id: String,
     pub name: String,
     pub cwd: String,
@@ -38,7 +41,7 @@ impl Past {
     /// The same conversation as a row that is not running.
     pub fn session(&self) -> Session {
         let known = serde_json::json!({ "sessionId": self.session_id, "cwd": self.cwd, "name": self.name });
-        Session { tool: self.tool, key: self.key.clone(), record: Some(self.record.clone()), ..session_from(&known, "", Source::Files) }
+        Session { tool: self.tool, account: self.account.clone(), key: self.key.clone(), record: Some(self.record.clone()), ..session_from(&known, "", Source::Files) }
     }
 }
 
@@ -50,18 +53,27 @@ pub struct History {
 
 impl History {
     /// Newest first.
-    pub fn list(&mut self, claude_dir: &Path, codex_dir: &Path, antigravity_dir: &Path) -> Vec<Past> {
+    pub fn list(&mut self, accounts: &[Account], antigravity_dir: &Path) -> Vec<Past> {
         let inside = |dirs: Vec<PathBuf>| -> Vec<PathBuf> { dirs.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()).map(|e| e.path()).collect() };
-        let claude = inside(inside(vec![claude_dir.join("projects")])).into_iter().map(|path| (CLAUDE, path));
-        let codex = inside(inside(inside(inside(vec![codex_dir.join("sessions")])))).into_iter().map(|path| (CODEX, path));
-        let mut files: Vec<(&'static str, PathBuf, Stamp)> =
-            claude.chain(codex).filter(|(_, path)| path.extension().is_some_and(|e| e == "jsonl")).filter_map(|(tool, path)| stamp(&path).map(|at| (tool, path, at))).collect();
+        let mut names = HashMap::new();
+        let mut files: Vec<(&Account, PathBuf, Stamp)> = vec![];
+        for account in accounts {
+            let paths = match account.tool {
+                CLAUDE => inside(inside(vec![account.folder.join("projects")])),
+                CODEX => {
+                    names.extend(codex_names(&account.folder.join("session_index.jsonl")));
+                    inside(inside(inside(inside(vec![account.folder.join("sessions")]))))
+                }
+                _ => continue,
+            };
+            files.extend(paths.into_iter().filter(|path| path.extension().is_some_and(|e| e == "jsonl")).filter_map(|path| stamp(&path).map(|at| (account, path, at))));
+        }
         files.sort_by(|a, b| (b.2 .1, &b.1).cmp(&(a.2 .1, &a.1)));
 
-        let names = codex_names(&codex_dir.join("session_index.jsonl"));
         let mut list = antigravity_past(antigravity_dir);
         let mut looked: HashSet<PathBuf> = HashSet::new();
-        for (tool, path, at) in files {
+        for (account, path, at) in files {
+            let tool = account.tool;
             if looked.len() >= 4 * MOST || list.len() >= 2 * MOST {
                 break;
             }
@@ -78,6 +90,10 @@ impl History {
                 if let Some(name) = names.get(&past.session_id).filter(|_| tool == CODEX) {
                     past.name.clone_from(name);
                 }
+                if !account.name.is_empty() {
+                    past.key = format!("past:{}:{}", account.id(), past.session_id);
+                    past.account.clone_from(&account.name);
+                }
                 past
             }));
         }
@@ -92,7 +108,7 @@ impl History {
 fn past(tool: &'static str, id: &str, name: &str, cwd: &str, at: i64, record: &Path) -> Option<Past> {
     let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let name = one_line(name, TITLE);
-    (plain && !name.is_empty() && !cwd.is_empty()).then(|| Past { key: format!("past:{tool}:{id}"), tool, session_id: id.into(), name, cwd: cwd.into(), at, record: record.into() })
+    (plain && !name.is_empty() && !cwd.is_empty()).then(|| Past { key: format!("past:{tool}:{id}"), tool, account: String::new(), session_id: id.into(), name, cwd: cwd.into(), at, record: record.into() })
 }
 
 fn claude_past(path: &Path, at: i64) -> Option<Past> {
@@ -157,7 +173,7 @@ fn antigravity_past(dir: &Path) -> Vec<Past> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::{assistant_text, user_text, FakeHome};
+    use crate::testkit::{assistant_text, user_text, usual, FakeHome};
     use serde_json::json;
     use std::time::{Duration, SystemTime};
 
@@ -173,7 +189,7 @@ mod tests {
         }
         fn list(&mut self) -> Vec<(String, String, String)> {
             let base = self.rest.path();
-            let list = self.history.list(&self.fake.claude_dir, &base.join("codex"), &base.join("agy"));
+            let list = self.history.list(&[Account { folder: self.fake.claude_dir.clone(), ..usual(CLAUDE) }, Account { folder: base.join("codex"), ..usual(CODEX) }, Account { name: "work".into(), folder: base.join("work"), ..usual(CLAUDE) }], &base.join("agy"));
             assert!(list.iter().all(|p| p.record.is_file()));
             list.into_iter().map(|p| (p.key, p.name, p.cwd)).collect()
         }
@@ -196,6 +212,15 @@ mod tests {
 
     fn row(key: &str, name: &str, cwd: &str) -> (String, String, String) {
         (key.into(), name.into(), cwd.into())
+    }
+
+    #[test]
+    fn one_conversation_can_be_in_two_accounts() {
+        let mut home = Home::new();
+        let usual = home.fake.transcript("/w", "s-1", &[at(user_text("hi"), "/w")]);
+        written(&usual, 5);
+        home.write("work/projects/-w/s-1.jsonl", &[at(user_text("hi again"), "/w")]);
+        assert_eq!(home.list(), [row("past:claude@work:s-1", "hi again", "/w"), row("past:claude:s-1", "hi", "/w")]);
     }
 
     #[test]

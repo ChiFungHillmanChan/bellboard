@@ -2,6 +2,12 @@
 
 use bellboard_core::attention::{Event, EventKind};
 use bellboard_core::tools::by_id;
+use bellboard_core::types::AccountInfo;
+use bellboard_core::usage::Limit;
+
+pub fn tool_name(tool: &str) -> &str {
+    by_id(tool).map_or(tool, |t| t.name)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Words {
@@ -33,10 +39,32 @@ impl Words {
         self.pick(format!("{n} 個執行中"), format!("{n} working"))
     }
 
+    pub fn update(self, version: &str) -> String {
+        self.pick(format!("更新到 {version}…"), format!("Update to {version}…"))
+    }
+
+    /// "Claude Code · work   5 h 43%, 7 d 20%"
+    pub fn account(self, a: &AccountInfo) -> String {
+        let name = if a.name.is_empty() { tool_name(a.tool).to_string() } else { format!("{} · {}", tool_name(a.tool), a.name) };
+        let limits: Vec<String> = a.usage.limits.iter().map(|l| self.limit(l)).collect();
+        let says = match a.usage.signed_in {
+            Some(false) => self.pick("未登入", "not signed in"),
+            _ if limits.is_empty() => self.pick("未有用量", "use not known yet"),
+            _ => limits.join(&self.pick("，", ", ")),
+        };
+        format!("{name}   {says}")
+    }
+
+    fn limit(self, l: &Limit) -> String {
+        let (n, zh, en) = if l.minutes.is_multiple_of(1440) { (l.minutes / 1440, "日", "d") } else { (l.minutes / 60, "小時", "h") };
+        let models = if l.models.is_empty() { String::new() } else { format!("{} ", l.models) };
+        self.pick(format!("{models}{n} {zh} {:.0}%", l.percent), format!("{models}{n} {en} {:.0}%", l.percent))
+    }
+
     /// A session without a name goes by its folder.
     pub fn name(self, name: &str, cwd: &str, tool: &str) -> String {
         let folder = cwd.rsplit(['/', '\\']).find(|part| !part.is_empty());
-        let tool = by_id(tool).map_or(tool, |t| t.name);
+        let tool = tool_name(tool);
         Some(name).filter(|n| !n.is_empty()).or(folder).unwrap_or(tool).to_string()
     }
 
@@ -48,7 +76,7 @@ impl Words {
             EventKind::Finished => self.pick(format!("「{name}」完成了"), format!("{name} has finished")),
             EventKind::Ended => self.pick(format!("「{name}」已結束"), format!("{name} has ended")),
         };
-        let tool = by_id(event.tool).map_or(event.tool, |t| t.name);
+        let tool = tool_name(event.tool);
         let text = if event.text.is_empty() { tool.to_string() } else { format!("{tool}: {}", event.text) };
         (title, text)
     }
@@ -57,6 +85,17 @@ impl Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_line_about_an_account_says() {
+        let limit = |minutes, percent| Limit { models: String::new(), minutes, percent, resets_at: None };
+        let mut a = AccountInfo { id: "claude@work".into(), tool: "claude", name: "work".into(), chosen: true, usage: Default::default() };
+        (a.usage.email, a.usage.limits) = ("me@example.com".into(), vec![limit(300, 42.6), limit(10_080, 20.0)]);
+        assert_eq!(Words { zh: false }.account(&a), "Claude Code · work   5 h 43%, 7 d 20%");
+        assert_eq!(Words { zh: true }.account(&a), "Claude Code · work   5 小時 43%，7 日 20%");
+        (a.name, a.usage.signed_in) = (String::new(), Some(false));
+        assert_eq!(Words { zh: false }.account(&a), "Claude Code   not signed in");
+    }
 
     #[test]
     fn what_a_notification_says() {

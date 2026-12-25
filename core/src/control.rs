@@ -3,6 +3,7 @@
 #[cfg(any(target_os = "macos", test))]
 use crate::procs::ancestors;
 use crate::procs::running;
+use crate::accounts::Account;
 use crate::tools::Programs;
 use std::path::Path;
 use std::process::Command;
@@ -54,12 +55,15 @@ pub enum Background {
 }
 
 /// Claude Code's own commands for its background sessions. The error is its own message.
-pub fn background(what: Background, claude: &Path, programs: &Programs, home: &Path, job: &str) -> Result<(), String> {
+pub fn background(what: Background, claude: &Path, programs: &Programs, home: &Path, account: &Account, job: &str) -> Result<(), String> {
     if job.is_empty() || !job.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err("not a session id".into());
     }
     let mut command = Command::new(claude);
     command.args([if what == Background::Stop { "stop" } else { "rm" }, job]).current_dir(home).env("PATH", programs.path_for(claude));
+    if let Some((name, folder)) = account.variable() {
+        command.env(name, folder);
+    }
     command.stdin(std::process::Stdio::null());
     crate::cli::hide_console(&mut command);
     let out = command.output().map_err(|e| e.to_string())?;
@@ -248,7 +252,7 @@ mod tests {
     #[test]
     fn only_a_plain_id_reaches_claude() {
         for bad in ["", "--all", "a b", "../x"] {
-            assert!(background(Background::Remove, Path::new("/nope"), &Programs::default(), Path::new("/"), bad).unwrap_err().contains("not a session id"));
+            assert!(background(Background::Remove, Path::new("/nope"), &Programs::default(), Path::new("/"), &crate::testkit::usual("claude"), bad).unwrap_err().contains("not a session id"));
         }
     }
 
@@ -259,7 +263,7 @@ mod tests {
         let claude = dir.path().join("claude");
         std::fs::write(&claude, "#!/bin/sh\n[ \"$1 $2\" = 'stop ab12' ] || { echo 'it still has work' >&2; exit 1; }\n").unwrap();
         Command::new("chmod").arg("+x").arg(&claude).status().unwrap();
-        let run = |what| background(what, &claude, &Programs::default(), dir.path(), "ab12");
+        let run = |what| background(what, &claude, &Programs::default(), dir.path(), &crate::testkit::usual("claude"), "ab12");
         assert_eq!((run(Background::Stop), run(Background::Remove)), (Ok(()), Err("it still has work".into())));
     }
 }

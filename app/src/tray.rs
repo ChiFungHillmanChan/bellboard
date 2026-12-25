@@ -1,17 +1,21 @@
 //! The icon in the menu bar (Mac) or the notification area (Windows). It stays when the window
 //! is closed, so agents can go on and still be heard.
 
-use crate::words::Words;
+use crate::words::{tool_name, Words};
 use crate::{bring_up, lock, Hub};
 use bellboard_core::transcript::one_line;
-use bellboard_core::types::{Lamp, Session, Snapshot};
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use bellboard_core::types::{AccountInfo, Lamp, Session, Snapshot};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{include_image, AppHandle, Manager, Runtime};
 
 const ID: &str = "tray";
 /// Menu items for an agent are "go:" and its key.
 pub const GO: &str = "go:";
+/// "use:" and the id of an account.
+pub const USE: &str = "use:";
+pub const ACCOUNTS: &str = "accounts";
+pub const UPDATE: &str = "update";
 const LONGEST_LIST: usize = 8;
 
 pub fn make<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
@@ -30,20 +34,39 @@ pub fn make<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         }
     });
     let words = app.state::<Hub>().words();
-    tray.menu(&menu(app, &words, &lines(&words, &[], 0))?).build(app)?;
+    tray.menu(&menu(app, &words, &[Line::Says(words.waiting(0))])?).build(app)?;
     Ok(())
 }
 
-/// The language, and each line: what it does when it is chosen, and its words.
-pub type Shown = (Words, Vec<(Option<String>, String)>);
+/// One line of the menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    Says(String),
+    /// Something to choose: what it does, and its words.
+    Does(String, String),
+    /// One of several, and whether it is the one now.
+    Picks(String, String, bool),
+    Break,
+}
+
+/// The language, and each line.
+pub type Shown = (Words, Vec<Line>);
 
 pub fn update<R: Runtime>(app: &AppHandle<R>, words: &Words, snapshot: &Snapshot) {
     let Some(tray) = app.tray_by_id(ID) else { return };
     let mut waiting: Vec<&Session> = snapshot.groups.iter().flat_map(|g| &g.sessions).filter(|s| s.lamp() == Lamp::Waiting).collect();
     waiting.sort_by_key(|s| s.since.unwrap_or(0));
-    // Only when it has changed: a new menu closes the one that the user has open.
-    let shown = Some((*words, lines(words, &waiting, snapshot.counts.working)));
     let hub = app.state::<Hub>();
+    let newer = lock(&hub.newer).as_ref().map(|n| n.version.clone());
+    let lines = lines(words, &waiting, snapshot, newer.as_deref());
+    let _ = tray.set_tooltip(Some(format!("Bellboard: {}", words.waiting(waiting.len()))));
+    if cfg!(target_os = "macos") {
+        let _ = tray.set_title(title(waiting.len(), snapshot));
+    } else {
+        let _ = tray.set_icon(Some(if waiting.is_empty() { include_image!("icons/32x32.png") } else { include_image!("icons/tray-waiting.png") }));
+    }
+    // Only when it has changed: a new menu closes the one that the user has open.
+    let shown = Some((*words, lines));
     if *lock(&hub.menu) == shown {
         return;
     }
@@ -51,33 +74,59 @@ pub fn update<R: Runtime>(app: &AppHandle<R>, words: &Words, snapshot: &Snapshot
         let _ = tray.set_menu(Some(menu));
     }
     *lock(&hub.menu) = shown;
-    let _ = tray.set_tooltip(Some(format!("Bellboard: {}", words.waiting(waiting.len()))));
-    if cfg!(target_os = "macos") {
-        let _ = tray.set_title((!waiting.is_empty()).then(|| waiting.len().to_string()));
-    } else {
-        let _ = tray.set_icon(Some(if waiting.is_empty() { include_image!("icons/32x32.png") } else { include_image!("icons/tray-waiting.png") }));
-    }
 }
 
-fn lines(words: &Words, waiting: &[&Session], working: usize) -> Vec<(Option<String>, String)> {
-    let mut lines = vec![(None, words.waiting(waiting.len()))];
-    for s in waiting.iter().take(LONGEST_LIST) {
-        // "&" marks a shortcut in a menu, so a real one is written twice.
-        let label = format!("{}   {}", words.name(&s.name, &s.cwd, s.tool), s.ask_line());
-        lines.push((Some(format!("{GO}{}", s.key)), one_line(&label, 70).replace('&', "&&")));
+/// Beside the icon: how many wait, and the use of the chosen accounts if the user wants that.
+fn title(waiting: usize, snapshot: &Snapshot) -> Option<String> {
+    let mut parts: Vec<String> = (waiting > 0).then(|| waiting.to_string()).into_iter().collect();
+    if snapshot.settings.bar_usage {
+        let accounts = snapshot.accounts.iter().filter(|a| a.chosen);
+        parts.extend(accounts.filter_map(|a| Some(format!("{} {}%", tool_name(a.tool).replace("Claude Code", "Claude"), fullest(a)?))));
     }
-    if working > 0 {
-        lines.push((None, words.working(working)));
+    (!parts.is_empty()).then(|| parts.join("  "))
+}
+
+fn fullest(account: &AccountInfo) -> Option<u64> {
+    account.usage.limits.iter().map(|l| l.percent.round() as u64).max()
+}
+
+fn lines(words: &Words, waiting: &[&Session], snapshot: &Snapshot, newer: Option<&str>) -> Vec<Line> {
+    let mut lines = vec![Line::Says(words.waiting(waiting.len()))];
+    for s in waiting.iter().take(LONGEST_LIST) {
+        let label = format!("{}   {}", words.name(&s.name, &s.cwd, s.tool), s.ask_line());
+        lines.push(Line::Does(format!("{GO}{}", s.key), one_line(&label, 70)));
+    }
+    if snapshot.counts.working > 0 {
+        lines.push(Line::Says(words.working(snapshot.counts.working)));
+    }
+    if !snapshot.accounts.is_empty() {
+        lines.push(Line::Break);
+    }
+    for a in &snapshot.accounts {
+        // No address here: a menu bar is often on a shared screen.
+        let label = one_line(&words.account(a), 90);
+        if snapshot.accounts.iter().filter(|b| b.tool == a.tool).count() > 1 {
+            lines.push(Line::Picks(format!("{USE}{}", a.id), label, a.chosen));
+        } else {
+            lines.push(Line::Does(ACCOUNTS.into(), label));
+        }
+    }
+    if let Some(version) = newer {
+        lines.extend([Line::Break, Line::Does(UPDATE.into(), words.update(version))]);
     }
     lines
 }
 
-fn menu<R: Runtime>(app: &AppHandle<R>, words: &Words, lines: &[(Option<String>, String)]) -> tauri::Result<Menu<R>> {
+fn menu<R: Runtime>(app: &AppHandle<R>, words: &Words, lines: &[Line]) -> tauri::Result<Menu<R>> {
     let menu = Menu::new(app)?;
-    for (id, text) in lines {
-        match id {
-            Some(id) => menu.append(&MenuItem::with_id(app, id, text, true, None::<&str>)?)?,
-            None => menu.append(&MenuItem::new(app, text, false, None::<&str>)?)?,
+    // "&" marks a shortcut in a menu, so a real one is written twice.
+    let plain = |text: &str| text.replace('&', "&&");
+    for line in lines {
+        match line {
+            Line::Says(text) => menu.append(&MenuItem::new(app, plain(text), false, None::<&str>)?)?,
+            Line::Does(id, text) => menu.append(&MenuItem::with_id(app, id, plain(text), true, None::<&str>)?)?,
+            Line::Picks(id, text, on) => menu.append(&CheckMenuItem::with_id(app, id, plain(text), true, *on, None::<&str>)?)?,
+            Line::Break => menu.append(&PredefinedMenuItem::separator(app)?)?,
         }
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;

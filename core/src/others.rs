@@ -8,7 +8,9 @@ use crate::procs::AgentProcess;
 use crate::subagents::to_ms;
 use crate::tools::{ANTIGRAVITY, CODEX};
 use crate::transcript::Tail;
-use crate::types::{Limit, Session, Source, Status};
+use crate::accounts::{Account, Shared};
+use crate::usage::Limit;
+use crate::types::{Session, Source, Status};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -88,13 +90,50 @@ pub type Scan = Box<dyn FnMut() -> Vec<AgentProcess> + Send>;
 
 pub struct OtherTools {
     scan: Scan,
-    codex: CodexReader,
+    accounts: Shared,
+    codex: Vec<(Account, CodexReader)>,
+    /// The account of a Codex process, once it is certain.
+    owners: HashMap<u32, String>,
     antigravity: AntigravityReader,
 }
 
 impl OtherTools {
-    pub fn new(scan: Scan, codex_dir: &Path, antigravity_dir: &Path) -> Self {
-        OtherTools { scan, codex: CodexReader::new(codex_dir), antigravity: AntigravityReader::new(antigravity_dir.into()) }
+    pub fn new(scan: Scan, accounts: Shared, antigravity_dir: &Path) -> Self {
+        OtherTools { scan, accounts, codex: vec![], owners: HashMap::new(), antigravity: AntigravityReader::new(antigravity_dir.into()) }
+    }
+
+    /// Nothing outside a process says which account it uses, except the files that it has open. One
+    /// that has none open belongs to the first account with a conversation that fits.
+    fn describe_codex(&mut self, mut left: Vec<(&AgentProcess, &mut Session)>, now: i64) {
+        let accounts: Vec<Account> = self.accounts.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|a| a.tool == CODEX).cloned().collect();
+        self.codex.retain(|(a, _)| accounts.contains(a));
+        for account in accounts {
+            if !self.codex.iter().any(|(a, _)| *a == account) {
+                let reader = CodexReader::new(&account.folder);
+                self.codex.push((account, reader));
+            }
+        }
+        self.owners.retain(|pid, _| left.iter().any(|(p, _)| p.pid == *pid));
+        if self.codex.len() > 1 {
+            for (process, _) in &left {
+                if !self.owners.contains_key(&process.pid) {
+                    let owner = self.codex.iter().find(|(_, reader)| reader.owns(process));
+                    self.owners.extend(owner.map(|(a, _)| (process.pid, a.id())));
+                }
+            }
+        }
+        for (account, reader) in &mut self.codex {
+            let (mut mine, mut others): (Vec<_>, Vec<_>) = left.into_iter().partition(|(p, _)| self.owners.get(&p.pid).is_none_or(|owner| *owner == account.id()));
+            reader.describe(&mut mine, now);
+            for (process, session) in mine {
+                if session.session_id.is_some() || self.owners.contains_key(&process.pid) {
+                    session.account.clone_from(&account.name);
+                } else {
+                    others.push((process, session));
+                }
+            }
+            left = others;
+        }
     }
 }
 
@@ -102,6 +141,7 @@ impl OtherTools {
 pub(crate) fn row(process: &AgentProcess) -> Session {
     Session {
         tool: process.tool.id,
+        account: String::new(),
         key: format!("{}:{}-{}", process.tool.id, process.pid, process.started_at),
         pid: Some(process.pid),
         session_id: None,
@@ -138,7 +178,7 @@ impl AgentAdapter for OtherTools {
                 _ => {}
             }
         }
-        self.codex.describe(&mut codex, now);
+        self.describe_codex(codex, now);
         self.antigravity.describe(&mut antigravity);
         sessions
     }
@@ -147,8 +187,8 @@ impl AgentAdapter for OtherTools {
         Health { source: Source::Files, last_error: None }
     }
 
-    fn limits(&self) -> Vec<Limit> {
-        self.codex.limit.into_iter().collect()
+    fn limits(&self) -> Vec<(String, i64, Vec<Limit>)> {
+        self.codex.iter().filter_map(|(a, reader)| reader.limits.clone().map(|(at, limits)| (a.id(), at, limits))).collect()
     }
 }
 
@@ -161,7 +201,7 @@ mod tests {
     #[test]
     fn a_tool_without_records_is_simply_open() {
         let grok = AgentProcess { cwd: "/w/shop".into(), ..process(by_id("grok").unwrap(), 9, 5_000) };
-        let mut others = OtherTools::new(Box::new(move || vec![grok.clone()]), Path::new("/nope"), Path::new("/nope"));
+        let mut others = OtherTools::new(Box::new(move || vec![grok.clone()]), Shared::default(), Path::new("/nope"));
         let s = &others.list_sessions(10_000)[0];
         assert_eq!((s.tool, s.key.as_str(), s.status, s.cwd.as_str()), ("grok", "grok:9-5000", Status::Open, "/w/shop"));
     }

@@ -8,10 +8,12 @@ use std::sync::mpsc::{channel, Sender};
 
 pub struct Start<'a> {
     pub program: &'a Path,
-    /// A file of this app that the tool should read, and the tool's word for it.
-    pub file: Option<(&'static str, &'a Path)>,
+    /// Files that the tool should read, each after the tool's word for it.
+    pub files: &'a [(&'static str, &'a Path)],
     /// Only the tool's own words for "go on with this session", such as `--resume <id>`.
     pub args: &'a [String],
+    /// The variable that names the folder of another account.
+    pub variable: Option<(&'static str, &'a Path)>,
     pub folder: &'a Path,
     pub cols: u16,
     pub rows: u16,
@@ -95,8 +97,15 @@ mod system {
         let known = shell.file_name().and_then(|n| n.to_str()).is_some_and(|n| ["zsh", "bash"].contains(&n));
         let mut command = Command::new(if known { shell } else { "/bin/sh".into() });
         command.arg(if known { "-ilc" } else { "-c" }).arg(RUN);
-        command.arg(start.program.parent().unwrap_or(Path::new("/"))).arg(start.program);
-        if let Some((word, file)) = start.file {
+        command.arg(start.program.parent().unwrap_or(Path::new("/")));
+        if let Some((name, folder)) = start.variable {
+            // Set last, so that a start-up file of the shell cannot lead to another account.
+            let mut set = std::ffi::OsString::from(format!("{name}="));
+            set.push(folder);
+            command.arg("/usr/bin/env").arg(set);
+        }
+        command.arg(start.program);
+        for (word, file) in start.files {
             command.arg(word).arg(file);
         }
         command.args(start.args);
@@ -221,9 +230,9 @@ mod system {
 
     fn command_line(start: &Start) -> String {
         let program = start.program.display();
-        let file = start.file.map(|(word, file)| format!(" {word} \"{}\"", file.display())).unwrap_or_default();
+        let files: String = start.files.iter().map(|(word, file)| format!(" {word} \"{}\"", file.display())).collect();
         let args: String = start.args.iter().map(|a| format!(" {a}")).collect();
-        let args = file + &args;
+        let args = files + &args;
         if is_script(start.program) {
             // cmd.exe removes the outer pair of quotes; the inner pair protects the path.
             return format!("cmd.exe /D /S /C \"\"{program}\"{args}\"");
@@ -231,12 +240,16 @@ mod system {
         format!("\"{program}\"{args}")
     }
 
-    fn environment(path: OsString) -> Vec<u16> {
+    fn environment(path: OsString, variable: Option<(&'static str, &std::path::Path)>) -> Vec<u16> {
         let ours = ["PATH", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "NO_COLOR"];
         let mut all: Vec<(OsString, OsString)> = std::env::vars_os().filter(|(k, _)| !ours.iter().any(|o| k.eq_ignore_ascii_case(o))).collect();
         all.push(("PATH".into(), path));
         // npm's start files call plain `node`: it must not come from the chosen folder.
         all.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+        if let Some((name, folder)) = variable {
+            all.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+            all.push((name.into(), folder.into()));
+        }
         all.sort_by_key(|(k, _)| k.to_ascii_uppercase());
         let mut block: Vec<u16> = vec![];
         for (k, v) in all {
@@ -315,7 +328,7 @@ mod system {
     fn spawn(start: &Start, programs: &Programs, console: HPCON) -> io::Result<PROCESS_INFORMATION> {
         let mut line = wide(command_line(start));
         let folder = wide(start.folder);
-        let environment = environment(programs.path_for(start.program));
+        let environment = environment(programs.path_for(start.program), start.variable);
         // SAFETY: every pointer is to a value that lives until the end of this function.
         unsafe {
             let mut bytes = 0;
@@ -416,9 +429,9 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let program = bin.join(if cfg!(windows) { "my-agent.cmd" } else { "my-agent" });
         let script = if cfg!(windows) {
-            "@echo off\r\necho made>here.txt\r\necho args [%*]\r\necho ready\r\nset /p word=\r\necho got-%word%\r\nset /p word=\r\n"
+            "@echo off\r\necho made>here.txt\r\necho args [%*]\r\necho account [%BELLBOARD_TEST%]\r\necho ready\r\nset /p word=\r\necho got-%word%\r\nset /p word=\r\n"
         } else {
-            "#!/bin/sh\necho made > here.txt\necho \"args [$*]\"\nstty size\necho ready\nread word\necho \"got-$word\"\nread word\n"
+            "#!/bin/sh\necho made > here.txt\necho \"args [$*]\"\necho \"account [$BELLBOARD_TEST]\"\nstty size\necho ready\nread word\necho \"got-$word\"\nread word\n"
         };
         std::fs::write(&program, script).unwrap();
         #[cfg(unix)]
@@ -427,7 +440,7 @@ mod tests {
         let last = send.clone();
         let mut listener = crate::signals::Listener::default();
         let file = dir.join("my & file.json");
-        let start = Start { program: &program, file: Some(("--settings", &file)), args, folder: &folder, cols: 90, rows: 25 };
+        let start = Start { program: &program, files: &[("--settings", &file)], args, variable: Some(("BELLBOARD_TEST", dir)), folder: &folder, cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b| {
             drop(send.send(Some(b.to_vec())));
             listener.hear(b)
@@ -442,6 +455,7 @@ mod tests {
         assert!(seen.until("ready"), "{}", seen.1);
         let whole = seen.1.replace(['\r', '\n', '"'], "");
         assert!(whole.contains(&format!("args [--settings {} --resume a-1]", dir.path().join("my & file.json").display())), "{}", seen.1);
+        assert!(whole.contains(&format!("account [{}]", dir.path().display())), "{}", seen.1);
         assert!(cfg!(windows) || seen.1.contains("25 90"), "{}", seen.1);
         assert!(folder.join("here.txt").exists(), "it runs in the chosen folder");
         assert!(crate::procs::running(&[pty.pid]).contains_key(&pty.pid));
@@ -476,7 +490,7 @@ mod tests {
             }
             answer
         });
-        let start = Start { program: &program, file: None, args: &[], folder: dir.path(), cols: 90, rows: 25 };
+        let start = Start { program: &program, files: &[], args: &[], variable: None, folder: dir.path(), cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![]), on_output, Box::new(|| {})).unwrap();
         let says = said.recv_timeout(Duration::from_secs(30)).expect("the report arrives");
         pty.close();

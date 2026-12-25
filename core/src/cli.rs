@@ -1,6 +1,7 @@
 //! `claude agents --json`: the supported source. It is slower than the status files, but it
 //! also knows background sessions and still works if the file format changes.
 
+use crate::accounts::Account;
 use crate::sessions::session_from;
 use crate::tools::Programs;
 use crate::types::{Session, Source};
@@ -8,7 +9,8 @@ use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -27,12 +29,18 @@ pub fn parse_agents_json(text: &str) -> Result<Vec<Session>, String> {
 
 pub const NOT_INSTALLED: &str = "Claude Code was not found on this computer";
 
-pub fn run_claude_agents(claude: &Path, programs: &Programs, home: &Path) -> Result<String, String> {
+pub fn run_claude_agents(claude: &Path, programs: &Programs, home: &Path, account: &Account) -> Result<String, String> {
     let mut command = Command::new(claude);
     command.args(["agents", "--json"]).current_dir(home).env("PATH", programs.path_for(claude));
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some((name, folder)) = account.variable() {
+        command.env(name, folder);
+    }
     hide_console(&mut command);
-    output_within(command, TIMEOUT)
+    match answer_within(command, TIMEOUT)? {
+        (true, text) => Ok(text),
+        (false, _) => Err("`claude agents --json` failed".into()),
+    }
 }
 
 /// The PATH the user has in a terminal. macOS gives apps a much shorter one.
@@ -75,7 +83,7 @@ pub(crate) fn hide_console(command: &mut Command) {
 #[cfg(not(windows))]
 pub(crate) fn hide_console(_: &mut Command) {}
 
-fn stop(child: &mut Child) {
+pub(crate) fn stop(child: &mut Child) {
     // An npm install on Windows is cmd.exe running node: end both, not only cmd.exe.
     #[cfg(windows)]
     {
@@ -89,9 +97,11 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn output_within(mut command: Command, timeout: Duration) -> Result<String, String> {
-    let mut child = command.spawn().map_err(|e| format!("could not start claude: {e}"))?;
-    let mut stdout = child.stdout.take().ok_or("claude has no output")?;
+/// What a program printed, and whether it ended well.
+pub(crate) fn answer_within(mut command: Command, timeout: Duration) -> Result<(bool, String), String> {
+    let name = crate::tools::stem(&command.get_program().to_string_lossy()).to_string();
+    let mut child = command.spawn().map_err(|e| format!("could not start {name}: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or("it has no output")?;
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut text = String::new();
@@ -105,14 +115,12 @@ fn output_within(mut command: Command, timeout: Duration) -> Result<String, Stri
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => {
                 stop(&mut child);
-                return Err(format!("claude did not answer within {} s", timeout.as_secs()));
+                return Err(format!("{name} did not answer within {} s", timeout.as_secs()));
             }
         }
     };
-    if !status.success() {
-        return Err(format!("`claude agents --json` failed ({status})"));
-    }
-    text.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+    let text = text.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    Ok((status.success(), text))
 }
 
 pub type RunCli = Box<dyn Fn() -> Result<String, String> + Send + Sync>;
@@ -123,6 +131,23 @@ pub struct CliState {
     /// It has answered, recently enough to believe.
     pub worked: bool,
     pub last_error: Option<String>,
+}
+
+/// One `CliSource` for each account.
+pub struct Clis {
+    make: Box<dyn Fn(&Account) -> RunCli + Send + Sync>,
+    open: Mutex<HashMap<String, Arc<CliSource>>>,
+}
+
+impl Clis {
+    pub fn new(make: impl Fn(&Account) -> RunCli + Send + Sync + 'static) -> Self {
+        Clis { make: Box::new(make), open: Mutex::default() }
+    }
+
+    pub fn of(&self, account: &Account) -> Arc<CliSource> {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        open.entry(account.id()).or_insert_with(|| Arc::new(CliSource::new((self.make)(account)))).clone()
+    }
 }
 
 /// Keeps the last good answer for a while. `refresh` can take a second, so it runs on its own thread.
@@ -178,15 +203,15 @@ mod tests {
         let sh = |script: &str, ms: u64| {
             let mut c = Command::new("/bin/sh");
             c.args(["-c", script]).stdout(Stdio::piped());
-            output_within(c, Duration::from_millis(ms))
+            answer_within(c, Duration::from_millis(ms))
         };
-        assert_eq!(sh("printf '[]'", 5_000), Ok("[]".into()));
+        assert_eq!(sh("printf '[]'", 5_000), Ok((true, "[]".into())));
         assert!(login_shell_path().is_some_and(|path| path.contains("/usr/bin")));
-        assert!(sh("exit 3", 5_000).unwrap_err().contains("failed"));
+        assert_eq!(sh("printf no; exit 3", 5_000), Ok((false, "no".into())));
         assert!(sh("exec sleep 5", 200).unwrap_err().contains("did not answer"));
         // More output than a pipe holds must not hang.
-        assert_eq!(sh("head -c 300000 /dev/zero | tr '\\0' x", 5_000).unwrap().len(), 300_000);
-        assert!(run_claude_agents(Path::new("/nope/claude"), &Programs::default(), Path::new("/")).unwrap_err().contains("could not start"));
+        assert_eq!(sh("head -c 300000 /dev/zero | tr '\\0' x", 5_000).unwrap().1.len(), 300_000);
+        assert!(run_claude_agents(Path::new("/nope/claude"), &Programs::default(), Path::new("/"), &crate::testkit::usual(crate::tools::CLAUDE)).unwrap_err().contains("could not start"));
     }
 
     #[cfg(unix)]

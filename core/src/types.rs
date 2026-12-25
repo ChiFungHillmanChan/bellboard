@@ -2,6 +2,7 @@ use crate::attention::Event;
 use crate::signals::Says;
 use crate::status::State;
 use crate::transcript::one_line;
+use crate::usage::Usage;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -124,14 +125,18 @@ pub struct Meter {
     pub window: Option<u64>,
 }
 
-/// How much of a plan has been used, as the tool itself recorded it.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+/// An account of a tool, for the window and the icon's menu.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Limit {
+pub struct AccountInfo {
+    pub id: String,
     pub tool: &'static str,
-    pub percent: f64,
-    pub window_minutes: u64,
-    pub resets_at: Option<i64>,
+    /// Empty for the usual one.
+    pub name: String,
+    /// New agents of this tool use it.
+    pub chosen: bool,
+    #[serde(flatten)]
+    pub usage: Usage,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -139,6 +144,9 @@ pub struct Limit {
 pub struct Session {
     /// The id of its tool in `tools::TOOLS`.
     pub tool: &'static str,
+    /// The name of its account. Empty for the usual one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account: String,
     /// Unique on the board, and the same for as long as the session lives.
     pub key: String,
     pub pid: Option<u32>,
@@ -255,11 +263,17 @@ pub struct Settings {
     pub refresh_ms: u64,
     pub notify: Notify,
     pub on_close: OnClose,
+    /// Look for a newer version once a day.
+    pub updates: bool,
+    /// Ask the tools how much of a plan is used.
+    pub usage: bool,
+    /// Show that beside the icon in the menu bar.
+    pub bar_usage: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask }
+        Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask, updates: true, usage: true, bar_usage: false }
     }
 }
 
@@ -273,7 +287,7 @@ pub struct Snapshot {
     pub counts: Counts,
     pub settings: Settings,
     pub tools: Vec<ToolInfo>,
-    pub limits: Vec<Limit>,
+    pub accounts: Vec<AccountInfo>,
     /// What happened lately, oldest first.
     pub events: Vec<Event>,
     pub source: Source,

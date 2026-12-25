@@ -1,6 +1,7 @@
 //! Finds the coding agents on this computer, reads what they are doing, and opens and ends them
-//! with their makers' own programs. It only reads their files, and never uses the network.
+//! with their makers' own programs. It only reads their files, and never uses the network itself.
 
+pub mod accounts;
 pub mod antigravity;
 pub mod asks;
 pub mod attention;
@@ -20,11 +21,13 @@ pub mod settings;
 pub mod signals;
 pub mod single;
 pub mod status;
+pub mod status_line;
 pub mod subagents;
 pub mod talk;
 pub mod tools;
 pub mod transcript;
 pub mod types;
+pub mod usage;
 
 #[cfg(test)]
 pub(crate) mod testkit;

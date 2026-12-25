@@ -6,7 +6,8 @@ use crate::signals::Says;
 use crate::status::State;
 use crate::tools::CLAUDE;
 use crate::attention::{Attention, Event, SETTLE_MS};
-use crate::types::{Beat, Counts, Lamp, Limit, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
+use crate::usage::Limit;
+use crate::types::{AccountInfo, Beat, Counts, Lamp, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -26,7 +27,8 @@ pub struct Health {
 pub trait AgentAdapter: Send {
     fn list_sessions(&mut self, now: i64) -> Vec<Session>;
     fn health(&self) -> Health;
-    fn limits(&self) -> Vec<Limit> {
+    /// Limits that a tool wrote down by itself: the id of the account, when, and what.
+    fn limits(&self) -> Vec<(String, i64, Vec<Limit>)> {
         vec![]
     }
 }
@@ -36,6 +38,8 @@ pub trait AgentAdapter: Send {
 pub struct Terminal {
     pub id: u32,
     pub pid: u32,
+    /// The account that it was opened for.
+    pub account: Option<String>,
     /// The session it was opened to go on with.
     pub key: Option<String>,
     /// What its program says about itself.
@@ -140,7 +144,11 @@ impl Monitor {
         }
         for (id, (_, i)) in &nearest {
             sessions[*i].terminal = Some(*id);
-            if let Some(says) = terminals.iter().find(|t| t.id == *id).and_then(|t| t.says.as_ref()) {
+            let Some(terminal) = terminals.iter().find(|t| t.id == *id) else { continue };
+            if let Some(account) = &terminal.account {
+                sessions[*i].account.clone_from(account);
+            }
+            if let Some(says) = &terminal.says {
                 believe(&mut sessions[*i], says);
             }
         }
@@ -153,7 +161,7 @@ impl Monitor {
     }
 
     /// Returns the new snapshot only when something visible changed.
-    pub fn refresh(&mut self, now: i64, settings: Settings, tools: &[ToolInfo], terminals: &[Terminal]) -> Option<Snapshot> {
+    pub fn refresh(&mut self, now: i64, settings: Settings, tools: &[ToolInfo], accounts: Vec<AccountInfo>, terminals: &[Terminal]) -> Option<Snapshot> {
         let mut sessions: Vec<Session> = self.adapters.iter_mut().flat_map(|a| a.list_sessions(now)).collect();
         make_keys_unique(&mut sessions);
         self.find_terminals(&mut sessions, terminals);
@@ -176,7 +184,7 @@ impl Monitor {
             groups: group_by_project(sessions, &self.home, &mut root_of),
             settings,
             tools: tools.to_vec(),
-            limits: self.adapters.iter().flat_map(|a| a.limits()).collect(),
+            accounts: self.newest_limits(accounts, now),
             events: self.attention.events().cloned().collect(),
             source: worst.as_ref().map_or(Source::None, |h| h.source),
             last_error: worst.and_then(|h| h.last_error),
@@ -186,6 +194,19 @@ impl Monitor {
         }
         self.snapshot = Some(next.clone());
         Some(next)
+    }
+
+    /// The tool may have written down more than it said when it was last asked.
+    fn newest_limits(&self, mut accounts: Vec<AccountInfo>, now: i64) -> Vec<AccountInfo> {
+        for (id, at, limits) in self.adapters.iter().flat_map(|a| a.limits()) {
+            if let Some(account) = accounts.iter_mut().find(|a| a.id == id && a.usage.at.is_none_or(|before| before < at)) {
+                (account.usage.at, account.usage.limits) = (Some(at), limits);
+            }
+        }
+        for account in &mut accounts {
+            account.usage = std::mem::take(&mut account.usage).at_this_moment(now);
+        }
+        accounts
     }
 
     pub fn beat(&mut self, now: i64, started: Instant, visible: bool, settings: Settings) -> Beat {
@@ -255,12 +276,12 @@ mod tests {
         let bad = Fake(Arc::default(), Health { source: Source::None, last_error: Some("not found".into()) });
         let mut m = Monitor::new(vec![Box::new(good), Box::new(bad)], "/h".into(), Path::new("/h/.claude"));
         let settings = Settings::default();
-        let first = m.refresh(1, settings, &[], &[]).unwrap();
+        let first = m.refresh(1, settings, &[], vec![], &[]).unwrap();
         assert_eq!((first.source, first.last_error.as_deref(), first.groups.len()), (Source::None, Some("not found"), 1));
-        assert!(m.refresh(2, settings, &[], &[]).is_none());
+        assert!(m.refresh(2, settings, &[], vec![], &[]).is_none());
         list.lock().unwrap()[0].status = Status::Busy;
-        assert_eq!(m.refresh(3, settings, &[], &[]).unwrap().counts.working, 1);
-        assert!(m.refresh(4, Settings { refresh_ms: 5000, ..settings }, &[], &[]).is_some(), "a settings change is visible");
+        assert_eq!(m.refresh(3, settings, &[], vec![], &[]).unwrap().counts.working, 1);
+        assert!(m.refresh(4, Settings { refresh_ms: 5000, ..settings }, &[], vec![], &[]).is_some(), "a settings change is visible");
     }
 
     #[cfg(unix)]
@@ -275,9 +296,9 @@ mod tests {
         job.job = Some("ab12".into());
         let list = vec![s("inner", "/a", "busy", Some(inner), Some(1)), s("outer", "/a", "busy", Some(outer.id()), Some(2)), s("moved", "/a", "idle", Some(1), Some(3)), job];
         let terminals = [(1, outer.id(), "claude:x"), (2, 99_999_998, "claude:moved"), (3, 99_999_999, "claude:job")];
-        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, key: Some(key.into()), says: None });
+        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, account: None, key: Some(key.into()), says: None });
         let mut m = Monitor::new(vec![Box::new(Fake(Arc::new(Mutex::new(list)), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
-        let seen = m.refresh(1, Settings::default(), &[], &terminals).unwrap();
+        let seen = m.refresh(1, Settings::default(), &[], vec![], &terminals).unwrap();
         crate::control::end(inner, None, true);
         let _ = (outer.kill(), outer.wait());
         let seen: Vec<_> = seen.groups[0].sessions.iter().map(|s| (s.session_id.as_deref().unwrap(), s.terminal)).collect();
@@ -309,7 +330,7 @@ mod tests {
     fn two_processes_with_one_session_id_get_different_keys() {
         let list = Arc::new(Mutex::new(vec![s("1", "/a", "idle", Some(7), None), s("1", "/a", "busy", Some(8), None)]));
         let mut m = Monitor::new(vec![Box::new(Fake(list, Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
-        let keys: Vec<String> = m.refresh(1, Settings::default(), &[], &[]).unwrap().groups[0].sessions.iter().map(|s| s.key.clone()).collect();
+        let keys: Vec<String> = m.refresh(1, Settings::default(), &[], vec![], &[]).unwrap().groups[0].sessions.iter().map(|s| s.key.clone()).collect();
         assert_eq!(keys, ["claude:1", "claude:1#8"]);
     }
 }

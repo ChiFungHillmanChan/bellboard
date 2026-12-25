@@ -13,9 +13,10 @@ use tauri::WebviewWindow;
 const CLAUDE_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in
 agents) echo '[{"id":"ab12cd34","sessionId":"old","kind":"background","state":"blocked","cwd":"/w/old","name":"old one"}]'; exit ;;
+auth) echo '{"loggedIn":true,"email":"me@example.com","subscriptionType":"max"}'; exit ;;
 stop | rm) echo "$2" > "$CLAUDE_CONFIG_DIR/$1"; exit ;;
 esac
-mkdir -p "$CLAUDE_CONFIG_DIR/projects/any"
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/any" "$CLAUDE_CONFIG_DIR/sessions"
 [ "$1" = --settings ] && grep -q PreToolUse "$2" && echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","options":[{"label":"Red"},{"label":"Green"}]}]}}]}}' > "$CLAUDE_CONFIG_DIR/projects/any/s1.jsonl"
 echo "{\"pid\":$$,\"sessionId\":\"s1\",\"cwd\":\"$PWD\",\"status\":\"waiting\",\"waitingFor\":\"input needed\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
 stty -icanon
@@ -28,6 +29,7 @@ sleep 60
 /// Reports its state the way the real one does: it asks, and the first key is the answer.
 /// One that goes on with an older conversation only rings the bell, like tools that do not report.
 const CODEX_STAND_IN: &str = r#"#!/bin/sh
+[ "$1" = app-server ] && exit
 stty -icanon -echo
 [ "$1" = resume ] && printf '\a' && dd bs=1 count=1 2>/dev/null > "$CODEX_HOME/bell" && sleep 60
 printf '\033]7501;state=blocked:app=codex:kind=permission\033\\'
@@ -121,8 +123,10 @@ fn open_answer_and_stop() {
     assert_eq!(answer("t1", 2), Ok(Value::Null));
     assert_eq!(until("the key arrives", || fs::read_to_string(config.join("key")).ok().filter(|k| !k.is_empty())), "2");
     assert_eq!(answer("t1", 1), Err(json!("gone")), "a second click must not answer the next question");
-    let args = format!("--settings {}\n", base.join("data").join("claude-session.json").display());
-    assert_eq!(fs::read_to_string(config.join("args")).unwrap(), args, "nothing else is added to the command");
+    let args = fs::read_to_string(config.join("args")).unwrap();
+    let settings = args.strip_prefix("--settings ").and_then(|a| a.strip_suffix('\n')).expect("nothing else is added to the command");
+    let settings: Value = serde_json::from_str(&fs::read_to_string(settings).unwrap()).unwrap();
+    assert!(settings["hooks"]["PreToolUse"].is_array() && settings["statusLine"]["command"].as_str().unwrap().contains(" status-line "), "{settings}");
 
     assert!(may_quit(app.handle()), "without a page nobody can be asked, and the app must not be stuck");
     call(&window, "page_language", json!({ "zh": false })).unwrap();
@@ -191,6 +195,40 @@ fn open_answer_and_stop() {
     call(&window, "terminal_close", json!({ "id": id })).unwrap();
     until("it has ended", nothing_runs);
 
+    // Another account has a folder of its own, and this agent only looks there.
+    let add = |tool: &str, name: &str| call(&window, "add_account", json!({ "tool": tool, "name": name }));
+    assert_eq!(add("claude", "../x"), Err(json!("accountName")));
+    assert_eq!(open(json!({ "new": { "tool": "claude", "folder": work, "account": "work" } })), Err(json!("noAccount")));
+    assert_eq!(add("claude", "work"), Ok(json!("work")));
+    let theirs = base.join("home/.claude-work");
+    let id = open(json!({ "new": { "tool": "claude", "folder": work, "account": "work" } })).unwrap();
+    let s = until("it is on the board", || find("claude@work:s1").filter(|s| s["terminal"] == id && s["ask"]["id"] == "t1"));
+    assert_eq!(s["account"], "work");
+    until("it reads its keys", || theirs.join("args").exists().then_some(()));
+    assert_eq!(call(&window, "answer", json!({ "key": "claude@work:s1", "ask": "t1", "choice": 1 })), Ok(Value::Null));
+    until("the key arrives", || fs::read_to_string(theirs.join("key")).ok().filter(|k| k == "1"));
+    call(&window, "terminal_close", json!({ "id": id })).unwrap();
+    until("it has ended", nothing_runs);
+    let accounts = |id: &str| {
+        let state = call(&window, "get_state", json!({})).unwrap();
+        state[0]["accounts"].as_array().unwrap().iter().find(|a| a["id"] == id).cloned()
+    };
+    let one = until("the account is shown", || accounts("claude@work").filter(|a| a["signedIn"] == true));
+    assert_eq!((&one["chosen"], &one["email"], &one["plan"]), (&json!(false), &json!("me@example.com"), &json!("max")));
+    call(&window, "choose_account", json!({ "tool": "claude", "name": "work" })).unwrap();
+    until("it is chosen", || accounts("claude@work").filter(|a| a["chosen"] == true));
+    assert_eq!(accounts("claude").unwrap()["chosen"], false);
+
+    // A conversation goes on with another account from the file where it began, and only by hand.
+    fs::remove_file(theirs.join("args")).unwrap();
+    let id = open(json!({ "continue": { "key": "past:claude:old-1", "account": "work" } })).unwrap();
+    let args = until("it starts", || fs::read_to_string(theirs.join("args")).ok().filter(|a| a.ends_with('\n')));
+    assert!(args.ends_with(&format!(" --resume {}\n", config.join("projects/any/old-1.jsonl").display())), "{args}");
+    assert_eq!(open(json!({ "continue": { "key": "past:claude:old-1" } })), Err(json!("isOpen")), "two programs must not write one file");
+    call(&window, "terminal_close", json!({ "id": id })).unwrap();
+    until("it has ended", nothing_runs);
+    call(&window, "choose_account", json!({ "tool": "claude", "name": "" })).unwrap();
+
     // The same one twice: the board does not know its id yet, and two programs must not write it.
     let day = base.join("codex/sessions/2026/12/20");
     fs::create_dir_all(&day).unwrap();
@@ -199,6 +237,7 @@ fn open_answer_and_stop() {
     fs::write(day.join("rollout-old-2.jsonl"), format!("{meta}\n{said}\n")).unwrap();
     call(&window, "past", json!({})).unwrap();
     let again = json!({ "continue": { "key": "past:codex:old-2" } });
+    assert_eq!(open(json!({ "continue": { "key": "past:codex:old-2", "account": "work" } })), Err(json!("cannotContinue")), "only Claude Code has a way for that");
     let id = open(again.clone()).unwrap();
     assert_eq!(open(again.clone()), Err(json!("isOpen")));
     // It rings its bell only, so an answer from here has to end the call.
@@ -229,6 +268,14 @@ fn open_answer_and_stop() {
     phone("type").unwrap();
     phone("enter").unwrap();
     assert_eq!(until("it is typed", || fs::read_to_string(config.join("phone")).ok().filter(|p| p.len() == 16)), "/remote-control\n");
+
+    // A newer version is in the page and in the menu, and never ends agents that nobody was asked about.
+    let newer = update::Newer { version: "9.9.9".into(), notes: "news".into(), percent: None };
+    assert_eq!(call(&window, "get_newer", json!({})), Ok(Value::Null));
+    *lock(&app.state::<Hub>().newer) = Some(newer);
+    assert_eq!(call(&window, "get_newer", json!({})), Ok(json!({ "version": "9.9.9", "notes": "news", "percent": null })));
+    assert_eq!(call(&window, "update_now", json!({ "end": false })), Err(json!("agentsRun")));
+    assert!(nothing_runs().is_none());
 
     // A page that has died hears nothing. It is loaded again, and until then nothing waits for it.
     assert!(!may_quit(app.handle()));

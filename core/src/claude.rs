@@ -1,10 +1,12 @@
 //! Claude Code: status files, transcripts and subagents, with the CLI as fallback.
 
+use crate::accounts::{Account, Shared};
 use crate::asks::{ask_from, read_extras, Extras};
-use crate::cli::{CliSource, NOT_INSTALLED};
+use crate::cli::{CliSource, Clis, NOT_INSTALLED};
 use crate::monitor::{AgentAdapter, Health};
 use crate::sessions::StatusFiles;
 use crate::subagents::{to_ms, SubagentFolder};
+use crate::tools::CLAUDE;
 use crate::transcript::{expected_transcript, read_tail, search_transcript};
 use crate::types::{Ask, Doing, Session, Source, Status};
 use std::collections::HashMap;
@@ -20,6 +22,14 @@ use std::sync::Arc;
 /// about it; otherwise the record has it only afterwards, when nobody can answer it any more.
 /// This hook does nothing, in every shell.
 pub const SESSION_SETTINGS: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"exit 0"}]}]}}"#;
+
+/// The same, and with a status line if there is one: see `status_line`.
+pub fn session_settings(status_line: Option<Value>) -> String {
+    let Some(line) = status_line else { return SESSION_SETTINGS.into() };
+    let mut settings: Value = serde_json::from_str(SESSION_SETTINGS).unwrap_or_default();
+    settings["statusLine"] = line;
+    settings.to_string()
+}
 
 /// How long before every project folder is searched again for a missing transcript.
 const SEARCH_AGAIN_MS: i64 = 20_000;
@@ -38,6 +48,9 @@ struct Known {
 
 pub struct ClaudeAdapter {
     claude_dir: PathBuf,
+    /// The folders of the other accounts. A conversation that goes on with another account stays
+    /// in the file where it began.
+    others: Vec<PathBuf>,
     files: StatusFiles,
     running: Running,
     cli: Arc<CliSource>,
@@ -47,7 +60,53 @@ pub struct ClaudeAdapter {
 
 impl ClaudeAdapter {
     pub fn new(claude_dir: PathBuf, cli: Arc<CliSource>, running: Running) -> Self {
-        ClaudeAdapter { claude_dir, files: StatusFiles::default(), running, cli, known: HashMap::new(), source: Source::None }
+        ClaudeAdapter { claude_dir, others: vec![], files: StatusFiles::default(), running, cli, known: HashMap::new(), source: Source::None }
+    }
+}
+
+/// The sessions of every account. Each has a folder of its own with everything in it.
+pub struct ClaudeAccounts {
+    accounts: Shared,
+    clis: Arc<Clis>,
+    running: fn(&[u32]) -> HashMap<u32, i64>,
+    open: Vec<(Account, ClaudeAdapter)>,
+}
+
+impl ClaudeAccounts {
+    pub fn new(accounts: Shared, clis: Arc<Clis>, running: fn(&[u32]) -> HashMap<u32, i64>) -> Self {
+        ClaudeAccounts { accounts, clis, running, open: vec![] }
+    }
+}
+
+impl AgentAdapter for ClaudeAccounts {
+    fn list_sessions(&mut self, now: i64) -> Vec<Session> {
+        let accounts: Vec<Account> = self.accounts.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|a| a.tool == CLAUDE).cloned().collect();
+        self.open.retain(|(a, _)| accounts.contains(a));
+        for account in &accounts {
+            if !self.open.iter().any(|(a, _)| a == account) {
+                let adapter = ClaudeAdapter::new(account.folder.clone(), self.clis.of(account), Box::new(self.running));
+                self.open.push((account.clone(), adapter));
+            }
+        }
+        for (own, adapter) in &mut self.open {
+            adapter.others = accounts.iter().filter(|a| *a != own).map(|a| a.folder.clone()).collect();
+        }
+        let sessions = self.open.iter_mut().flat_map(|(account, adapter)| {
+            let mut sessions = adapter.list_sessions(now);
+            for s in sessions.iter_mut().filter(|_| !account.name.is_empty()) {
+                // One conversation can be in two accounts.
+                s.key = s.key.replacen(CLAUDE, &account.id(), 1);
+                s.account.clone_from(&account.name);
+            }
+            sessions
+        });
+        sessions.collect()
+    }
+
+    /// Of the usual account: another one that has never been used is nothing to be warned about.
+    fn health(&self) -> Health {
+        let usual = self.open.iter().find(|(a, _)| a.name.is_empty());
+        usual.map_or(Health { source: Source::Files, last_error: None }, |(_, adapter)| adapter.health())
     }
 }
 
@@ -100,7 +159,7 @@ impl AgentAdapter for ClaudeAdapter {
             }
             if known.transcript.is_none() && known.searched_at.is_none_or(|at| (now - at).abs() >= SEARCH_AGAIN_MS) {
                 known.searched_at = Some(now);
-                known.transcript = search_transcript(&self.claude_dir, &id);
+                known.transcript = std::iter::once(&self.claude_dir).chain(&self.others).find_map(|dir| search_transcript(dir, &id));
             }
             let Some(path) = &known.transcript else { continue };
             match fs::metadata(path) {
@@ -191,6 +250,23 @@ mod tests {
         let mut a = make(&home, Err("not found"));
         assert!(a.list_sessions(NOW).is_empty());
         assert_eq!(a.health(), Health { source: Source::None, last_error: Some("not found".into()) });
+    }
+
+    #[test]
+    fn every_account_and_a_conversation_that_went_on_with_another() {
+        let (home, work) = (FakeHome::new(), FakeHome::new());
+        home.session(101, json!({ "sessionId": "s-1", "status": "busy" }));
+        work.session(102, json!({ "sessionId": "s-2", "status": "busy" }));
+        let began = home.transcript("/w", "s-2", &[assistant_text("From before.")]);
+        let account = |name: &str, home: &FakeHome| Account { name: name.into(), folder: home.claude_dir.clone(), ..crate::testkit::usual(CLAUDE) };
+        let accounts = Shared::new(vec![account("", &home), account("work", &work)].into());
+        let clis = Arc::new(Clis::new(|_| Box::new(|| Ok("[]".into()))));
+        let mut a = ClaudeAccounts::new(accounts.clone(), clis, |pids| pids.iter().map(|p| (*p, 0)).collect());
+        let list = a.list_sessions(NOW);
+        let seen: Vec<_> = list.iter().map(|s| (s.key.as_str(), s.account.as_str(), s.record.as_ref())).collect();
+        assert_eq!(seen, [("claude:s-1", "", None), ("claude@work:s-2", "work", Some(&began))], "it stays in the file where it began");
+        accounts.lock().unwrap().pop();
+        assert_eq!(keys(&a.list_sessions(NOW)), [("claude:s-1", Source::Files)], "its folder is gone");
     }
 
     #[test]

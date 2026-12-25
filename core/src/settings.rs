@@ -20,6 +20,9 @@ fn apply(settings: &mut Settings, key: &str, value: &Value) -> bool {
         "lang" => put(&mut settings.lang, value),
         "notify" => put(&mut settings.notify, value),
         "onClose" => put(&mut settings.on_close, value),
+        "updates" => put(&mut settings.updates, value),
+        "usage" => put(&mut settings.usage, value),
+        "barUsage" => put(&mut settings.bar_usage, value),
         "refreshMs" if matches!(value.as_u64(), Some(1000 | 5000)) => put(&mut settings.refresh_ms, value),
         _ => false,
     }
@@ -73,18 +76,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deep/er/settings.json");
         let mut store = SettingsStore::open(path.clone());
-        assert_eq!(store.get(), Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask });
+        assert_eq!(store.get(), Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask, updates: true, usage: true, bar_usage: false });
         store.set(&json!({ "lang": "en" })).unwrap();
         store.set(&json!({ "refreshMs": 5000 })).unwrap();
-        store.set(&json!({ "notify": "all", "onClose": "stay" })).unwrap();
-        assert_eq!(SettingsStore::open(path).get(), Settings { lang: Lang::En, refresh_ms: 5000, notify: Notify::All, on_close: OnClose::Stay });
+        store.set(&json!({ "notify": "all", "onClose": "stay", "updates": false, "usage": false, "barUsage": true })).unwrap();
+        assert_eq!(SettingsStore::open(path).get(), Settings { lang: Lang::En, refresh_ms: 5000, notify: Notify::All, on_close: OnClose::Stay, updates: false, usage: false, bar_usage: true });
     }
 
     #[test]
     fn bad_patches_change_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = SettingsStore::open(dir.path().join("settings.json"));
-        for bad in [json!({ "lang": "fr" }), json!({ "refreshMs": 2000 }), json!({ "refreshMs": "1000" }), json!({ "notify": true }), json!({ "onClose": "never" }), json!({ "lang": "en", "extra": 1 }), json!(null), json!("x"), json!([])] {
+        for bad in [json!({ "lang": "fr" }), json!({ "refreshMs": 2000 }), json!({ "refreshMs": "1000" }), json!({ "notify": true }), json!({ "onClose": "never" }), json!({ "updates": "true" }), json!({ "lang": "en", "extra": 1 }), json!(null), json!("x"), json!([])] {
             assert_eq!(store.set(&bad), Err("bad-settings".into()), "{bad}");
         }
         assert_eq!(store.get(), Settings::default());

@@ -41,6 +41,7 @@ pub(crate) fn session_from(v: &Value, status: &str, source: Source) -> Session {
     let kind = text(v, "kind");
     Session {
         tool: CLAUDE,
+        account: String::new(),
         key,
         pid,
         session_id,
