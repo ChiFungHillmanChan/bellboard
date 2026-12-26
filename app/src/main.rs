@@ -24,13 +24,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{App, AppHandle, Builder, Emitter, Manager, RunEvent, Runtime, State, UserAttentionType, Window, WindowEvent};
+use tauri::{App, AppHandle, Builder, Config, Emitter, Manager, RunEvent, Runtime, State, UserAttentionType, Window, WindowEvent};
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -867,6 +868,14 @@ fn settle_in<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
+/// `BELLBOARD_HIDDEN=1`: the window stays closed until someone opens it. `tests/cost.mjs` measures
+/// the app like that.
+fn hide_at_start(config: &mut Config, word: Option<&OsStr>) {
+    if word.is_some_and(|word| word == "1") {
+        config.app.windows.iter_mut().for_each(|window| window.visible = false);
+    }
+}
+
 fn main() {
     // Claude Code runs this same program as a status line: see `status_line`.
     let mut args = env::args_os().skip(1);
@@ -894,10 +903,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
     let mut context = tauri::generate_context!();
-    // The window stays closed until someone opens it. `tests/cost.mjs` measures the app like that.
-    if env::var_os("BELLBOARD_HIDDEN").is_some_and(|word| word == "1") {
-        context.config_mut().app.windows.iter_mut().for_each(|window| window.visible = false);
-    }
+    hide_at_start(context.config_mut(), env::var_os("BELLBOARD_HIDDEN").as_deref());
     let app = builder.build(context).expect("Bellboard could not start");
     app.run(|_app, _event| {
         // The Dock icon was clicked while the window was closed.

@@ -63,6 +63,20 @@ fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 }
 
 #[test]
+fn starts_without_its_window_only_when_it_is_told_to() {
+    let shown = |word: Option<&str>| {
+        let mut context = mock_context::<MockRuntime, _>(noop_assets());
+        context.config_mut().app.windows = vec![Default::default()];
+        hide_at_start(context.config_mut(), word.map(OsStr::new));
+        context.config().app.windows[0].visible
+    };
+    assert!(!shown(Some("1")));
+    for word in [None, Some(""), Some("0"), Some("true")] {
+        assert!(shown(word), "{word:?}");
+    }
+}
+
+#[test]
 fn open_answer_and_stop() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
