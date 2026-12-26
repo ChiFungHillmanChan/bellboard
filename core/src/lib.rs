@@ -16,6 +16,7 @@ pub mod others;
 pub mod procs;
 pub mod project;
 pub mod pty;
+pub mod queries;
 pub mod screen;
 pub mod scroll;
 pub mod sessions;
