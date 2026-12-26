@@ -70,6 +70,27 @@ impl FakeHome {
     }
 }
 
+/// An empty home and a shell of the system, for a test that starts the shell as the app does: it reads every
+/// start-up file, and those of whoever runs the tests are not for it. Which home and which shell is in the
+/// environment. That is one for all tests of this program, so those that need it wait for each other.
+#[cfg(unix)]
+pub struct EmptyHome {
+    _dir: tempfile::TempDir,
+    _alone: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(unix)]
+pub fn empty_home() -> EmptyHome {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let shell = ["/bin/zsh", "/bin/bash"].into_iter().find(|shell| Path::new(shell).is_file()).unwrap();
+    std::env::set_var("HOME", dir.path());
+    std::env::set_var("SHELL", shell);
+    std::env::remove_var("ZDOTDIR"); // zsh would look there and not in the home
+    EmptyHome { _dir: dir, _alone: alone }
+}
+
 /// The usual account of a tool.
 pub fn usual(tool: &'static str) -> crate::accounts::Account {
     crate::accounts::Account { tool, name: String::new(), folder: PathBuf::new(), told: false }

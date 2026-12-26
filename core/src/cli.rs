@@ -245,6 +245,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reports_failure_slowness_and_a_missing_program() {
+        let _home = crate::testkit::empty_home();
         let sh = |script: &str, ms: u64| {
             let mut c = Command::new("/bin/sh");
             c.args(["-c", script]).stdout(Stdio::piped());

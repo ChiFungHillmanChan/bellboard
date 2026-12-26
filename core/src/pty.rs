@@ -469,6 +469,8 @@ mod tests {
 
     #[test]
     fn runs_a_program_that_can_be_seen_typed_to_and_closed() {
+        #[cfg(unix)]
+        let _home = crate::testkit::empty_home();
         let dir = tempfile::tempdir().unwrap();
         let (pty, mut seen, folder) = open(dir.path(), &["--resume".into(), "a-1".into()]).unwrap();
         assert!(seen.until("ready"), "{}", seen.1);
@@ -490,6 +492,8 @@ mod tests {
     /// This also shows that the terminal of Windows lets such a report through.
     #[test]
     fn a_program_can_report_its_state() {
+        #[cfg(unix)]
+        let _home = crate::testkit::empty_home();
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join(if cfg!(windows) { "reports.cmd" } else { "reports" });
         let script = if cfg!(windows) {
