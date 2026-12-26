@@ -173,9 +173,17 @@ struct First {
     since: Instant,
 }
 
-/// The last number given, what runs under each number, and what is left of those that ended last, the
-/// newest at the end: their scroll, and their picture with its size and its rows.
-type Terminals = (u32, HashMap<u32, Open>, VecDeque<(u32, Arc<Mutex<Written>>)>);
+/// Every terminal of this app has a number, and none is given twice.
+#[derive(Default)]
+struct Terminals {
+    /// The last number given.
+    last: u32,
+    /// What runs under each number.
+    open: HashMap<u32, Open>,
+    /// What is left of those that ended last, the newest at the end: their scroll, and their picture with
+    /// its size and its rows.
+    ended: VecDeque<(u32, Arc<Mutex<Written>>)>,
+}
 
 /// What the page has to know to show a terminal that it did not ask for.
 #[derive(Clone, Serialize)]
@@ -300,7 +308,7 @@ impl Hub {
 
     /// Looked up every time: a terminal can end, and get another size, while something waits for it.
     fn with_terminal<T>(&self, id: u32, look: impl FnOnce(&Open) -> T) -> Result<T, &'static str> {
-        lock(&self.terminals).1.get(&id).map(look).ok_or("gone")
+        lock(&self.terminals).open.get(&id).map(look).ok_or("gone")
     }
 
     /// Whether the agent in a terminal asks something now, for the moment in which the terminal is locked.
@@ -331,7 +339,7 @@ impl Hub {
     /// Whether this conversation is open somewhere now, with any account.
     fn is_open(&self, tool: &str, id: &str) -> bool {
         // One that was just started here may not be on the board yet, or not by its own id.
-        let here: Vec<u32> = lock(&self.terminals).1.values().map(|open| &open.terminal).filter(|t| t.key.as_ref().is_some_and(|key| accounts::is_conversation(key, tool, id))).map(|t| t.id).collect();
+        let here: Vec<u32> = lock(&self.terminals).open.values().map(|open| &open.terminal).filter(|t| t.key.as_ref().is_some_and(|key| accounts::is_conversation(key, tool, id))).map(|t| t.id).collect();
         let latest = lock(&self.latest);
         let sessions: Vec<_> = latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).filter(|s| s.tool == tool && s.session_id.is_some()).collect();
         // It has gone on to another conversation since.
@@ -478,7 +486,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     if hub.leaving.load(Ordering::SeqCst) {
         return Err("updating");
     }
-    let id = terminals.0 + 1;
+    let id = terminals.last+ 1;
     let settings = ours.then(|| hub.claude_settings(&account, &folder)).flatten();
     let files: Vec<(&str, &Path)> = [("--settings", &settings), ("--resume", &record)].into_iter().filter_map(|(word, file)| Some((word, file.as_deref()?))).collect();
     let start = Start { program: &program, files: &files, args: &args, variable: account.variable(), folder: &folder, cols, rows };
@@ -502,10 +510,10 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let on_end = Box::new(move || {
         let hub = handle.state::<Hub>();
         let mut terminals = lock(&hub.terminals);
-        if let Some(open) = terminals.1.remove(&id) {
-            terminals.2.push_back((id, open.written));
-            if terminals.2.len() > LAST_WORDS {
-                terminals.2.pop_front();
+        if let Some(open) = terminals.open.remove(&id) {
+            terminals.ended.push_back((id, open.written));
+            if terminals.ended.len() > LAST_WORDS {
+                terminals.ended.pop_front();
             }
         }
         drop(terminals);
@@ -517,8 +525,8 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let first = first.map(|text| First { text, since: Instant::now() });
     let open = Open { pty, terminal, listening, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None };
     let view = open.view();
-    terminals.0 = id;
-    terminals.1.insert(id, open);
+    terminals.last= id;
+    terminals.open.insert(id, open);
     if by_itself {
         let _ = app.emit("terminal-opened", view);
     }
@@ -533,7 +541,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
 /// Every terminal of this app, for a page that has just loaded.
 #[tauri::command]
 fn terminals(hub: State<Hub>) -> Vec<TerminalView> {
-    let mut all: Vec<_> = lock(&hub.terminals).1.values().map(Open::view).collect();
+    let mut all: Vec<_> = lock(&hub.terminals).open.values().map(Open::view).collect();
     all.sort_by_key(|view| view.id);
     all
 }
@@ -545,8 +553,8 @@ fn terminals(hub: State<Hub>) -> Vec<TerminalView> {
 fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, output: Channel<InvokeResponseBody>) -> Result<(), &'static str> {
     let terminals = lock(&hub.terminals);
     let mut page = Page::new(output);
-    let Some(open) = terminals.1.get(&id) else {
-        let (_, written) = terminals.2.iter().find(|(ended, _)| *ended == id).ok_or("gone")?;
+    let Some(open) = terminals.open.get(&id) else {
+        let (_, written) = terminals.ended.iter().find(|(ended, _)| *ended == id).ok_or("gone")?;
         page.send(lock(written).scroll.copy());
         return Ok(());
     };
@@ -561,7 +569,7 @@ fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, outp
         std::thread::spawn(move || {
             std::thread::sleep(REDRAW);
             // Looked up again: the page may have given it another size by now.
-            if let Some(open) = lock(&app.state::<Hub>().terminals).1.get(&id) {
+            if let Some(open) = lock(&app.state::<Hub>().terminals).open.get(&id) {
                 open.resize(open.size.0, open.size.1);
             }
         });
@@ -574,13 +582,13 @@ fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, outp
 /// is asked in it.
 #[tauri::command]
 fn terminal_detach(hub: State<Hub>, id: u32) -> u32 {
-    let page = lock(&hub.terminals).1.get(&id).and_then(|open| lock(&open.written).page.take());
+    let page = lock(&hub.terminals).open.get(&id).and_then(|open| lock(&open.written).page.take());
     page.map_or(0, |page| page.sent)
 }
 
 #[tauri::command]
 fn terminal_type(hub: State<Hub>, id: u32, text: &str) {
-    if let Some(open) = lock(&hub.terminals).1.get(&id) {
+    if let Some(open) = lock(&hub.terminals).open.get(&id) {
         let _ = open.pty.write(text.as_bytes());
         lock(&open.listening).typed(text);
     }
@@ -589,7 +597,7 @@ fn terminal_type(hub: State<Hub>, id: u32, text: &str) {
 #[tauri::command]
 fn terminal_size(hub: State<Hub>, id: u32, cols: u16, rows: u16) {
     // The size that it has already is no change, and the tool hears nothing of it.
-    if let Some(open) = lock(&hub.terminals).1.get_mut(&id).filter(|open| open.size != (cols, rows)) {
+    if let Some(open) = lock(&hub.terminals).open.get_mut(&id).filter(|open| open.size != (cols, rows)) {
         open.size = (cols, rows);
         open.fit(cols, rows);
     }
@@ -599,9 +607,9 @@ fn terminal_size(hub: State<Hub>, id: u32, cols: u16, rows: u16) {
 #[tauri::command]
 fn terminal_close(hub: State<Hub>, id: u32) {
     let mut terminals = lock(&hub.terminals);
-    match terminals.1.get(&id) {
+    match terminals.open.get(&id) {
         Some(open) => open.pty.close(),
-        None => terminals.2.retain(|(ended, _)| *ended != id),
+        None => terminals.ended.retain(|(ended, _)| *ended != id),
     }
 }
 
@@ -728,7 +736,7 @@ fn answer(hub: State<Hub>, key: &str, ask: &str, choice: u8) -> Result<(), &'sta
         _ => return Err("gone"),
     };
     let terminals = lock(&hub.terminals);
-    let open = s.terminal.and_then(|id| terminals.1.get(&id)).ok_or("gone")?;
+    let open = s.terminal.and_then(|id| terminals.open.get(&id)).ok_or("gone")?;
     hub.answer_once(ask.to_string())?;
     open.pty.write(keys.as_bytes()).map_err(|_| "failed")?;
     hub.refresh_now();
@@ -741,7 +749,7 @@ fn answer(hub: State<Hub>, key: &str, ask: &str, choice: u8) -> Result<(), &'sta
 fn pick(hub: State<Hub>, key: &str, number: u64, choice: u8) -> Result<(), &'static str> {
     let s = hub.session(key).filter(|s| s.tool == CODEX && (1..=9).contains(&choice)).ok_or("gone")?;
     let terminals = lock(&hub.terminals);
-    let (id, open) = s.terminal.and_then(|id| Some((id, terminals.1.get(&id)?))).ok_or("gone")?;
+    let (id, open) = s.terminal.and_then(|id| Some((id, terminals.open.get(&id)?))).ok_or("gone")?;
     if !lock(&open.listening).says().is_some_and(|says| says.state == Said::Blocked && says.number == number) {
         return Err("gone");
     }
@@ -773,7 +781,7 @@ fn message(text: &str) -> Result<String, &'static str> {
 /// for that. It does when its width changes, so it gets one column less for a moment. Tells whether it was
 /// asked: what is there then can still be a part of its screen, as it can pause in the middle of drawing.
 fn draw_again(hub: &Hub, id: u32, text: &str) -> Result<bool, &'static str> {
-    if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
+    if let Some(open) = lock(&hub.terminals).open.get_mut(&id) {
         if !lock(&open.written).screen.is_lost() || open.redrawn.is_some_and(|at| at.elapsed() < DRAW_AGAIN_AFTER) {
             return Ok(false);
         }
@@ -908,16 +916,16 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
         why: &'static str,
     }
     let hub = app.state::<Hub>();
-    let waiting: Vec<u32> = lock(&hub.terminals).1.iter().filter(|(_, open)| open.first.is_some()).map(|(id, _)| *id).collect();
+    let waiting: Vec<u32> = lock(&hub.terminals).open.iter().filter(|(_, open)| open.first.is_some()).map(|(id, _)| *id).collect();
     for id in waiting {
         let idle = hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Idle);
-        let first = lock(&hub.terminals).1.get_mut(&id).and_then(|open| open.first.take_if(|first| idle || first.since.elapsed() >= FIRST_WAITS));
+        let first = lock(&hub.terminals).open.get_mut(&id).and_then(|open| open.first.take_if(|first| idle || first.since.elapsed() >= FIRST_WAITS));
         let (Some(first), app) = (first, app.clone()) else { continue };
         std::thread::spawn(move || {
             let hub = app.state::<Hub>();
             let Err(why) = (if idle { say_to(&hub, id, &first.text, true) } else { Err("notIdle") }) else { return };
             if matches!(why, "asking" | "taken" | "noLine") && first.since.elapsed() < FIRST_WAITS {
-                if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
+                if let Some(open) = lock(&hub.terminals).open.get_mut(&id) {
                     open.first = Some(first);
                     return;
                 }
@@ -975,9 +983,9 @@ fn bring_up<R: Runtime>(app: &AppHandle<R>, key: Option<&str>) {
 
 fn end_terminals<R: Runtime>(app: &AppHandle<R>) {
     let hub = app.state::<Hub>();
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     for _ in 0..30 {
-        if lock(&hub.terminals).1.is_empty() {
+        if lock(&hub.terminals).open.is_empty() {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -1009,7 +1017,7 @@ fn ask_page<R: Runtime>(app: &AppHandle<R>, event: &str, about: impl serde::Seri
         if hub.heard.load(Ordering::SeqCst) < number {
             *lock(&hub.page) = None;
             // The new page asks for the terminal that it shows, and nobody reads what goes to the old one.
-            lock(&hub.terminals).1.values().for_each(|open| lock(&open.written).page = None);
+            lock(&hub.terminals).open.values().for_each(|open| lock(&open.written).page = None);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.reload();
             }
@@ -1021,7 +1029,7 @@ fn ask_page<R: Runtime>(app: &AppHandle<R>, event: &str, about: impl serde::Seri
 /// inside this window end with it.
 fn may_quit<R: Runtime>(app: &AppHandle<R>) -> bool {
     let hub = app.state::<Hub>();
-    let open = lock(&hub.terminals).1.len();
+    let open = lock(&hub.terminals).open.len();
     if open == 0 || lock(&hub.page).is_none() {
         return true;
     }
@@ -1167,8 +1175,8 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
         let changed = {
             let tools = lock(&hub.tools).clone();
             let mut terminals: Vec<Terminal> = {
-                let open = lock(&hub.terminals);
-                open.1.values().map(|open| Terminal { says: lock(&open.listening).says(), ..open.terminal.clone() }).collect()
+                let terminals = lock(&hub.terminals);
+                terminals.open.values().map(|open| Terminal { says: lock(&open.listening).says(), ..open.terminal.clone() }).collect()
             };
             terminals.sort_by_key(|t| t.id);
             monitor.folder = hub.account(CLAUDE, "").map(|a| a.folder.to_string_lossy().into_owned()).unwrap_or_default();

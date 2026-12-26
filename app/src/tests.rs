@@ -285,7 +285,7 @@ fn open_answer_and_stop() {
     let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
     start(&mut app).unwrap();
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
-    let nothing_runs = || lock(&app.state::<Hub>().terminals).1.is_empty().then_some(());
+    let nothing_runs = || lock(&app.state::<Hub>().terminals).open.is_empty().then_some(());
     let find = |key: &str| {
         let state = call(&window, "get_state", json!({})).unwrap();
         let groups = state[0]["groups"].as_array().cloned().unwrap_or_default();
@@ -490,7 +490,7 @@ fn open_answer_and_stop() {
     assert_eq!(call(&window, "get_newer", json!({})), Ok(json!({ "version": "9.9.9", "notes": "news", "percent": null })));
     assert_eq!(call(&window, "update_now", json!({ "end": false })), Err(json!("agentsRun")));
     assert!(nothing_runs().is_none());
-    let running: Vec<u32> = lock(&app.state::<Hub>().terminals).1.keys().copied().collect();
+    let running: Vec<u32> = lock(&app.state::<Hub>().terminals).open.keys().copied().collect();
     assert_eq!(update::leave(app.handle(), &[99]), Err("agentsRun"), "this one was started after the user had agreed");
     assert_eq!(update::leave(app.handle(), &running), Ok(()));
     assert_eq!(open(json!({ "new": { "tool": "claude", "folder": work } })), Err(json!("updating")), "it would end at once");
@@ -504,10 +504,10 @@ fn open_answer_and_stop() {
     assert!(!may_quit(app.handle()));
     until("the page is given up", || lock(&app.state::<Hub>().page).is_none().then_some(()));
     assert!(may_quit(app.handle()));
-    until("nothing is sent to the page that is gone", || lock(&hub.terminals).1.values().all(|open| lock(&open.written).page.is_none()).then_some(()));
+    until("nothing is sent to the page that is gone", || lock(&hub.terminals).open.values().all(|open| lock(&open.written).page.is_none()).then_some(()));
 
     // Closing the window. Without a page nobody could be asked, so it just closes.
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", nothing_runs);
     assert!(close_asked(app.handle()));
     call(&window, "page_language", json!({ "zh": true })).unwrap();
@@ -542,7 +542,7 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     start(&mut app).unwrap();
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
     let hub = app.state::<Hub>();
-    let nothing_runs = || lock(&hub.terminals).1.is_empty().then_some(());
+    let nothing_runs = || lock(&hub.terminals).open.is_empty().then_some(());
 
     // Asked for from outside: opened after the first look around, and one of them shown.
     assert_eq!((opened(), opened()), (Some(view(1, "one")), Some(view(2, "two"))));
@@ -554,7 +554,7 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     assert_eq!(on_board.terminal, Some(2));
 
     // Opened by the app: nobody looks, and everything is kept.
-    let written = |id: u32| lock(&lock(&hub.terminals).1[&id].written).scroll.copy();
+    let written = |id: u32| lock(&lock(&hub.terminals).open[&id].written).scroll.copy();
     let open_one = |name: &str| open(app.handle(), serde_json::from_value(new(name)).unwrap(), 100, 30, None);
     let id = open_one("three").unwrap();
     assert_eq!(opened(), Some(view(id, "three")));
@@ -587,7 +587,7 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     assert_eq!(opened(), Some(view(id, "flood")));
     until("it has written a lot", || written(id).ends_with(b"flooded\r\n").then_some(()));
     let (output, seen) = page();
-    let sized = || lock(&lock(&hub.terminals).1[&id].written).sized.is_some();
+    let sized = || lock(&lock(&hub.terminals).open[&id].written).sized.is_some();
     assert!(!sized());
     attach(id, output).unwrap();
     until("it draws again", || text(&seen).ends_with("size 30 100\r\n").then_some(()));
@@ -596,7 +596,7 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     until("it has its new size", || text(&seen).ends_with("size 20 90\r\n").then_some(()));
     let views = call(&window, "terminals", json!({})).unwrap();
     assert_eq!((&views[3]["cols"], &views[3]["rows"]), (&json!(90), &json!(20)));
-    let shows = lock(&hub.terminals).1[&id].shows();
+    let shows = lock(&hub.terminals).open[&id].shows();
     assert_eq!((shows.len(), shows[18].as_str()), (20, "size 20 90"), "the app's own picture of it has that size too");
 
     // The page that asks for one gets its output from the start, and needs no news of it.
@@ -604,8 +604,8 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     assert_eq!(open_one("five"), Ok(6));
     assert_eq!(opened(), Some(view(6, "five")), "not the one before it");
     assert_eq!(held.try_iter().collect::<Vec<_>>(), [true; 5], "its end cannot be told first");
-    assert!(lock(&lock(&hub.terminals).1[&5].written).page.is_some());
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    assert!(lock(&lock(&hub.terminals).open[&5].written).page.is_some());
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", nothing_runs);
 }
 
@@ -697,7 +697,7 @@ fn the_app_answers_a_terminal_while_no_page_looks() {
     let write = |text: &str| {
         fs::write(agent.folder.join("next"), text).unwrap();
         fs::rename(agent.folder.join("next"), agent.folder.join("ask")).unwrap();
-        until("it is written", || lock(&lock(&hub.terminals).1[&agent.id].written).scroll.copy().ends_with(text.as_bytes()).then_some(()));
+        until("it is written", || lock(&lock(&hub.terminals).open[&agent.id].written).scroll.copy().ends_with(text.as_bytes()).then_some(()));
     };
     let mut heard = String::new();
     let mut hears = |more: &str, why: &str| {
@@ -741,8 +741,8 @@ fn the_app_answers_a_terminal_while_no_page_looks() {
     hears("", "this one is for the page");
     assert!(lock(&seen).concat().ends_with(b"\x1b[4;4H\x1b[6n"));
     assert!(hub.with_terminal(agent.id, |open| open.size) == Ok((100, 30)));
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 #[test]
@@ -752,7 +752,7 @@ fn the_last_words_of_a_terminal_are_kept() {
     let hub = app.state::<Hub>();
     let end = |name: &str| {
         let agent = Agent::new(&window, &place, "claude", name, None);
-        until("it has ended", || (!lock(&hub.terminals).1.contains_key(&agent.id)).then_some(()));
+        until("it has ended", || (!lock(&hub.terminals).open.contains_key(&agent.id)).then_some(()));
         agent.id
     };
     let words = |id: u32| {
@@ -775,7 +775,7 @@ fn the_last_words_of_a_terminal_are_kept() {
     for (n, id) in ids.iter().enumerate().skip(1) {
         assert_eq!(words(*id), Ok(format!("last words of last-{}", n + 1)));
     }
-    let kept = lock(&hub.terminals).2.iter().map(|(id, written)| (*id, lock(written).screen.rows())).collect::<Vec<_>>();
+    let kept = lock(&hub.terminals).ended.iter().map(|(id, written)| (*id, lock(written).screen.rows())).collect::<Vec<_>>();
     assert_eq!(kept.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids[1..]);
     assert_eq!((kept[7].1.len(), kept[7].1[0].as_str()), (30, "last words of last-9"), "its picture too, in the size that it had");
 }
@@ -912,7 +912,7 @@ fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
         }
 
         call(&window, "terminal_close", json!({ "id": plain.id })).unwrap();
-        until("it has ended", || (!lock(&hub.terminals).1.contains_key(&plain.id)).then_some(()));
+        until("it has ended", || (!lock(&hub.terminals).open.contains_key(&plain.id)).then_some(()));
         assert_eq!(plain.say(&key, "hello"), no("gone"));
     }
 
@@ -925,8 +925,8 @@ fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
     assert_eq!((say("claude:s9"), say("claude:nobody")), (no("notHere"), no("gone")));
     outside.kill().unwrap();
     outside.wait().unwrap();
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// Tools draw only what changes, so what is on the screen can be older than all that is kept.
@@ -938,15 +938,15 @@ fn the_screen_is_known_however_much_was_written_since() {
         let [long, draft] = ["long", "long-draft"].map(|name| Agent::new(&window, &place, tool, name, None));
         let keys = [&long, &draft].map(|agent| agent.key(Lamp::Idle));
         for agent in [&long, &draft] {
-            until("the beginning is lost", || lock(&lock(&hub.terminals).1[&agent.id].written).scroll.dropped().then_some(()));
+            until("the beginning is lost", || lock(&lock(&hub.terminals).open[&agent.id].written).scroll.dropped().then_some(()));
         }
         assert_eq!(long.say(&keys[0], "hello"), Ok(Value::Null), "{tool}: alone");
         assert_eq!(draft.say(&keys[1], "hello"), Err(json!("unsent")), "{tool}: behind a draft");
         until("it is sent", || (long.file("sent") == "hello\n").then_some(()));
         assert_eq!(draft.keys(), "\x1b[200~hello \x1b[201~", "{tool}: no Enter");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// The app can lose its picture of a screen. The tool draws it again then, when it is asked to.
@@ -958,18 +958,18 @@ fn a_screen_that_is_lost_is_drawn_again() {
     for tool in ["claude", "codex"] {
         let [again, never, asks] = ["redraws", "box", "asks"].map(|name| Agent::new(&window, &place, tool, name, None));
         let keys = [&again, &never].map(|agent| agent.key(Lamp::Idle));
-        let lose = |agent: &Agent| lock(&lock(&hub.terminals).1[&agent.id].written).screen.lose();
+        let lose = |agent: &Agent| lock(&lock(&hub.terminals).open[&agent.id].written).screen.lose();
         let asking = asks.key(Lamp::Waiting);
         lose(&asks);
         assert_eq!(asks.say(&asking, "yes"), no("asking"), "{tool}");
-        assert!(lock(&hub.terminals).1[&asks.id].redrawn.is_none(), "{tool}: a question need not jump");
-        until("it is drawn", || lock(&hub.terminals).1[&again.id].shows().iter().any(|row| row.contains("? for help")).then_some(()));
+        assert!(lock(&hub.terminals).open[&asks.id].redrawn.is_none(), "{tool}: a question need not jump");
+        until("it is drawn", || lock(&hub.terminals).open[&again.id].shows().iter().any(|row| row.contains("? for help")).then_some(()));
         lose(&again);
         assert_eq!(again.say(&keys[0], "hello"), Ok(Value::Null), "{tool}");
         until("it is sent", || (again.file("sent") == "hello\n").then_some(()));
         let drawn = again.file("drawn");
         assert!(drawn.ends_with("30 100\n"), "{tool}: it has its old size again: {drawn:?}");
-        assert!(lock(&lock(&hub.terminals).1[&again.id].written).sized.is_some(), "{tool}");
+        assert!(lock(&lock(&hub.terminals).open[&again.id].written).sized.is_some(), "{tool}");
 
         // Not over and over: a screen that jumps is worse than a message that has to wait.
         lose(&again);
@@ -979,7 +979,7 @@ fn a_screen_that_is_lost_is_drawn_again() {
         // Later it is asked again, and what stood there all the time is seen.
         again.press("mine ");
         until("it is typed", || again.file("keys").ends_with("\rmine ").then_some(()));
-        lock(&hub.terminals).1.get_mut(&again.id).unwrap().redrawn = None;
+        lock(&hub.terminals).open.get_mut(&again.id).unwrap().redrawn = None;
         assert_eq!(again.say(&keys[0], "next"), no("unsent"), "{tool}");
         assert!(again.file("drawn").len() > drawn.len());
         assert_eq!(again.keys(), "\x1b[200~hello \x1b[201~\rmine \x1b[200~next \x1b[201~", "{tool}: no Enter");
@@ -988,10 +988,10 @@ fn a_screen_that_is_lost_is_drawn_again() {
         lose(&never);
         assert_eq!(never.say(&keys[1], "hello"), no("noLine"), "{tool}");
         assert_eq!(never.keys(), "", "{tool}");
-        assert!(lock(&lock(&hub.terminals).1[&never.id].written).screen.is_lost(), "{tool}: a part of it is not the screen");
+        assert!(lock(&lock(&hub.terminals).open[&never.id].written).screen.is_lost(), "{tool}: a part of it is not the screen");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// A slow tool pauses in the middle of drawing its screen again. The first row that it shows looks like an
@@ -1005,11 +1005,11 @@ fn a_message_is_sent_also_when_the_screen_comes_back_in_pieces() {
         agent.key(Lamp::Idle);
         let id = agent.id;
         until("it is drawn", || shows(hub, id).iter().any(|row| row.contains("? for help")).then_some(()));
-        lock(&lock(&hub.terminals).1[&id].written).screen.lose();
+        lock(&lock(&hub.terminals).open[&id].written).screen.lose();
         let asked = Instant::now();
         let (said, looked) = std::thread::scope(|threads| {
             let said = threads.spawn(move || say_in(hub, id, "hello"));
-            let redrawn = until("its tool is asked to draw", || lock(&hub.terminals).1[&id].redrawn);
+            let redrawn = until("its tool is asked to draw", || lock(&hub.terminals).open[&id].redrawn);
             // On a very slow machine the board may not have looked in the time that there is for it.
             let looked = lock(&hub.looked.0).is_some_and(|began| began >= asked) || redrawn - asked >= BOARD_LOOKS;
             (said.join().unwrap(), looked)
@@ -1019,8 +1019,8 @@ fn a_message_is_sent_also_when_the_screen_comes_back_in_pieces() {
         until("it is sent", || (agent.file("sent") == "hello\n").then_some(()));
         assert_eq!(agent.keys(), "\x1b[200~hello \x1b[201~\r", "{tool}");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// Tools open a list while the last word begins in a certain way. Enter takes a row of it then.
@@ -1037,8 +1037,8 @@ fn enter_is_not_pressed_while_a_list_is_open() {
         assert_eq!(always.say(&always.key(Lamp::Idle), "hello"), Err(json!("unsent")), "{tool}");
         assert_eq!(always.keys(), "\x1b[200~hello \x1b[201~", "{tool}: no Enter");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// The screen of an agent that works changes by itself, so nothing can be told from a new row there. The
@@ -1055,15 +1055,15 @@ fn a_message_to_an_agent_that_works_is_sent_whatever_is_new_on_its_screen_also_a
         assert_eq!(works.keys(), "\x1b[200~hello \x1b[201~\r", "{tool}");
         // All that stands on the input line still counts.
         works.press("mine ");
-        until("it is shown", || lock(&hub.terminals).1[&works.id].shows().iter().any(|row| row.contains("mine")).then_some(()));
+        until("it is shown", || lock(&hub.terminals).open[&works.id].shows().iter().any(|row| row.contains("mine")).then_some(()));
         assert_eq!(works.say(&works.key(Lamp::Working), "next"), Err(json!("unsent")), "{tool}");
         assert!(!works.keys().ends_with('\r'), "{tool}: no Enter");
 
         assert_eq!(list.say(&list.key(Lamp::Working), "hello"), Ok(Value::Null), "{tool}");
         assert_eq!((list.keys().as_str(), list.file("sent").as_str()), ("\x1b[200~hello \x1b[201~\r", ""), "{tool}: its list took Enter");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// The board is slow, and the agent has begun to work since its last look. Such a tool says something new
@@ -1086,8 +1086,8 @@ fn an_agent_that_has_just_begun_to_work_gets_the_message_too() {
         until("it is sent", || (agent.file("sent") == "hello\n").then_some(()));
         assert_eq!(agent.keys(), "\x1b[200~hello \x1b[201~\r", "{tool}");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// The terminal gets higher right after the message was typed. A tool that has the whole screen shows
@@ -1100,7 +1100,7 @@ fn a_message_is_sent_also_when_the_terminal_gets_higher_meanwhile() {
         let agent = Agent::new(&window, &place, tool, "whole", None);
         agent.key(Lamp::Idle);
         let (id, older) = (agent.id, |shows: &[String]| shows.iter().any(|row| row.contains(&"x".repeat(25))));
-        assert!(!older(&lock(&hub.terminals).1[&id].shows()), "{tool}");
+        assert!(!older(&lock(&hub.terminals).open[&id].shows()), "{tool}");
         std::thread::scope(|threads| {
             let said = threads.spawn(move || say_in(hub, id, "hello"));
             until("it is typed", || (agent.file("keys") == "\x1b[200~hello \x1b[201~").then_some(()));
@@ -1108,12 +1108,12 @@ fn a_message_is_sent_also_when_the_terminal_gets_higher_meanwhile() {
             fs::write(agent.folder.join("go"), "").unwrap();
             assert_eq!(said.join().unwrap(), Ok(Value::Null), "{tool}");
         });
-        assert!(older(&lock(&hub.terminals).1[&id].shows()), "{tool}: older rows have come into sight");
+        assert!(older(&lock(&hub.terminals).open[&id].shows()), "{tool}: older rows have come into sight");
         until("it is sent", || (agent.file("sent") == "hello\n").then_some(()));
         assert_eq!(agent.keys(), "\x1b[200~hello \x1b[201~\r", "{tool}");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 #[test]
@@ -1134,12 +1134,12 @@ fn nothing_is_typed_where_something_else_stands_or_nothing_can() {
         let key = own.key(Lamp::Idle);
         own.press("1. first");
         until("it is typed", || (own.file("keys") == "1. first").then_some(()));
-        until("it is shown", || lock(&lock(&hub.terminals).1[&own.id].written).scroll.copy().windows(8).any(|shown| shown == b"1. first").then_some(()));
+        until("it is shown", || lock(&lock(&hub.terminals).open[&own.id].written).scroll.copy().windows(8).any(|shown| shown == b"1. first").then_some(()));
         assert_eq!(own.say(&key, "1. first"), no("unsent"), "{tool}");
         assert_eq!(own.keys(), "1. first", "{tool}");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// A list opens after the text was seen, and before Enter: also when it was seen well once.
@@ -1152,7 +1152,7 @@ fn enter_comes_with_the_last_look_at_the_screen() {
         agent.key(Lamp::Idle);
         let mut judged = true;
         let (id, file) = (agent.id, |name: &str| fs::write(agent.folder.join(name), "").unwrap());
-        let shows = |text: &str| until(text, || String::from_utf8_lossy(&lock(&lock(&hub.terminals).1[&id].written).scroll.copy()).contains(text).then_some(()));
+        let shows = |text: &str| until(text, || String::from_utf8_lossy(&lock(&lock(&hub.terminals).open[&id].written).scroll.copy()).contains(text).then_some(()));
         std::thread::scope(|threads| {
             let said = threads.spawn(move || say_in(hub, id, "hello"));
             until("it is typed", || (agent.file("keys") == "\x1b[200~hello \x1b[201~").then_some(()));
@@ -1178,8 +1178,8 @@ fn enter_comes_with_the_last_look_at_the_screen() {
         let keys = agent.keys();
         assert!(!judged || keys == "\x1b[200~hello \x1b[201~", "{tool}: Enter would install something: {keys:?}");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 #[test]
@@ -1222,7 +1222,7 @@ fn a_message_and_the_command_for_the_phone_do_not_mix() {
     until("one after the other", || (agent.file("keys") == "\x1b[200~hello \x1b[201~\r/remote-control").then_some(()));
     assert_eq!(agent.file("sent"), "hello\n", "the tool had taken that Enter before anything else was typed");
     assert_eq!(say_in(hub, id, "next"), Err(json!("taken")), "until the page has seen that the command stands alone");
-    until("the page sees it", || screen::typed_alone(&lock(&hub.terminals).1[&id].shows(), "/remote-control").then_some(()));
+    until("the page sees it", || screen::typed_alone(&lock(&hub.terminals).open[&id].shows(), "/remote-control").then_some(()));
     phone(Step::Enter).unwrap();
     assert_eq!(say_in(hub, id, "next"), Ok(Value::Null));
     until("each is sent by itself", || (agent.file("sent") == "hello\n/remote-control\nnext\n").then_some(()));
@@ -1237,12 +1237,12 @@ fn a_message_and_the_command_for_the_phone_do_not_mix() {
     until("it is taken back", || (agent.file("keys") == undone).then_some(()));
     assert_eq!(phone(Step::Undo), Err("notAlone"), "there is nothing to take back");
     phone(Step::Type).unwrap();
-    let saying = lock(&hub.terminals).1[&id].saying.clone();
+    let saying = lock(&hub.terminals).open[&id].saying.clone();
     *lock(&saying) = Instant::now().checked_sub(PHONE_DECIDES);
     assert_eq!((phone(Step::Undo), phone(Step::Enter)), (Err("notAlone"), Err("notAlone")));
     assert_eq!(agent.keys(), format!("{undone}/remote-control"));
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// It is tried after each look of the board. A try that asked for another look would go on without a rest.
@@ -1268,8 +1268,8 @@ fn a_first_message_that_has_to_wait_does_not_hurry_the_board() {
         // Not `keys`: a key would close the list, and then the message is typed.
         assert_eq!(agent.file("keys"), "", "a list to choose from stands there all the time");
     }
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 #[test]
@@ -1303,14 +1303,14 @@ fn the_first_message_waits_until_the_agent_does() {
     assert_eq!(busy.keys(), "", "never typed blind");
     assert_eq!(next(), json!({ "key": newer.key(Lamp::Idle), "id": newer.id, "why": "asking" }), "only after all the time");
     assert_eq!(newer.keys(), "");
-    assert_eq!(lock(&hub.terminals).1.len(), 5, "all of them stay open");
+    assert_eq!(lock(&hub.terminals).open.len(), 5, "all of them stay open");
 
     let open = |first: &str| call(&window, "open_here", json!({ "what": { "new": { "tool": "codex", "folder": place.base, "first": first } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
     assert_eq!(open(&"x".repeat(20_001)), Err(json!("tooLong")));
-    assert_eq!(lock(&hub.terminals).1.len(), 5, "before anything is started");
+    assert_eq!(lock(&hub.terminals).open.len(), 5, "before anything is started");
     let id = open(" \n").unwrap().as_u64().unwrap() as u32;
-    assert!(lock(&hub.terminals).1[&id].first.is_none(), "an empty box is no message");
+    assert!(lock(&hub.terminals).open[&id].first.is_none(), "an empty box is no message");
     assert!(unsent.try_recv().is_err());
-    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
-    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }

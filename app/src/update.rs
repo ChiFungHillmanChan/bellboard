@@ -95,7 +95,7 @@ pub async fn update_now<R: Runtime>(app: AppHandle<R>, end: bool) -> Result<(), 
     if busy(&app) {
         return Ok(()); // a second click
     }
-    let agreed: Vec<u32> = if end { lock(&hub.terminals).1.keys().copied().collect() } else { vec![] };
+    let agreed: Vec<u32> = if end { lock(&hub.terminals).open.keys().copied().collect() } else { vec![] };
     if others_run(&app, &agreed) {
         return Err("agentsRun");
     }
@@ -118,7 +118,7 @@ pub async fn update_now<R: Runtime>(app: AppHandle<R>, end: bool) -> Result<(), 
 
 /// Whether agents run in this window that the user has not agreed to end.
 fn others_run<R: Runtime>(app: &AppHandle<R>, agreed: &[u32]) -> bool {
-    lock(&app.state::<Hub>().terminals).1.keys().any(|id| !agreed.contains(id))
+    lock(&app.state::<Hub>().terminals).open.keys().any(|id| !agreed.contains(id))
 }
 
 /// From here on no agent can start in this window. Not when there are others than the user knows of.
@@ -126,7 +126,7 @@ pub(crate) fn leave<R: Runtime>(app: &AppHandle<R>, agreed: &[u32]) -> Result<()
     // A terminal that is being opened now looks at this before it is on the list, or is on it.
     let hub = app.state::<Hub>();
     let terminals = lock(&hub.terminals);
-    if terminals.1.keys().any(|id| !agreed.contains(id)) {
+    if terminals.open.keys().any(|id| !agreed.contains(id)) {
         return Err("agentsRun"); // one was started in the meantime
     }
     hub.leaving.store(true, Ordering::SeqCst);
