@@ -11,6 +11,7 @@ use bellboard_core::monitor::{Monitor, Terminal};
 use bellboard_core::others::{stamp, OtherTools, Stamp};
 use bellboard_core::procs::{running, AgentScanner};
 use bellboard_core::pty::{Pty, Start};
+use bellboard_core::scroll::Scroll;
 use bellboard_core::settings::SettingsStore;
 use bellboard_core::signals::Listener;
 use bellboard_core::single;
@@ -20,7 +21,7 @@ use bellboard_core::talk::{read_talk, Turn};
 use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, TOOLS};
 use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo};
 use bellboard_core::usage::Usage;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -65,10 +66,52 @@ const PAGE_ANSWERS: Duration = Duration::from_secs(4);
 /// A question that is still there this long after an answer did not get it, and may be answered again.
 const ANSWER_AGAIN: Duration = Duration::from_secs(3);
 
-/// What the program in a terminal has said about itself.
-type Listening = Arc<Mutex<Listener>>;
+/// For a tool to see that its terminal has another size, before it gets the old one back.
+const REDRAW: Duration = Duration::from_millis(100);
+
+/// What a terminal has written, and the page while it shows it. One lock for both: a page that begins
+/// to look gets everything once, first what was there and then what comes.
+#[derive(Default)]
+struct Written {
+    scroll: Scroll,
+    page: Option<Channel<InvokeResponseBody>>,
+}
+
+/// One terminal of this app. It goes on when the page does not show it, or is loaded again.
+struct Open {
+    pty: Pty,
+    terminal: Terminal,
+    /// What its program has said about itself.
+    listening: Arc<Mutex<Listener>>,
+    written: Arc<Mutex<Written>>,
+    size: (u16, u16),
+    tool: String,
+    folder: PathBuf,
+}
+
 /// The last number given, and what runs under each number.
-type Terminals = (u32, HashMap<u32, (Pty, Terminal, Listening)>);
+type Terminals = (u32, HashMap<u32, Open>);
+
+/// What the page has to know to show a terminal that it did not ask for.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalView {
+    id: u32,
+    /// The session that it goes on with.
+    key: Option<String>,
+    tool: String,
+    folder: String,
+    /// What it wrote is only right in a picture of the same size.
+    cols: u16,
+    rows: u16,
+}
+
+impl Open {
+    fn view(&self) -> TerminalView {
+        let ((cols, rows), folder) = (self.size, self.folder.to_string_lossy().into_owned());
+        TerminalView { id: self.terminal.id, key: self.terminal.key.clone(), tool: self.tool.clone(), folder, cols, rows }
+    }
+}
 
 struct Hub {
     settings: Mutex<SettingsStore>,
@@ -151,7 +194,7 @@ impl Hub {
     /// Whether this conversation is open somewhere now, with any account.
     fn is_open(&self, tool: &str, id: &str) -> bool {
         // One that was just started here may not be on the board yet, or not by its own id.
-        let here: Vec<u32> = lock(&self.terminals).1.values().filter(|(_, t, _)| t.key.as_ref().is_some_and(|key| accounts::is_conversation(key, tool, id))).map(|(_, t, _)| t.id).collect();
+        let here: Vec<u32> = lock(&self.terminals).1.values().map(|open| &open.terminal).filter(|t| t.key.as_ref().is_some_and(|key| accounts::is_conversation(key, tool, id))).map(|t| t.id).collect();
         let latest = lock(&self.latest);
         let sessions: Vec<_> = latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).filter(|s| s.tool == tool && s.session_id.is_some()).collect();
         // It has gone on to another conversation since.
@@ -229,15 +272,24 @@ enum What {
 
 /// Opens a terminal inside the window and returns its number.
 #[tauri::command(async)]
-fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u16, rows: u16, output: Channel<InvokeResponseBody>) -> Result<u32, &'static str> {
+fn open_here<R: Runtime>(app: AppHandle<R>, what: What, cols: u16, rows: u16, output: Channel<InvokeResponseBody>) -> Result<u32, &'static str> {
+    open(&app, what, cols, rows, Some(output))
+}
+
+/// Opens a terminal of this app and returns its number. `output`: the page that asked for it and
+/// shows it. Without one the app opens it by itself, and the page is told that it is there.
+fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output: Option<Channel<InvokeResponseBody>>) -> Result<u32, &'static str> {
+    let hub = app.state::<Hub>();
     let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
     let mut conversation = None;
     // `ours`: this app starts Claude Code itself, so its questions can come up here.
     // `record`: the file of a conversation that began with another account.
-    let (program, folder, args, record, key, ours, account) = match what {
+    let (tool, program, folder, args, record, key, ours, account) = match what {
         What::New { tool, folder, account, phone } => {
             let args = if phone && HAS_PHONE.contains(&tool.as_str()) { vec!["--remote-control".to_string()] } else { vec![] };
-            (find(&tool)?, hub.folder(&folder)?, args, None, None, tool == CLAUDE, hub.account_for(&tool, account.as_deref())?)
+            let (program, folder, account) = (find(&tool)?, hub.folder(&folder)?, hub.account_for(&tool, account.as_deref())?);
+            let ours = tool == CLAUDE;
+            (tool, program, folder, args, None, None, ours, account)
         }
         What::Continue { key, account } => {
             let s = hub.session_or_past(&key).ok_or("gone")?;
@@ -276,7 +328,7 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
                 _ => return Err("cannotContinue"),
             };
             let ours = s.tool == CLAUDE && words.first().is_none_or(|word| word != "attach");
-            (program, folder, words, record, Some(key), ours, account)
+            (s.tool.to_string(), program, folder, words, record, Some(key), ours, account)
         }
     };
     let programs = lock(&hub.programs).clone();
@@ -289,15 +341,22 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
     let settings = ours.then(|| hub.claude_settings(&account, &folder)).flatten();
     let files: Vec<(&str, &Path)> = [("--settings", &settings), ("--resume", &record)].into_iter().filter_map(|(word, file)| Some((word, file.as_deref()?))).collect();
     let start = Start { program: &program, files: &files, args: &args, variable: account.variable(), folder: &folder, cols, rows };
-    let listening = Listening::default();
-    let (listener, handle) = (listening.clone(), app.clone());
+    let by_itself = output.is_none();
+    let listening = Arc::new(Mutex::new(Listener::default()));
+    let written = Arc::new(Mutex::new(Written { page: output, ..Written::default() }));
+    let (listener, writes, handle) = (listening.clone(), written.clone(), app.clone());
     let on_output = Box::new(move |bytes: &[u8]| {
         let mut listener = lock(&listener);
         let before = listener.says();
         let answer = listener.hear(bytes);
         let changed = listener.says() != before;
         drop(listener);
-        let _ = output.send(InvokeResponseBody::Raw(bytes.to_vec()));
+        let mut written = lock(&writes);
+        written.scroll.push(bytes);
+        if let Some(page) = &written.page {
+            let _ = page.send(InvokeResponseBody::Raw(bytes.to_vec()));
+        }
+        drop(written);
         if changed {
             handle.state::<Hub>().refresh_now();
         }
@@ -312,35 +371,80 @@ fn open_here<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, what: What, cols: u
     });
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
     let terminal = Terminal { id, pid: pty.pid, account: Some(account.name.clone()), key, says: None };
+    let open = Open { pty, terminal, listening, written, size: (cols, rows), tool, folder };
+    let view = open.view();
     terminals.0 = id;
-    terminals.1.insert(id, (pty, terminal, listening));
+    terminals.1.insert(id, open);
     drop(terminals);
     if let Some(conversation) = conversation {
         lock(&hub.accounts).moved(&conversation, record.as_ref().map(|_| account.name.as_str()));
+    }
+    if by_itself {
+        let _ = app.emit("terminal-opened", view);
     }
     hub.refresh_now();
     Ok(id)
 }
 
+/// Every terminal of this app, for a page that has just loaded.
+#[tauri::command]
+fn terminals(hub: State<Hub>) -> Vec<TerminalView> {
+    let mut all: Vec<_> = lock(&hub.terminals).1.values().map(Open::view).collect();
+    all.sort_by_key(|view| view.id);
+    all
+}
+
+/// The page shows this terminal from now on: it gets all that is kept of what was written, as one
+/// piece, and then what comes. This and `terminal_detach` run in the order in which they are asked for.
+#[tauri::command]
+fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, output: Channel<InvokeResponseBody>) -> Result<(), &'static str> {
+    let terminals = lock(&hub.terminals);
+    let open = terminals.1.get(&id).ok_or("gone")?;
+    let mut written = lock(&open.written);
+    let _ = output.send(InvokeResponseBody::Raw(written.scroll.copy()));
+    written.page = Some(output);
+    if written.scroll.dropped() {
+        // The beginning is lost, so the tool has to draw its screen again. It does when its size changes.
+        open.pty.resize(open.size.0.saturating_sub(1), open.size.1);
+        std::thread::spawn(move || {
+            std::thread::sleep(REDRAW);
+            // Looked up again: the page may have given it another size by now.
+            if let Some(open) = lock(&app.state::<Hub>().terminals).1.get(&id) {
+                open.pty.resize(open.size.0, open.size.1);
+            }
+        });
+    }
+    Ok(())
+}
+
+/// The page does not show this terminal any more.
+#[tauri::command]
+fn terminal_detach(hub: State<Hub>, id: u32) {
+    if let Some(open) = lock(&hub.terminals).1.get(&id) {
+        lock(&open.written).page = None;
+    }
+}
+
 #[tauri::command]
 fn terminal_type(hub: State<Hub>, id: u32, text: &str) {
-    if let Some((pty, _, listening)) = lock(&hub.terminals).1.get(&id) {
-        let _ = pty.write(text.as_bytes());
-        lock(listening).typed(text);
+    if let Some(open) = lock(&hub.terminals).1.get(&id) {
+        let _ = open.pty.write(text.as_bytes());
+        lock(&open.listening).typed(text);
     }
 }
 
 #[tauri::command]
 fn terminal_size(hub: State<Hub>, id: u32, cols: u16, rows: u16) {
-    if let Some((pty, ..)) = lock(&hub.terminals).1.get(&id) {
-        pty.resize(cols, rows);
+    if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
+        open.size = (cols, rows);
+        open.pty.resize(cols, rows);
     }
 }
 
 #[tauri::command]
 fn terminal_close(hub: State<Hub>, id: u32) {
-    if let Some((pty, ..)) = lock(&hub.terminals).1.get(&id) {
-        pty.close();
+    if let Some(open) = lock(&hub.terminals).1.get(&id) {
+        open.pty.close();
     }
 }
 
@@ -423,7 +527,7 @@ fn to_phone(hub: State<Hub>, key: &str, step: Step) -> Result<(), &'static str> 
     let s = hub.session(key).filter(|s| HAS_PHONE.contains(&s.tool)).ok_or("gone")?;
     let id = s.terminal.ok_or("gone")?;
     // The board can be some seconds old; what the program reports itself is not.
-    let says = lock(&hub.terminals).1.get(&id).and_then(|(.., listening)| lock(listening).says());
+    let says = lock(&hub.terminals).1.get(&id).and_then(|open| lock(&open.listening).says());
     let busy = s.lamp() != Lamp::Idle || says.is_some_and(|says| !matches!(says.state, Said::Idle | Said::Done));
     match step {
         Step::Undo => terminal_type(hub, id, &"\x7f".repeat(COMMAND.len())),
@@ -448,9 +552,9 @@ fn answer(hub: State<Hub>, key: &str, ask: &str, choice: u8) -> Result<(), &'sta
         _ => return Err("gone"),
     };
     let terminals = lock(&hub.terminals);
-    let (pty, ..) = s.terminal.and_then(|id| terminals.1.get(&id)).ok_or("gone")?;
+    let open = s.terminal.and_then(|id| terminals.1.get(&id)).ok_or("gone")?;
     hub.answer_once(ask.to_string())?;
-    pty.write(keys.as_bytes()).map_err(|_| "failed")?;
+    open.pty.write(keys.as_bytes()).map_err(|_| "failed")?;
     hub.refresh_now();
     Ok(())
 }
@@ -461,14 +565,14 @@ fn answer(hub: State<Hub>, key: &str, ask: &str, choice: u8) -> Result<(), &'sta
 fn pick(hub: State<Hub>, key: &str, number: u64, choice: u8) -> Result<(), &'static str> {
     let s = hub.session(key).filter(|s| s.tool == CODEX && (1..=9).contains(&choice)).ok_or("gone")?;
     let terminals = lock(&hub.terminals);
-    let (id, (pty, _, listening)) = s.terminal.and_then(|id| Some((id, terminals.1.get(&id)?))).ok_or("gone")?;
-    if !lock(listening).says().is_some_and(|says| says.state == Said::Blocked && says.number == number) {
+    let (id, open) = s.terminal.and_then(|id| Some((id, terminals.1.get(&id)?))).ok_or("gone")?;
+    if !lock(&open.listening).says().is_some_and(|says| says.state == Said::Blocked && says.number == number) {
         return Err("gone");
     }
     hub.answer_once(format!("{id}:{number}"))?;
     let key = choice.to_string();
-    pty.write(key.as_bytes()).map_err(|_| "failed")?;
-    lock(listening).typed(&key);
+    open.pty.write(key.as_bytes()).map_err(|_| "failed")?;
+    lock(&open.listening).typed(&key);
     hub.refresh_now();
     Ok(())
 }
@@ -521,7 +625,7 @@ fn bring_up<R: Runtime>(app: &AppHandle<R>, key: Option<&str>) {
 
 fn end_terminals<R: Runtime>(app: &AppHandle<R>) {
     let hub = app.state::<Hub>();
-    lock(&hub.terminals).1.values().for_each(|(pty, ..)| pty.close());
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     for _ in 0..30 {
         if lock(&hub.terminals).1.is_empty() {
             break;
@@ -554,6 +658,8 @@ fn ask_page<R: Runtime>(app: &AppHandle<R>, event: &str, about: impl serde::Seri
         let hub = app.state::<Hub>();
         if hub.heard.load(Ordering::SeqCst) < number {
             *lock(&hub.page) = None;
+            // The new page asks for the terminal that it shows, and nobody reads what goes to the old one.
+            lock(&hub.terminals).1.values().for_each(|open| lock(&open.written).page = None);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.reload();
             }
@@ -620,6 +726,40 @@ fn installed(hub: &Hub) -> Vec<ToolInfo> {
     TOOLS.iter().map(|t| ToolInfo { id: t.id, name: t.name, installed: hub.program(t.id).is_some() }).collect()
 }
 
+/// `BELLBOARD_OPEN=<file>`: agents to open at the start, without a click. `tests/cost.mjs` measures the
+/// app like that. The file is a list of `{ "what": …, "show": true }`; the page shows one with `show`.
+fn open_asked<R: Runtime>(app: &AppHandle<R>, file: &Path) {
+    #[derive(Deserialize)]
+    struct Asked {
+        what: What,
+        #[serde(default)]
+        show: bool,
+    }
+    let list: Vec<Asked> = std::fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    for Asked { what, show } in list {
+        let Some(id) = open(app, what, 100, 30, None).ok().filter(|_| show) else { continue };
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let hub = app.state::<Hub>();
+            let key = || {
+                let latest = lock(&hub.latest);
+                let mut sessions = latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions);
+                sessions.find(|s| s.terminal == Some(id)).map(|s| s.key.clone())
+            };
+            // The page has started, and hears of the new agent a moment later than this app.
+            let ready = || lock(&hub.page).is_some() && key().is_some();
+            for _ in 0..60 {
+                let was_ready = ready();
+                std::thread::sleep(Duration::from_millis(500));
+                if let Some(key) = key().filter(|_| was_ready) {
+                    let _ = app.emit("go-to", key);
+                    return;
+                }
+            }
+        });
+    }
+}
+
 /// The slow, supported sources, away from the once-a-second refresh.
 fn look_around<R: Runtime>(app: AppHandle<R>) {
     let hub = app.state::<Hub>();
@@ -646,6 +786,9 @@ fn look_around<R: Runtime>(app: AppHandle<R>) {
     };
     if ask_shell() {
         look();
+    }
+    if let Some(file) = env_path("BELLBOARD_OPEN") {
+        open_asked(&app, &file);
     }
     // Not before it is known which folders the accounts have.
     let handle = app.clone();
@@ -679,7 +822,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
             let tools = lock(&hub.tools).clone();
             let mut terminals: Vec<Terminal> = {
                 let open = lock(&hub.terminals);
-                open.1.values().map(|(_, t, listening)| Terminal { says: lock(listening).says(), ..t.clone() }).collect()
+                open.1.values().map(|open| Terminal { says: lock(&open.listening).says(), ..open.terminal.clone() }).collect()
             };
             terminals.sort_by_key(|t| t.id);
             monitor.folder = hub.account(CLAUDE, "").map(|a| a.folder.to_string_lossy().into_owned()).unwrap_or_default();
@@ -842,6 +985,9 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             set_settings,
             launch,
             open_here,
+            terminals,
+            terminal_attach,
+            terminal_detach,
             terminal_type,
             terminal_size,
             terminal_close,

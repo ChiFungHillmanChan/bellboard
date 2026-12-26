@@ -40,6 +40,58 @@ printf '\033]7501;state=working:app=codex\033\\'
 sleep 60
 "#;
 
+/// Counts to 200 and then says back what is typed. In a folder with the name "flood" it writes more
+/// than a terminal keeps, and then its size each time that changes, as a tool draws its screen again.
+const COUNTING_STAND_IN: &str = r#"#!/bin/sh
+case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; esac
+stty -echo
+echo "{\"pid\":$$,\"sessionId\":\"s$$\",\"cwd\":\"$PWD\",\"status\":\"busy\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+case "$PWD" in */flood)
+	trap 'echo "size $(stty size)"' WINCH
+	dd if=/dev/zero bs=600000 count=1 2>/dev/null | tr '\0' x
+	echo flooded
+	while :; do sleep 0.05; done ;;
+esac
+i=0
+while [ $i -lt 200 ]; do i=$((i + 1)); echo "<$i>"; sleep 0.01; done
+while read -r word; do echo "<$word>"; done
+"#;
+
+/// Which programs are started, and in which folders they look, is in the environment. That is one for
+/// all tests of this program, so those that start something wait for each other.
+static ALONE: Mutex<()> = Mutex::new(());
+
+struct Place {
+    base: PathBuf,
+    _dir: tempfile::TempDir,
+    _alone: MutexGuard<'static, ()>,
+}
+
+/// An empty home with stand-ins for the tools. The user's own tools must never start here: Codex is
+/// found by its name, as the real one is, and the app asks the login shell for the PATH, so that is a
+/// stand-in too.
+fn place(claude: &str) -> Place {
+    let alone = lock(&ALONE);
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    for folder in ["config/sessions", "bin", "codex", "home"] {
+        fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    let path = format!("{}:/usr/bin:/bin", base.join("bin").display());
+    // Its start-up files name other folders than this app was told. Those must not win.
+    let shell = format!("#!/bin/sh\nexport PATH='{path}' CLAUDE_CONFIG_DIR='{0}' CODEX_HOME='{0}'\nshift\nexec /bin/sh -c \"$@\"\n", base.join("wrong").display());
+    for (name, text) in [("claude", claude), ("bin/codex", CODEX_STAND_IN), ("bin/zsh", &shell)] {
+        fs::write(base.join(name), text).unwrap();
+        std::process::Command::new("/bin/chmod").arg("+x").arg(base.join(name)).status().unwrap();
+    }
+    std::env::remove_var("BELLBOARD_OPEN");
+    std::env::set_var("PATH", &path);
+    for (name, value) in [("CLAUDE_CONFIG_DIR", "config"), ("BELLBOARD_CLAUDE", "claude"), ("BELLBOARD_DATA_DIR", "data"), ("CODEX_HOME", "codex"), ("HOME", "home"), ("SHELL", "bin/zsh")] {
+        std::env::set_var(name, base.join(value));
+    }
+    Place { base, _dir: dir, _alone: alone }
+}
+
 fn call(window: &WebviewWindow<MockRuntime>, command: &str, body: Value) -> Result<Value, Value> {
     let url = if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" };
     let request = InvokeRequest {
@@ -127,33 +179,10 @@ fn the_menu_of_the_icon_leads_to_the_settings() {
 
 #[test]
 fn open_answer_and_stop() {
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
-    let (config, work, claude) = (base.join("config"), base.join("my work"), base.join("claude"));
-    fs::create_dir_all(config.join("sessions")).unwrap();
+    let place = place(CLAUDE_STAND_IN);
+    let base = &place.base;
+    let (config, work) = (base.join("config"), base.join("my work"));
     fs::create_dir_all(&work).unwrap();
-    fs::write(&claude, CLAUDE_STAND_IN).unwrap();
-    std::process::Command::new("chmod").arg("+x").arg(&claude).status().unwrap();
-    // The only test in this program that sets these or starts something, so nothing else reads them
-    // at the same time.
-    // Codex is found by its name, as the real one is. The user's own tools must never start here:
-    // the app asks the login shell for the PATH, so that is a stand-in too, and so is the home.
-    let bin = base.join("bin");
-    for dir in ["bin", "codex", "home"] {
-        fs::create_dir_all(base.join(dir)).unwrap();
-    }
-    let path = format!("{}:/usr/bin:/bin", bin.display());
-    // Its start-up files name other folders than this app was told. Those must not win.
-    let wrong = base.join("wrong");
-    let shell = format!("#!/bin/sh\nexport PATH='{path}' CLAUDE_CONFIG_DIR='{0}' CODEX_HOME='{0}'\nshift\nexec /bin/sh -c \"$@\"\n", wrong.display());
-    for (name, text) in [("codex", CODEX_STAND_IN), ("zsh", &shell)] {
-        fs::write(bin.join(name), text).unwrap();
-        std::process::Command::new("chmod").arg("+x").arg(bin.join(name)).status().unwrap();
-    }
-    std::env::set_var("PATH", &path);
-    for (name, value) in [("CLAUDE_CONFIG_DIR", &config), ("BELLBOARD_CLAUDE", &claude), ("BELLBOARD_DATA_DIR", &base.join("data")), ("CODEX_HOME", &base.join("codex")), ("HOME", &base.join("home")), ("SHELL", &bin.join("zsh"))] {
-        std::env::set_var(name, value);
-    }
     let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
     start(&mut app).unwrap();
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
@@ -171,7 +200,7 @@ fn open_answer_and_stop() {
 
     let s = until("the question is on the board", || find("claude:s1").filter(|s| s["ask"]["id"] == "t1" && s["terminal"] == id));
     assert_eq!(s["ask"]["questions"][0]["choices"][1]["label"], "Green");
-    assert!(!wrong.exists(), "the usual account is the one that this app shows");
+    assert!(!base.join("wrong").exists(), "the usual account is the one that this app shows");
     assert_eq!(s["cwd"], json!(work), "it runs in the chosen folder");
     let answer = |ask: &str, choice: u8| call(&window, "answer", json!({ "key": "claude:s1", "ask": ask, "choice": choice }));
     until("it reads its keys", || config.join("args").exists().then_some(()));
@@ -227,7 +256,7 @@ fn open_answer_and_stop() {
 
     // A tool that reports its state lights up at once, and a number goes to that question only.
     call(&window, "set_settings", json!({ "patch": { "refreshMs": 5000 } })).unwrap();
-    assert_eq!(app.state::<Hub>().program("codex"), Some(bin.join("codex")), "never the real one");
+    assert_eq!(app.state::<Hub>().program("codex"), Some(base.join("bin/codex")), "never the real one");
     let id = open(json!({ "new": { "tool": "codex", "folder": work } })).unwrap();
     let codex = || {
         let state = call(&window, "get_state", json!({})).unwrap();
@@ -376,13 +405,107 @@ fn open_answer_and_stop() {
     assert!(!may_quit(app.handle()));
     until("the page is given up", || lock(&app.state::<Hub>().page).is_none().then_some(()));
     assert!(may_quit(app.handle()));
+    until("nothing is sent to the page that is gone", || lock(&hub.terminals).1.values().all(|open| lock(&open.written).page.is_none()).then_some(()));
 
     // Closing the window. Without a page nobody could be asked, so it just closes.
-    lock(&app.state::<Hub>().terminals).1.values().for_each(|(pty, ..)| pty.close());
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", nothing_runs);
     assert!(close_asked(app.handle()));
     call(&window, "page_language", json!({ "zh": true })).unwrap();
     assert!(!close_asked(app.handle()), "the page asks first");
     call(&window, "set_settings", json!({ "patch": { "onClose": "quit" } })).unwrap();
     assert!(close_asked(app.handle()));
+}
+
+#[test]
+fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
+    let place = place(COUNTING_STAND_IN);
+    let new = |name: &str| {
+        let folder = place.base.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        json!({ "new": { "tool": "claude", "folder": folder } })
+    };
+    let view = |id: u32, name: &str| json!({ "id": id, "key": null, "tool": "claude", "folder": place.base.join(name), "cols": 100, "rows": 30 });
+    let list = place.base.join("open.json");
+    fs::write(&list, json!([{ "what": new("one") }, { "what": new("two"), "show": true }]).to_string()).unwrap();
+    std::env::set_var("BELLBOARD_OPEN", &list);
+    let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
+    let heard = |event: &str| {
+        let (send, heard) = channel();
+        app.listen_any(event, move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
+        move || heard.recv_timeout(Duration::from_secs(20)).ok()
+    };
+    let (opened, went) = (heard("terminal-opened"), heard("go-to"));
+    start(&mut app).unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    let hub = app.state::<Hub>();
+    let nothing_runs = || lock(&hub.terminals).1.is_empty().then_some(());
+
+    // Asked for from outside: opened after the first look around, and one of them shown.
+    assert_eq!((opened(), opened()), (Some(view(1, "one")), Some(view(2, "two"))));
+    assert_eq!(call(&window, "terminals", json!({})), Ok(json!([view(1, "one"), view(2, "two")])));
+    call(&window, "page_language", json!({ "zh": false })).unwrap();
+    let shown = went().expect("the page is told to show it");
+    let latest = lock(&hub.latest).0.clone().unwrap();
+    let on_board = latest.groups.iter().flat_map(|g| &g.sessions).find(|s| shown == json!(s.key)).expect("it is on the board");
+    assert_eq!(on_board.terminal, Some(2));
+
+    // Opened by the app: nobody looks, and everything is kept.
+    let written = |id: u32| lock(&lock(&hub.terminals).1[&id].written).scroll.copy();
+    let open_one = |name: &str| open(app.handle(), serde_json::from_value(new(name)).unwrap(), 100, 30, None);
+    let id = open_one("three").unwrap();
+    assert_eq!(opened(), Some(view(id, "three")));
+    let look = || {
+        let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let pieces = seen.clone();
+        let output = Channel::new(move |body| {
+            let InvokeResponseBody::Raw(bytes) = body else { panic!("not bytes") };
+            lock(&pieces).push(bytes);
+            Ok(())
+        });
+        (output, seen)
+    };
+    let text = |seen: &Mutex<Vec<Vec<u8>>>| String::from_utf8(lock(seen).concat()).unwrap();
+    let attach = |id: u32, output| terminal_attach(app.handle().clone(), app.state(), id, output);
+    let say = |id: u32, word: &str| call(&window, "terminal_type", json!({ "id": id, "text": format!("{word}\n") })).unwrap();
+    let counted: String = (1..=200).map(|i| format!("<{i}>\r\n")).collect();
+    until("it has begun to count", || (written(id).len() > 50).then_some(()));
+    let (output, first) = look();
+    assert_eq!(attach(id, output), Ok(()));
+    let there = lock(&first)[0].len();
+    assert!(there > 50 && there < counted.len(), "in the middle of it: {there}");
+    until("it has counted to the end", || (text(&first).len() >= counted.len()).then_some(()));
+    assert_eq!(text(&first), counted, "nothing twice and nothing lost");
+
+    call(&window, "terminal_detach", json!({ "id": id })).unwrap();
+    say(id, "unseen");
+    until("it is kept", || written(id).ends_with(b"<unseen>\r\n").then_some(()));
+    assert_eq!(text(&first), counted, "nobody looks");
+    let (output, second) = look();
+    attach(id, output).unwrap();
+    assert_eq!(text(&second), format!("{counted}<unseen>\r\n"), "all of it, at once");
+    say(id, "seen");
+    until("it goes on", || text(&second).ends_with("<seen>\r\n").then_some(()));
+    assert_eq!((text(&second), text(&first)), (format!("{counted}<unseen>\r\n<seen>\r\n"), counted));
+    assert_eq!(call(&window, "terminal_attach", json!({ "id": 99, "output": "__CHANNEL__:7" })), Err(json!("gone")));
+
+    // More than is kept: the tool is made to draw its screen again, and the size stays what it was.
+    let id = open_one("flood").unwrap();
+    assert_eq!(opened(), Some(view(id, "flood")));
+    until("it has written a lot", || written(id).ends_with(b"flooded\r\n").then_some(()));
+    let (output, seen) = look();
+    attach(id, output).unwrap();
+    until("it draws again", || text(&seen).ends_with("size 30 100\r\n").then_some(()));
+    call(&window, "terminal_size", json!({ "id": id, "cols": 90, "rows": 20 })).unwrap();
+    until("it has its new size", || text(&seen).ends_with("size 20 90\r\n").then_some(()));
+    let views = call(&window, "terminals", json!({})).unwrap();
+    assert_eq!((&views[3]["cols"], &views[3]["rows"]), (&json!(90), &json!(20)));
+
+    // The page that asks for one gets its output from the start, and needs no news of it.
+    call(&window, "open_here", json!({ "what": new("four"), "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap();
+    assert_eq!(open_one("five"), Ok(6));
+    assert_eq!(opened(), Some(view(6, "five")), "not the one before it");
+    assert!(lock(&lock(&hub.terminals).1[&5].written).page.is_some());
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", nothing_runs);
 }
