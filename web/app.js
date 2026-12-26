@@ -617,11 +617,17 @@ function renderUsage() {
 const bar = document.querySelector(".bar");
 let fitted = ""; // what stood in the bar when its words were chosen
 /** The button in the bar says in full what it opens, where nothing else there has to give way for that. How wide the
- *  words are depends on the font, so they are tried. */
-function fitNew() {
+ *  words are depends on the font, so they are tried. `inFrame`: the page is about to be drawn with this size. */
+function fitNew(inFrame = false) {
   const now = JSON.stringify([innerWidth, lang, $("counts").textContent, $("usage").textContent, Boolean(newer)]);
   if (now === fitted) return;
   fitted = now;
+  // Until the page is drawn the window can be small again. `sizes` tells only of another size than in the last frame,
+  // and that is none: begun anew, it tells of the next frame in any case.
+  if (!inFrame) {
+    sizes.unobserve(bar);
+    sizes.observe(bar);
+  }
   const node = bar.querySelector("[data-new]");
   /** Where Settings begins, and how wide each account is that can be seen. */
   const others = (words) => {
@@ -633,7 +639,8 @@ function fitNew() {
   const [short, long] = [others("newAgent"), others("tabs.add")];
   if (short.length !== long.length || short.some((at, i) => Math.abs(at - long[i]) > 0.05)) put(node, t("newAgent"));
 }
-new ResizeObserver(fitNew).observe(bar);
+const sizes = new ResizeObserver(() => fitNew(true));
+sizes.observe(bar);
 
 /** Claude Code can go on with a conversation with another account. The others have no way to. */
 function renderSideAccount(s) {

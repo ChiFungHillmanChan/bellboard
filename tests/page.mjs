@@ -404,6 +404,20 @@ try {
         assert.equal((await bar([short, long])).words, expected, `at ${width}`);
       }
     }
+    // The window gets wide and small again between two frames, and in between the page draws its board anew. The next
+    // frame has the width of the last one, so nothing in the page hears of a change. This is that, in one step.
+    for (const [lang, [short, long]] of Object.entries(TEXTS)) {
+      await run(`settings.lang = "${lang}"; push()`);
+      await resize(560);
+      await until(async () => assert.equal((await bar([short, long])).words, short));
+      const words = await run(`const words = () => $$(".bar [data-new]")[0].textContent, small = Object.getOwnPropertyDescriptor(window, "innerWidth");
+        await new Promise(requestAnimationFrame);
+        document.body.style.width = "1700px"; Object.defineProperty(window, "innerWidth", { ...small, get: () => 1700 }); push();
+        const wide = words(); document.body.style.width = ""; Object.defineProperty(window, "innerWidth", small);
+        for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+        return [wide, words()]`);
+      assert.deepEqual(words, [long, short], "wide, and small again");
+    }
     // And only the mark on Settings, which takes a little room too.
     await run(`settings.lang = "en"; madeAccounts = of(3); push()`);
     let gaveWay = 0;
