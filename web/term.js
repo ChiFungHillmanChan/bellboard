@@ -175,7 +175,7 @@ function detach(id, entry) {
 async function leave(id, entry, output) {
   const sent = await invoke("terminal_detach", { id }).catch(() => 0);
   // A long piece takes a longer way than this answer. One that is lost must not hold up the next picture.
-  for (let i = 0; i < 50 && output.heard < sent; i++) await new Promise((done) => setTimeout(done, 20));
+  for (let i = 0; i < 100 && output.heard < sent; i++) await new Promise((done) => setTimeout(done, 20));
   await new Promise((done) => entry.term.write("", done));
   entry.answers = false;
   output.take = () => {}; // whatever still comes is in the next picture too
