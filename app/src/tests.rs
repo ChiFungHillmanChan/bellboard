@@ -144,6 +144,18 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 done
 "#;
 
+/// Writes what the test puts into the file "ask", in one piece, and keeps all that it reads. In a folder
+/// whose name begins with "last" it says something and ends.
+const ASKING_STAND_IN: &str = r#"#!/bin/sh
+case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; esac
+case "$PWD" in */last*) printf 'last words of %s' "${PWD##*/}"; exit ;; esac
+stty -icanon -echo min 0 time 1
+while :; do
+	dd bs=4096 count=1 2>/dev/null >> heard
+	[ -e ask ] && mv ask asked && cat asked
+done
+"#;
+
 /// Which programs are started, and in which folders they look, is in the environment. That is one for
 /// all tests of this program, so those that start something wait for each other.
 static ALONE: Mutex<()> = Mutex::new(());
@@ -546,22 +558,12 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     let open_one = |name: &str| open(app.handle(), serde_json::from_value(new(name)).unwrap(), 100, 30, None);
     let id = open_one("three").unwrap();
     assert_eq!(opened(), Some(view(id, "three")));
-    let look = || {
-        let seen = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-        let pieces = seen.clone();
-        let output = Channel::new(move |body| {
-            let InvokeResponseBody::Raw(bytes) = body else { panic!("not bytes") };
-            lock(&pieces).push(bytes);
-            Ok(())
-        });
-        (output, seen)
-    };
     let text = |seen: &Mutex<Vec<Vec<u8>>>| String::from_utf8(lock(seen).concat()).unwrap();
     let attach = |id: u32, output| terminal_attach(app.handle().clone(), app.state(), id, output);
     let say = |id: u32, word: &str| call(&window, "terminal_type", json!({ "id": id, "text": format!("{word}\n") })).unwrap();
     let counted: String = (1..=200).map(|i| format!("<{i}>\r\n")).collect();
     until("it has begun to count", || (written(id).len() > 50).then_some(()));
-    let (output, first) = look();
+    let (output, first) = page();
     assert_eq!(attach(id, output), Ok(()));
     let there = lock(&first)[0].len();
     assert!(there > 50 && there < counted.len(), "in the middle of it: {there}");
@@ -572,7 +574,7 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     say(id, "unseen");
     until("it is kept", || written(id).ends_with(b"<unseen>\r\n").then_some(()));
     assert_eq!(text(&first), counted, "nobody looks");
-    let (output, second) = look();
+    let (output, second) = page();
     attach(id, output).unwrap();
     assert_eq!(text(&second), format!("{counted}<unseen>\r\n"), "all of it, at once");
     say(id, "seen");
@@ -584,7 +586,7 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     let id = open_one("flood").unwrap();
     assert_eq!(opened(), Some(view(id, "flood")));
     until("it has written a lot", || written(id).ends_with(b"flooded\r\n").then_some(()));
-    let (output, seen) = look();
+    let (output, seen) = page();
     let sized = || lock(&lock(&hub.terminals).1[&id].written).sized.is_some();
     assert!(!sized());
     attach(id, output).unwrap();
@@ -607,14 +609,129 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     until("all have ended", nothing_runs);
 }
 
+/// The app, and its window without a page.
+fn started() -> (App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
+    start(&mut app).unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    (app, window)
+}
+
 /// The app with two tools that one can type to.
 fn typing() -> (Place, App<MockRuntime>, WebviewWindow<MockRuntime>) {
     let place = place(TYPING_STAND_IN);
     fs::write(place.base.join("bin/codex"), TYPING_STAND_IN).unwrap();
-    let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
-    start(&mut app).unwrap();
-    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    let (app, window) = started();
     (place, app, window)
+}
+
+type Pieces = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// A page that looks at a terminal, and the pieces that it has got.
+fn page() -> (Channel<InvokeResponseBody>, Pieces) {
+    let seen = Pieces::default();
+    let pieces = seen.clone();
+    let output = Channel::new(move |body| {
+        let InvokeResponseBody::Raw(bytes) = body else { panic!("not bytes") };
+        lock(&pieces).push(bytes);
+        Ok(())
+    });
+    (output, seen)
+}
+
+/// What a tool asks its terminal is answered by the page while it shows the terminal, and else by the app.
+/// Each question gets one answer: the tool would take a second one for keys.
+#[test]
+fn the_app_answers_a_terminal_while_no_page_looks() {
+    let place = place(ASKING_STAND_IN);
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    let agent = Agent::new(&window, &place, "claude", "asks", None);
+    // One piece after another: the tool takes the next one once the test has seen the last.
+    let write = |text: &str| {
+        fs::write(agent.folder.join("next"), text).unwrap();
+        fs::rename(agent.folder.join("next"), agent.folder.join("ask")).unwrap();
+        until("it is written", || lock(&lock(&hub.terminals).1[&agent.id].written).scroll.copy().ends_with(text.as_bytes()).then_some(()));
+    };
+    let mut heard = String::new();
+    let mut hears = |more: &str, why: &str| {
+        heard += more;
+        until(why, || (agent.file("heard").len() >= heard.len()).then_some(()));
+        std::thread::sleep(Duration::from_millis(300)); // for a second answer, if there is one
+        assert_eq!(agent.file("heard"), heard, "{why}");
+    };
+    let attach = |output| terminal_attach(app.handle().clone(), app.state(), agent.id, output);
+
+    write("\x1b[2J\x1b[7;5Hhello\x1b[6n");
+    hears("\x1b[7;10R", "the place after the move that came in the same piece");
+    write("\x1b[3;3H\x1b[6n\x1b[9;9H一\x1b[6n\x1b[20;20H");
+    hears("\x1b[3;3R\x1b[9;11R", "each at the place where the cursor stood then");
+    write("\x1b[c\x1b[>c\x1b]10;?\x07\x1b]11;?\x1b\\\x1b[?1004h");
+    hears("\x1b[?1;2c\x1b[>0;276;0c\x1b]10;rgb:f2f2/f2f2/f7f7\x1b\\\x1b]11;rgb:1c1c/1c1c/1e1e\x1b\\\x1b[O", "all the others");
+    write("\x1b[5;5H\x1b[");
+    hears("", "that is only half of a question");
+    write("6n");
+    hears("\x1b[5;5R", "the rest of it");
+
+    let (output, seen) = page();
+    attach(output).unwrap();
+    write("\x1b[6n\x1b[c\x1b[?1004h");
+    write("\x1b[");
+    hears("", "the page answers, and there is none here that does");
+    let pieces = lock(&seen).len();
+    assert!(lock(&seen)[1..].concat() == b"\x1b[6n\x1b[c\x1b[?1004h\x1b[");
+    assert_eq!(call(&window, "terminal_detach", json!({ "id": agent.id })), Ok(json!(pieces)), "how many it has to wait for");
+    write("6n");
+    hears("\x1b[5;5R", "the page has only half of this one");
+    write("\x1b[2;2H\x1b[6n");
+    hears("\x1b[2;2R", "the app again");
+    assert_eq!(lock(&seen).len(), pieces);
+
+    // The page gets the end of this one, and the whole of it with what was there before.
+    write("\x1b[4;4H\x1b[");
+    let (output, seen) = page();
+    attach(output).unwrap();
+    write("6n");
+    hears("", "this one is for the page");
+    assert!(lock(&seen).concat().ends_with(b"\x1b[4;4H\x1b[6n"));
+    assert!(hub.with_terminal(agent.id, |open| open.size) == Ok((100, 30)));
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+#[test]
+fn the_last_words_of_a_terminal_are_kept() {
+    let place = place(ASKING_STAND_IN);
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    let end = |name: &str| {
+        let agent = Agent::new(&window, &place, "claude", name, None);
+        until("it has ended", || (!lock(&hub.terminals).1.contains_key(&agent.id)).then_some(()));
+        agent.id
+    };
+    let words = |id: u32| {
+        let (output, seen) = page();
+        terminal_attach(app.handle().clone(), app.state(), id, output)?;
+        let pieces = lock(&seen).clone();
+        assert_eq!(pieces.len(), 1);
+        Ok::<_, &str>(String::from_utf8(pieces.concat()).unwrap())
+    };
+    let first = end("last-0");
+    assert_eq!(words(first).as_deref(), Ok("last words of last-0"));
+    assert_eq!(words(first).as_deref(), Ok("last words of last-0"), "a page that is loaded again gets them too");
+    assert_eq!(call(&window, "terminals", json!({})), Ok(json!([])), "it is no terminal any more");
+    assert_eq!(call(&window, "terminal_detach", json!({ "id": first })), Ok(json!(0)));
+    call(&window, "terminal_close", json!({ "id": first })).unwrap();
+    assert_eq!(words(first), Err("gone"), "nobody wants them any more");
+
+    let ids: Vec<u32> = (1..=9).map(|n| end(&format!("last-{n}"))).collect();
+    assert_eq!(words(ids[0]), Err("gone"), "the ninth has pushed it out");
+    for (n, id) in ids.iter().enumerate().skip(1) {
+        assert_eq!(words(*id), Ok(format!("last words of last-{}", n + 1)));
+    }
+    let kept = lock(&hub.terminals).2.iter().map(|(id, written)| (*id, lock(written).screen.rows())).collect::<Vec<_>>();
+    assert_eq!(kept.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ids[1..]);
+    assert_eq!((kept[7].1.len(), kept[7].1[0].as_str()), (30, "last words of last-9"), "its picture too, in the size that it had");
 }
 
 /// How a message ended, and what the terminal showed at that moment: a test that fails names both.
@@ -1033,7 +1150,7 @@ fn one_look_in_the_middle_of_a_drawing_is_not_believed() {
 #[test]
 fn rows_are_compared_only_while_the_terminal_keeps_its_size() {
     let look = Instant::now() + Duration::from_secs(60);
-    let compares = |sized| Written { scroll: Scroll::default(), screen: Screen::new(100, 30), page: None, sized }.compares_with(look);
+    let compares = |sized| Written { sized, ..Written::new(100, 30, None) }.compares_with(look);
     let ms = Duration::from_millis;
     assert!(compares(None) && compares(Some(look - ms(500))));
     assert!(!compares(Some(look - ms(499))) && !compares(Some(look + ms(1))), "its tool may still draw, and after the look too");

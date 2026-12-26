@@ -11,6 +11,7 @@ use bellboard_core::monitor::{Monitor, Terminal};
 use bellboard_core::others::{stamp, OtherTools, Stamp};
 use bellboard_core::procs::{running, AgentScanner};
 use bellboard_core::pty::{Pty, Start};
+use bellboard_core::queries::{self, Queries};
 use bellboard_core::screen::{self, Screen};
 use bellboard_core::scroll::Scroll;
 use bellboard_core::settings::SettingsStore;
@@ -24,7 +25,7 @@ use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Setti
 use bellboard_core::usage::Usage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -85,17 +86,61 @@ const PHONE_DECIDES: Duration = Duration::from_secs(6);
 /// For a new agent to wait for its first message. The user may have to trust the folder before.
 const FIRST_WAITS: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 90 });
 
+/// How many of the terminals that have ended keep their last words: those that ended last.
+const LAST_WORDS: usize = 8;
+
+/// A page that shows a terminal, and how many pieces of the output have gone to it.
+struct Page {
+    output: Channel<InvokeResponseBody>,
+    sent: u32,
+}
+
+impl Page {
+    fn new(output: Channel<InvokeResponseBody>) -> Self {
+        Page { output, sent: 0 }
+    }
+
+    fn send(&mut self, bytes: Vec<u8>) {
+        self.sent += u32::from(self.output.send(InvokeResponseBody::Raw(bytes)).is_ok());
+    }
+}
+
 /// What a terminal has written, what it shows now, and the page while it shows it. One lock for all: a
-/// page that begins to look gets everything once, first what was there and then what comes.
+/// page that begins to look gets everything once, first what was there and then what comes. It also
+/// decides who answers a question of the tool to its terminal.
 struct Written {
     scroll: Scroll,
     screen: Screen,
-    page: Option<Channel<InvokeResponseBody>>,
+    queries: Queries,
+    page: Option<Page>,
     /// When the terminal last got another size. The tool draws its screen again then.
     sized: Option<Instant>,
 }
 
 impl Written {
+    fn new(cols: u16, rows: u16, page: Option<Page>) -> Self {
+        Written { scroll: Scroll::default(), screen: Screen::new(cols, rows), queries: Queries::default(), page, sized: None }
+    }
+
+    /// Takes in a piece of the output. Returns what the app answers to it: nothing while a page is there,
+    /// as the page's own terminal does.
+    fn take(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let (asked, mut answers, mut fed) = (self.queries.hear(bytes), vec![], 0);
+        self.scroll.push(bytes);
+        if let Some(page) = &mut self.page {
+            page.send(bytes.to_vec());
+        } else {
+            for (end, query) in asked {
+                // It asks where the cursor is now, and not after what comes behind the question.
+                self.screen.feed(&bytes[fed..end]);
+                fed = end;
+                answers.extend(queries::answer(query, self.screen.cursor()));
+            }
+        }
+        self.screen.feed(&bytes[fed..]);
+        answers
+    }
+
     /// Whether the rows that it shows now can be compared with those of an earlier look. In a terminal with
     /// another size a tool shows older rows, or fewer, a moment later.
     fn compares_with(&self, look: Instant) -> bool {
@@ -127,8 +172,9 @@ struct First {
     since: Instant,
 }
 
-/// The last number given, and what runs under each number.
-type Terminals = (u32, HashMap<u32, Open>);
+/// The last number given, what runs under each number, and what is left of those that ended last, the
+/// newest at the end: their scroll, and their picture with its size and its rows.
+type Terminals = (u32, HashMap<u32, Open>, VecDeque<(u32, Arc<Mutex<Written>>)>);
 
 /// What the page has to know to show a terminal that it did not ask for.
 #[derive(Clone, Serialize)]
@@ -437,21 +483,15 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let start = Start { program: &program, files: &files, args: &args, variable: account.variable(), folder: &folder, cols, rows };
     let by_itself = output.is_none();
     let listening = Arc::new(Mutex::new(Listener::default()));
-    let written = Arc::new(Mutex::new(Written { scroll: Scroll::default(), screen: Screen::new(cols, rows), page: output, sized: None }));
+    let written = Arc::new(Mutex::new(Written::new(cols, rows, output.map(Page::new))));
     let (listener, writes, handle) = (listening.clone(), written.clone(), app.clone());
     let on_output = Box::new(move |bytes: &[u8]| {
         let mut listener = lock(&listener);
         let before = listener.says();
-        let answer = listener.hear(bytes);
+        let mut answer = listener.hear(bytes);
         let changed = listener.says() != before;
         drop(listener);
-        let mut written = lock(&writes);
-        written.scroll.push(bytes);
-        written.screen.feed(bytes);
-        if let Some(page) = &written.page {
-            let _ = page.send(InvokeResponseBody::Raw(bytes.to_vec()));
-        }
-        drop(written);
+        answer.extend(lock(&writes).take(bytes));
         if changed {
             handle.state::<Hub>().refresh_now();
         }
@@ -460,7 +500,14 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let handle = app.clone();
     let on_end = Box::new(move || {
         let hub = handle.state::<Hub>();
-        lock(&hub.terminals).1.remove(&id);
+        let mut terminals = lock(&hub.terminals);
+        if let Some(open) = terminals.1.remove(&id) {
+            terminals.2.push_back((id, open.written));
+            if terminals.2.len() > LAST_WORDS {
+                terminals.2.pop_front();
+            }
+        }
+        drop(terminals);
         let _ = handle.emit("terminal-ended", id);
         hub.refresh_now();
     });
@@ -492,13 +539,19 @@ fn terminals(hub: State<Hub>) -> Vec<TerminalView> {
 
 /// The page shows this terminal from now on: it gets all that is kept of what was written, as one
 /// piece, and then what comes. This and `terminal_detach` run in the order in which they are asked for.
+/// Of a terminal that has ended it gets the last words, and nothing comes after them.
 #[tauri::command]
 fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, output: Channel<InvokeResponseBody>) -> Result<(), &'static str> {
     let terminals = lock(&hub.terminals);
-    let open = terminals.1.get(&id).ok_or("gone")?;
+    let mut page = Page::new(output);
+    let Some(open) = terminals.1.get(&id) else {
+        let (_, written) = terminals.2.iter().find(|(ended, _)| *ended == id).ok_or("gone")?;
+        page.send(lock(written).scroll.copy());
+        return Ok(());
+    };
     let mut written = lock(&open.written);
-    let _ = output.send(InvokeResponseBody::Raw(written.scroll.copy()));
-    written.page = Some(output);
+    page.send(written.scroll.copy());
+    written.page = Some(page);
     let dropped = written.scroll.dropped();
     drop(written);
     if dropped {
@@ -515,12 +568,13 @@ fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, outp
     Ok(())
 }
 
-/// The page does not show this terminal any more.
+/// The page does not show this terminal any more: from now on the app answers it. Returns how many pieces
+/// have gone to the page. A long one takes a longer way than this answer, and the page still answers what
+/// is asked in it.
 #[tauri::command]
-fn terminal_detach(hub: State<Hub>, id: u32) {
-    if let Some(open) = lock(&hub.terminals).1.get(&id) {
-        lock(&open.written).page = None;
-    }
+fn terminal_detach(hub: State<Hub>, id: u32) -> u32 {
+    let page = lock(&hub.terminals).1.get(&id).and_then(|open| lock(&open.written).page.take());
+    page.map_or(0, |page| page.sent)
 }
 
 #[tauri::command]
@@ -540,10 +594,13 @@ fn terminal_size(hub: State<Hub>, id: u32, cols: u16, rows: u16) {
     }
 }
 
+/// Closes a terminal, or forgets the last words of one that has ended.
 #[tauri::command]
 fn terminal_close(hub: State<Hub>, id: u32) {
-    if let Some(open) = lock(&hub.terminals).1.get(&id) {
-        open.pty.close();
+    let mut terminals = lock(&hub.terminals);
+    match terminals.1.get(&id) {
+        Some(open) => open.pty.close(),
+        None => terminals.2.retain(|(ended, _)| *ended != id),
     }
 }
 
