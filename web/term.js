@@ -103,8 +103,9 @@ function isAtEnd({ term }) {
 
 /** Keeps a terminal at its end, or at this line, once it is drawn. One that comes on the screen learns its new
  *  height only then, and its scroll bar not even then. Until it does, it stands some lines above its end, as if
- *  the user had scrolled, and does not follow its tool any more. A user who does scroll before that stays where
- *  they are: what xterm moves by itself, it moves while it brings its scroll bar up to date. */
+ *  the user had scrolled, and does not follow its tool any more. A user who scrolls up before that stays where
+ *  they are: what xterm moves by itself, it moves while it brings its scroll bar up to date. A key, or a turn
+ *  down, can end above the end too: the old scroll bar goes no further. Nobody has left the end with that. */
 function bring(entry, line = Infinity) {
   const { term } = entry, viewport = term._core?._viewport;
   entry.moving?.stop();
@@ -119,7 +120,7 @@ function bring(entry, line = Infinity) {
       else if (moving.line !== null) term.scrollToLine(moving.line);
     });
   });
-  const scrolled = viewport?.onRequestScrollLines?.(() => { if (!viewport._isSyncing) moving.line = isAtEnd(entry) ? Infinity : null; });
+  const scrolled = viewport?.onRequestScrollLines?.((lines) => { if (viewport._isSyncing === false && (lines < 0 || isAtEnd(entry))) moving.line = lines < 0 ? null : Infinity; });
   const moving = entry.moving = {
     line,
     stop() {

@@ -944,21 +944,51 @@ try {
 
   /** Until a terminal has drawn its new size: before that, the page may still bring it to its end. */
   const atRest = (id) => until(async () => assert.ok(await run(`const { live, moving } = (await import("/term.js")).terminals.get(${id}); return live && !moving`), "nothing is on its way"));
-  /** A computer that draws late: after `hold` nothing is drawn before `draw`. */
-  const drawsLate = () => run(`const now = requestAnimationFrame.bind(window), held = [];
-    window.hold = () => { window.requestAnimationFrame = (f) => held.push(f); };
-    window.draw = () => { window.requestAnimationFrame = now; held.splice(0).forEach((f) => f(performance.now())); }`);
+  /** A computer that draws late: after `hold` nothing is drawn before `draw`, and the page has no idle moment. A
+   *  terminal that is made after this also learns only then that it has come on the screen, and its new height. */
+  const drawsLate = () => run(`const now = requestAnimationFrame.bind(window), idle = requestIdleCallback.bind(window), held = [], Seen = IntersectionObserver;
+    let holds = false;
+    window.IntersectionObserver = class extends Seen { constructor(tell, how) { super((...news) => (holds ? held.push(() => tell(...news)) : tell(...news)), how); } };
+    window.hold = () => { holds = true; window.requestAnimationFrame = (f) => held.push(f); window.requestIdleCallback = (f) => held.push(() => idle(f)); };
+    window.draw = () => { holds = false; Object.assign(window, { requestAnimationFrame: now, requestIdleCallback: idle }); held.splice(0).forEach((f) => f(performance.now())); }`);
+  /** Turns the wheel over the terminal on the screen. */
+  const turn = async (deltaY) => {
+    const [x, y] = await run(`const r = $$("#terms")[0].getBoundingClientRect(); return [r.x + 100, r.y + 100]`);
+    await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY });
+  };
+  /** Where the first terminal is: its first line on the screen, how far that is from the end, how many rows it has,
+   *  and what is drawn. */
+  const place = () => run(`const { term } = (await import("/term.js")).terminals.get(1), { baseY, viewportY } = term.buffer.active; return { line: viewportY, up: baseY - viewportY, rows: term.rows, text: screenText() }`);
+  /** Two terminals of a computer that draws late. The first one has 300 lines, and is on the screen. */
+  const twoDrawnLate = async () => {
+    await drawsLate();
+    await run(`openedByApp(1); openedByApp(2); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await choose(0);
+    await until(async () => assert.match((await place()).text, /line 299$/));
+    await atRest(1);
+  };
+  /** The user goes to the second terminal, the window gets this height, and they come back to the first one, which
+   *  is not drawn yet. */
+  const backBeforeItIsDrawn = async (height) => {
+    await choose(1);
+    await atRest(2);
+    if (height) await resize(1280, height);
+    await run(`hold()`);
+    await choose(0);
+    await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
+  };
+  /** What the first tool writes now, piece by piece. */
+  const writes = (...pieces) => run(`for (const piece of ${JSON.stringify(pieces)}) { show(0, piece); await new Promise((done) => setTimeout(done, 20)); }`);
 
   await scene("where the user was reading is found again", async () => {
     await run(`openedByApp(1); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 })`);
     await choose(0);
     await until(async () => assert.match(await run(`return screenText()`), /line 299$/));
-    const place = () => run(`const { term } = (await import("/term.js")).terminals.get(1), { baseY, viewportY } = term.buffer.active; return [baseY - viewportY, screenText()]`);
     await atRest(1);
     await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
-    await until(async () => assert.match((await place())[1], /line 200$/));
+    await until(async () => assert.match((await place()).text, /line 200$/));
     const before = await place();
-    assert.equal(before[0], 100);
+    assert.equal(before.up, 100);
     await run(`calls.length = 0; look = { visible: false, front: false }; beat()`);
     await moved(["detach 1"]);
     await run(`look = { visible: true, front: true }; beat()`);
@@ -975,7 +1005,59 @@ try {
     await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
     await run(`show(0, "more\\nand more\\n"); await wait(100); draw()`);
     await atRest(1);
-    await until(async () => { const [up, text] = await place(); assert.deepEqual([up, /line 200$/.test(text)], [102, true], `in a lower window: ${text.slice(-9)}`); });
+    await until(async () => { const { up, text } = await place(); assert.deepEqual([up, /line 200$/.test(text)], [102, true], `in a lower window: ${text.slice(-9)}`); });
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  for (const what of ["a key", "a turn down"]) await scene(`${what} before a terminal is drawn does not take it from its end`, async () => {
+    await twoDrawnLate();
+    await backBeforeItIsDrawn(600);
+    // Its scroll bar still has the old height, so xterm leaves it above its end while the tool writes.
+    await writes("more\n", "and more\nand more\n");
+    const { up } = await until(async () => { const now = await place(); assert.ok(now.up > 0, "it stands above its end"); return now; });
+    if (what === "a key") {
+      await run(`(await import("/term.js")).terminals.get(1).term.focus()`);
+      await terminalHasKeys();
+      await press("a");
+    } else await turn(600);
+    await until(async () => { const now = await place(); assert.ok(now.up > 0 && now.up < up, `it goes down a part of the way: from ${up} to ${now.up}`); });
+    await run(`draw()`);
+    await atRest(1);
+    assert.equal((await place()).up, 0, "at its end once it is drawn");
+    await writes("later\n");
+    await until(async () => assert.match((await place()).text, /later$/, "and it follows its tool"));
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("who turns back to the end follows the tool again, also when the window changes before it is drawn", async () => {
+    await twoDrawnLate();
+    await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-10)`);
+    await until(async () => assert.equal((await place()).up, 10));
+    await backBeforeItIsDrawn();
+    const { rows } = await place();
+    await until(async () => { await turn(600); assert.equal((await place()).up, 0, "the user turns to the end"); });
+    await resize(1280, 600);
+    await until(async () => assert.ok((await place()).rows < rows, "it has made room"));
+    await writes("more\n", "and more\n");
+    await run(`draw()`);
+    await atRest(1);
+    assert.equal((await place()).up, 0, "still at its end");
+    await writes("later\n");
+    await until(async () => assert.match((await place()).text, /later$/, "and it follows its tool"));
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("where the user was reading is found again when the window changes once more before it is drawn", async () => {
+    await twoDrawnLate();
+    await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
+    await until(async () => assert.match((await place()).text, /line 200$/));
+    await backBeforeItIsDrawn(700);
+    const now = await place(), line = now.line + now.up - 100; // the row and the number of a line are the same here
+    await resize(1280, 600);
+    await until(async () => assert.ok((await place()).rows < now.rows, "it has made room again"));
+    await run(`draw()`);
+    await atRest(1);
+    await until(async () => { const { text } = await place(); assert.ok(text.startsWith(`line ${line}line`), `${line}: ${text.slice(0, 9)}`); });
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
@@ -984,12 +1066,7 @@ try {
     await choose(0);
     await until(async () => assert.match(await run(`return screenText()`), /line 299$/));
     await atRest(1);
-    const place = () => run(`const { term } = (await import("/term.js")).terminals.get(1), { baseY, viewportY } = term.buffer.active; return { rows: term.rows, up: baseY - viewportY }`);
     const type = (text) => run(`const box = $$("#say-text")[0]; box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event("input", { bubbles: true }))`);
-    const turn = async (deltaY) => {
-      const [x, y] = await run(`const r = $$("#terms")[0].getBoundingClientRect(); return [r.x + 100, r.y + 100]`);
-      await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY });
-    };
     await drawsLate();
     const { rows } = await place();
     await run(`hold()`);
