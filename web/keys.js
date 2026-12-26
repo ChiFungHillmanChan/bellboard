@@ -30,9 +30,8 @@ export function shortcut(event, mac) {
   return event.shiftKey === shift ? what : null;
 }
 
-/** How the keys of a shortcut are written, for who points at what does the same. (The one for the settings is in
- *  the menu of the app.) */
+/** How the keys of a shortcut are written, for who points at what does the same. */
 export function keysOf(what, mac) {
-  const key = { new: "T", next: "]", prev: "[", wide: mac ? "↩" : "Enter", say: "L" }[what] ?? what.split(":")[1];
-  return (mac ? (SHIFTED.includes(what) ? "⇧⌘" : "⌘") : "Ctrl+Shift+") + key;
+  const key = { new: "T", next: "]", prev: "[", wide: mac ? "↩" : "Enter", say: "L", settings: "," }[what] ?? what.split(":")[1];
+  return (mac ? (SHIFTED.includes(what) ? "⇧⌘" : "⌘") : what === "settings" ? "Ctrl+" : "Ctrl+Shift+") + key;
 }

@@ -72,9 +72,9 @@ test("a keyboard that writes something else finds them where they are", () => {
 });
 
 test("the keys are written as they are pressed", () => {
-  const written = (mac) => ["new", "wide", "next", "prev", "say", "nth:1", "nth:9"].map((what) => keysOf(what, mac));
-  assert.deepEqual(written(true), ["⌘T", "⇧⌘↩", "⇧⌘]", "⇧⌘[", "⌘L", "⌘1", "⌘9"]);
-  assert.deepEqual(written(false), ["Ctrl+Shift+T", "Ctrl+Shift+Enter", "Ctrl+Shift+]", "Ctrl+Shift+[", "Ctrl+Shift+L", "Ctrl+Shift+1", "Ctrl+Shift+9"]);
+  const written = (mac) => ["new", "wide", "next", "prev", "say", "nth:1", "nth:9", "settings"].map((what) => keysOf(what, mac));
+  assert.deepEqual(written(true), ["⌘T", "⇧⌘↩", "⇧⌘]", "⇧⌘[", "⌘L", "⌘1", "⌘9", "⌘,"]);
+  assert.deepEqual(written(false), ["Ctrl+Shift+T", "Ctrl+Shift+Enter", "Ctrl+Shift+]", "Ctrl+Shift+[", "Ctrl+Shift+L", "Ctrl+Shift+1", "Ctrl+Shift+9", "Ctrl+,"]);
 });
 
 test("no shortcut while a character is chosen", () => {
