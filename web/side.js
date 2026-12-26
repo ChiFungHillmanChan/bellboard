@@ -2,7 +2,7 @@
 import { $, el, put } from "./dom.js";
 import { lampOf, shortPath } from "./format.js";
 import { sync } from "./sync.js";
-import { ended, forget, showTerminal, terminals } from "./term.js";
+import { forget, showTerminal, terminals } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 /** What is shown: a session's key, a terminal's number, or both. */
@@ -46,9 +46,10 @@ export function close() {
   showTerminal(null);
 }
 
-export function terminalEnded(id) {
-  ended(id);
-  if (current.terminal !== id) forget(id);
+/** Forgets the terminals that have ended, once nothing on the board leads to them. The one that is shown
+ *  stays until the user leaves it. */
+export function forgetEnded(sessions) {
+  for (const [id, { ended }] of terminals) if (ended && id !== current.terminal && !sessions.some((s) => s.terminal === id)) forget(id);
 }
 
 /** Asks for the conversation again; the answer is empty when nothing was added. */

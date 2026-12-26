@@ -698,14 +698,119 @@ try {
     await run(`openedByApp(1); openedByApp(2); show(0, "bye"); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
     await choose(0);
     await onScreen("bye");
-    await run(`look = { visible: false, front: false }; beat(); on["terminal-ended"]({ payload: 1 }); look = {}; push({ id: "B", terminal: 2 })`);
-    await moved(["attach 1", "detach 1"], "there is nothing to attach to");
+    await run(`on["terminal-ended"]({ payload: 1 }); push({ id: "B", terminal: 2 })`);
+    await moved(["attach 1"]);
+    await run(`look = { visible: false, front: false }; beat(); look = {}; beat()`);
+    await moved([], "it was attached when it ended, so there is nothing more to get");
     await onScreen("bye");
     await run(`replies.terminal_attach = () => Promise.reject("gone")`);
     await choose(0);
     await moved(["attach 2"]);
     await run(`beat()`);
     await moved([], "asked once");
+  });
+
+  await scene("the last words of a terminal that ended while nobody looked are asked for once", async () => {
+    const box = (id) => run(`const { cols, rows } = (await import("/term.js")).terminals.get(${id}).term; return [cols, rows]`);
+    await run(`openedByApp(1); openedByApp(2); openedByApp(3); show(0, "a1-"); window.three = () => push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }, { id: "C", terminal: 3 }); three()`);
+    await choose(0);
+    await onScreen("a1-");
+    await choose(1);
+    await until(async () => assert.ok(await run(`return !pages[1] && Boolean(pages[2])`)));
+    // It ends while another one is on the screen, and the board still shows it for a moment.
+    await run(`calls.length = 0; show(0, "bye"); on["terminal-ended"]({ payload: 1 }); three()`);
+    await moved([], "nobody looks");
+    await choose(0);
+    await moved(["attach 1", "detach 2"]);
+    await onScreen("a1-bye", "all of it, and nothing twice");
+    await run(`beat(); look = { visible: false, front: false }; beat(); look = {}; beat()`);
+    await moved([], "only once, and it is not left either: it is gone");
+    await onScreen("a1-bye");
+    // This one was never on the screen. What it wrote is right only in the size that it had.
+    // In a narrower one both words would begin in the last column, and the second would cover the first.
+    await run(`show(2, "\\u001b[5;80Hthe\\u001b[5;95Hend\\r\\n"); on["terminal-ended"]({ payload: 3 })`);
+    await resize(1000);
+    assert.deepEqual(await box(3), [100, 30]);
+    await choose(2);
+    await until(async () => assert.match(await run(`return screenText()`), /the *end$/));
+    await until(async () => assert.ok((await box(3))[0] < 80, "and then it gets the size of the window"));
+    // It ends while nobody sees the window.
+    await choose(1);
+    await until(async () => assert.ok(await run(`return Boolean(pages[2])`)));
+    await run(`look = { visible: false, front: false }; beat(); await wait(50); calls.length = 0; show(1, "b-bye"); on["terminal-ended"]({ payload: 2 }); push()`);
+    await moved([], "nobody looks");
+    await run(`look = {}; beat()`);
+    await moved(["attach 2"]);
+    await onScreen("b-bye");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("a terminal that has ended is kept only while something leads to it", async () => {
+    const kept = async (expected, why) => until(async () => assert.deepEqual(await run(`return [...(await import("/term.js")).terminals.keys()]`), expected, why));
+    await run(`for (const id of [1, 2, 3]) openedByApp(id); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await choose(0);
+    await run(`on["terminal-ended"]({ payload: 3 })`);
+    await kept([1, 2], "nothing on the board leads to it");
+    await run(`on["terminal-ended"]({ payload: 1 }); on["terminal-ended"]({ payload: 2 })`);
+    await kept([1, 2], "the board still shows both");
+    await run(`look = { visible: false, front: false }; push(); beat()`);
+    await kept([1], "the one on the screen stays, also when nobody sees the window");
+    await run(`look = {}; beat(); $$("#side-close")[0].click()`);
+    await kept([], "until the user closes it");
+    assert.deepEqual(await called("terminal_close"), [], "none of this closes a terminal");
+  });
+
+  await scene("what a tool asks while the page leaves its terminal is answered once", async () => {
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const answered = async (expected, why) => {
+      await until(async () => assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), expected, why));
+      await run(`await wait(300)`);
+      assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), expected, "nothing twice");
+      await run(`calls.length = 0`);
+    };
+    // The app takes its time to say that the page has left, and how many pieces it had sent until then.
+    await run(`openedByApp(1); openedByApp(2); show(0, "\\u001b[?1004hone"); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }); window.left = {}; window.old = {};
+      replies.terminal_detach = ({ id }) => new Promise((done) => { left[id] = (sent) => { old[id] = pages[id]; delete pages[id]; done(sent); }; })`);
+    await choose(0);
+    await onScreen("one");
+    await until(async () => assert.equal((await called("terminal_type")).at(-1)?.text, "\u001b[I", "it is in front"));
+    await run(`calls.length = 0`);
+    await choose(1);
+    await until(async () => assert.ok((await attachings()).includes("detach 1")));
+    await answered([[1, "\u001b[O"]], "it is not any more, and that its text field loses the focus later is no news");
+    await run(`show(0, "\\u001b[6n")`);
+    await answered([[1, "\u001b[1;4R"]], "it was sent before the page had left");
+    await run(`show(0, "\\u001b[?1004h")`);
+    await answered([[1, "\u001b[O"]], "it asks again, and gets an answer again");
+    // The user is back before the page has left. The next picture waits for that, so nothing is drawn twice.
+    await choose(0);
+    await moved(["detach 2"]);
+    await run(`show(0, "-two")`);
+    await onScreen("one-two");
+    await run(`left[2](); left[1]()`);
+    await moved(["attach 1"]);
+    await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
+    await run(`calls.length = 0; old[1].onmessage(bytes("-twice\\u001b[6n"))`);
+    await answered([], "it came after the page had left");
+    await onScreen("one-two");
+    await run(`show(0, "\\u001b[6n")`);
+    await answered([[1, "\u001b[1;8R"]], "the page is back");
+    // A long piece takes a longer way, and comes after the app has said that the page has left. It is the third.
+    await choose(1);
+    await until(async () => assert.ok((await attachings()).includes("detach 1")));
+    await run(`await wait(200); calls.length = 0; left[1](3); await wait(100); old[1].onmessage(bytes("-long\\u001b[6n"))`);
+    await answered([[1, "\u001b[1;13R"]], "the app had sent it to the page");
+    await run(`old[1].onmessage(bytes("\\u001b[6n"))`);
+    await answered([], "there is no fourth");
+    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  });
+
+  await scene("what a tool asks in its first words is answered once its terminal has a number", async () => {
+    await run(`push({ id: "A", job: "a" }); replies.open_here = async ({ output }) => { output.onmessage(bytes("hi\\u001b[6n")); await wait(100); return 7; }`);
+    await run(`await bring(0)`);
+    await until(async () => assert.deepEqual(await called("terminal_type"), [{ id: 7, text: "\u001b[1;3R" }]));
+    await run(`pages[7].onmessage(bytes(" there"))`);
+    await onScreen("hi there");
   });
 
   await scene("a tool hears that its terminal is not in front any more, also when the page switches by itself", async () => {

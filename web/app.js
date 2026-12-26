@@ -6,7 +6,7 @@ import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { closeSettings, drawSettings, openSettings, settingsOpen } from "./settings.js";
 import * as side from "./side.js";
 import { sync } from "./sync.js";
-import { adopt, attend, isLive, look, menuOn, onScreen, openHere, typedAlone } from "./term.js";
+import { adopt, attend, ended, isLive, look, menuOn, onScreen, openHere, typedAlone } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -516,6 +516,7 @@ function onState(next) {
   state = next;
   lang = pickLang(state.settings.lang, navigator.language);
   if (told !== lang) invoke("page_language", { zh: (told = lang) === "zh" });
+  side.forgetEnded(sessions());
 }
 
 // ---- the accounts of the tools
@@ -756,7 +757,7 @@ await listen("first-unsent", ({ payload: { key, id, why } }) => {
   if (s) trouble = { key, text: `${nameOf(s)}: ${why === "unsent" ? reason(why) : t("say.first", reason(why))}`, boxed: true };
   renderAwake();
 });
-await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); renderAwake(); });
+await listen("terminal-ended", ({ payload }) => { ended(payload); side.forgetEnded(sessions()); renderAwake(); });
 await listen("quit-asked", async ({ payload }) => {
   invoke("heard");
   if (await confirmed({ title: t("confirm.quitH", payload), text: t("confirm.quit"), yes: t("quit") })) invoke("quit");

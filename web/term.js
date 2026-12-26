@@ -10,8 +10,10 @@ const { invoke, Channel } = window.__TAURI__.core;
 const mac = navigator.userAgent.includes("Macintosh");
 /** number -> { term, box, tool, folder, key, ended } and how it is attached: `output` (the channel, or
  *  null), `live` (its picture is up to date), `drawn` (a promise for that, which `settle` keeps), `looks`
- *  (who reads it now). For the next picture: `up` (how far from the end the user was reading) and `told`
- *  (the last that its tool heard of being in front). */
+ *  (who reads it now), `answers` (what its tool asks the terminal is answered here), `left` (a promise:
+ *  the page has left it, and nothing more comes). For the next picture: `up` (how far from the end the user
+ *  was reading), `told` (the last that its tool heard of being in front) and `old` (it has ended, and its
+ *  last words are not in the picture). */
 export const terminals = new Map();
 /** What a terminal sends when it comes to the front, and when it is not there any more. */
 const FRONT = "\x1b[I", AWAY = "\x1b[O";
@@ -32,7 +34,7 @@ function create(about) {
     const key = event.key.toLowerCase();
     return !(key === "v" || (key === "c" && term.hasSelection()));
   });
-  const entry = { term, box, ended: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, up: 0, told: null, ...about };
+  const entry = { term, box, ended: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, answers: false, left: Promise.resolve(), up: 0, told: null, old: false, ...about };
   // One that was made out of sight cannot be measured before it is drawn for the first time.
   const first = term.onRender(() => { if (size(entry)) { first.dispose(); fit(); } });
   return entry;
@@ -42,14 +44,19 @@ function add(id, entry) {
   terminals.set(id, entry);
   // A terminal also answers its tool, for example where the cursor is. What was asked before this
   // picture was made is not answered again: the tool would take it for keys. What the user types counts.
-  let byUser = false;
+  let byUser = false, asked = false; // `asked`: whether it is in front
   entry.term._core?.coreService?.onUserInput(() => { byUser = true; });
+  entry.term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (modes) => { asked = modes.includes(1004); return false; });
   const type = (text) => {
-    if (!entry.ended && (entry.live || byUser)) {
-      if (text === FRONT || text === AWAY) entry.told = text;
+    const report = text === FRONT || text === AWAY;
+    // While the page leaves, the tool has heard already that it is not in front. That the text field loses
+    // the focus a moment later is no news.
+    const answer = entry.answers && (entry.live || !report || asked);
+    if (!entry.ended && (answer || byUser)) {
+      if (report) entry.told = text = entry.live ? text : AWAY;
       invoke("terminal_type", { id, text });
     }
-    byUser = false;
+    byUser = asked = false;
   };
   entry.term.onData(type);
   entry.term.onBinary(type);
@@ -65,7 +72,7 @@ function size({ term, box }) {
 export function fit() {
   const entry = terminals.get(shown);
   // A picture on its way was made for the old size.
-  const next = (entry?.live || entry?.ended) && size(entry);
+  const next = (entry?.live || (entry?.ended && !entry.old)) && size(entry);
   if (!next || (next.cols === entry.term.cols && next.rows === entry.term.rows)) return;
   const { baseY, viewportY } = entry.term.buffer.active;
   if (baseY === viewportY) toEnd(entry);
@@ -95,31 +102,49 @@ new ResizeObserver(() => { attend(); fit(); }).observe($("terms"));
 const seen = () => (awake() && $("terms").clientWidth ? shown : null);
 
 /** Attaches the page to the terminal that can be seen now, and to no other. Called whenever that may
- *  have changed. */
+ *  have changed. One that has ended is attached once more, for its last words. */
 export function attend() {
   const now = seen();
   for (const [id, entry] of terminals) {
     const wanted = id === now || entry.looks > 0;
-    if (wanted && !entry.output && !entry.ended) attach(id, entry);
+    if (!entry.output && (entry.ended ? entry.old && id === now : wanted)) attach(id, entry);
     else if (!wanted && entry.output) detach(id, entry);
   }
 }
 
-function attach(id, entry) {
+/** A channel for what a terminal writes, piece by piece. `heard`: how many pieces have come. */
+function channel(take) {
   const output = new Channel();
-  entry.output = output;
-  entry.drawn = new Promise((done) => {
-    entry.settle = done;
+  Object.assign(output, { take, heard: 0 });
+  output.onmessage = (bytes) => { output.heard++; output.take(new Uint8Array(bytes)); };
+  return output;
+}
+
+function attach(id, entry) {
+  entry.drawn = new Promise((done) => { entry.settle = done; });
+  const { settle } = entry;
+  const output = entry.output = channel((all) => {
     // First comes all that there is. The old picture stays until then, so nothing flickers.
-    output.onmessage = (all) => {
-      output.onmessage = (bytes) => entry.term.write(new Uint8Array(bytes));
-      entry.term.write("\x1bc"); // `reset()`, but after what still waits to be drawn
-      entry.term.write(new Uint8Array(all), () => {
-        if (entry.output === output) drawn(id, entry);
-        done();
-      });
-    };
-    invoke("terminal_attach", { id, output }).catch(() => { ended(id); done(); });
+    output.take = (bytes) => entry.term.write(bytes);
+    entry.term.write("\x1bc"); // `reset()`, but after what still waits to be drawn
+    entry.term.write(all, () => {
+      entry.answers = true;
+      if (entry.output === output) {
+        entry.old = false;
+        drawn(id, entry);
+      }
+      settle();
+    });
+  });
+  // Pieces for the last picture must not come into this one.
+  entry.left.then(() => {
+    if (entry.output !== output) return; // and by now the page has left again
+    invoke("terminal_attach", { id, output }).catch(() => {
+      ended(id);
+      entry.old = false; // nobody has kept them
+      fit();
+      settle();
+    });
   });
 }
 
@@ -132,16 +157,28 @@ function drawn(id, entry) {
 }
 
 function detach(id, entry) {
+  const { output } = entry;
   if (entry.live) {
     const { baseY, viewportY } = entry.term.buffer.active;
     entry.up = baseY - viewportY;
     tell(id, entry, false); // the text field loses the focus only later, or not at all
   }
-  entry.output.onmessage = () => {}; // what is still on its way comes again with the next picture
   entry.output = null;
   entry.live = false;
   entry.settle(); // nothing more comes to wait for
-  if (!entry.ended) invoke("terminal_detach", { id });
+  if (!entry.ended) entry.left = entry.left.then(() => leave(id, entry, output));
+  else if (entry.old) output.take = () => {}; // it is asked for its last words again
+}
+
+/** The app answers what a tool asks from the moment when it hears that the page leaves. What it had sent
+ *  to the page before that is still drawn and answered here. */
+async function leave(id, entry, output) {
+  const sent = await invoke("terminal_detach", { id }).catch(() => 0);
+  // A long piece takes a longer way than this answer. One that is lost must not hold up the next picture.
+  for (let i = 0; i < 50 && output.heard < sent; i++) await new Promise((done) => setTimeout(done, 20));
+  await new Promise((done) => entry.term.write("", done));
+  entry.answers = false;
+  output.take = () => {}; // whatever still comes is in the next picture too
 }
 
 /** Tells a tool that wants to know whether its terminal is in front. The terminal does it by itself,
@@ -192,13 +229,16 @@ export async function openHere(what, about) {
   entry.term.resize(cols, rows);
   entry.box.hidden = true;
   area.hidden = hidden;
-  // It is attached from its first word, so there is nothing to bring up to date.
-  entry.output = new Channel();
-  entry.output.onmessage = (bytes) => entry.term.write(new Uint8Array(bytes));
-  entry.live = true;
+  // It is attached from its first word, so there is nothing to bring up to date. The first ones wait until
+  // the terminal has its number: its tool may ask something in them.
+  const first = [];
+  const output = entry.output = channel((bytes) => first.push(bytes));
+  entry.live = entry.answers = true;
   try {
-    const id = await invoke("open_here", { what, cols, rows, output: entry.output });
+    const id = await invoke("open_here", { what, cols, rows, output });
     add(id, entry);
+    output.take = (bytes) => entry.term.write(bytes);
+    first.forEach(output.take);
     setTimeout(attend); // the caller shows it now, or the user looks at something else
     return id;
   } catch (error) {
@@ -223,8 +263,9 @@ export function showTerminal(id) {
 
 export function ended(id) {
   const entry = terminals.get(id);
-  if (!entry) return;
+  if (!entry || entry.ended) return;
   entry.ended = true;
+  entry.old = !entry.live;
 }
 
 export function forget(id) {
