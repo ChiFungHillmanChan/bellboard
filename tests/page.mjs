@@ -1209,6 +1209,7 @@ try {
     assert.deepEqual(await strip(), [line, "true", 3]);
     const rows = () => run(`return $$("#side-subs-list .pick").map((n) => [".name", ".state", ".model", ".ago", ".doing"].map((what) => { const part = n.querySelector(what); return part.checkVisibility() ? part.textContent : null; }))`);
     assert.deepEqual(await rows(), [["Look for the bug", "Running", "general-purpose · sonnet", "2 min ago", "Read src/a.ts"], ["Write the test", "Quiet", "general-purpose", "2 min ago", null], ["general-purpose", "Finished", "", "2 min ago", null]]);
+    assert.deepEqual(await run(`return [".name", ".model"].map((what) => $$("#side-subs-list .pick")[0].querySelector(what).title)`), ["Look for the bug", "general-purpose · sonnet"], "in full, where it is cut");
     const [after] = await until(async () => { const sizes = await called("terminal_size"); assert.equal(sizes.length, 1); return sizes; });
     assert.ok(after.rows < before.rows && after.cols === before.cols, "the terminal fits again");
     const opened = await at();
@@ -1230,11 +1231,23 @@ try {
     assert.equal((await strip())[1], "false");
     await choose(0);
     assert.equal((await strip())[1], "true");
-    for (const [width, height] of [[1280, 820], [560, 420], [1280, 820]]) {
+    // In a small window the terminal keeps its rows, and the message box its place, before the list gets any.
+    const kept = () => run(`const box = (what) => $$(what)[0].getBoundingClientRect(), text = box("#say-text"), shown = $$(".term").find((n) => n.checkVisibility()).querySelector(".xterm-screen").getBoundingClientRect();
+      return { rows: Math.round((box("#terms").bottom - shown.bottom) * 10) / 10, box: document.elementFromPoint(text.x + text.width / 2, text.y + text.height / 2).id, below: Math.round(box("#say").bottom - innerHeight) }`);
+    for (const [width, height, draft] of [[1280, 820], [560, 420], [560, 480, true], [560, 520, true], [560, 600, true], [560, 420, true], [1280, 820]]) {
       await resize(width, height);
-      const now = await at();
-      assert.ok(now.strip <= now.side / 3 + 0.5 && now.strip > now.line + 20 && now.slides, `at most a third: ${JSON.stringify(now)}`);
+      await run(`const text = $$("#say-text")[0]; text.value = ${draft ? `"1\\n2\\n3\\n4\\n5\\n6"` : `""`}; text.dispatchEvent(new Event("input", { bubbles: true }))`);
+      await until(async () => {
+        const now = { ...await at(), ...await kept() };
+        const what = `${width}x${height}${draft ? " with a long draft" : ""}: ${JSON.stringify(now)}`;
+        assert.ok(now.strip <= now.side / 3 + 0.5 && now.slides, `at most a third, ${what}`);
+        assert.deepEqual([now.box, now.below], ["say-text", 0], `the message box can be clicked, ${what}`);
+        // With six lines in the smallest window there is no room for five rows, also when the list is closed.
+        if (!draft || height > 420) assert.ok(now.rows >= 0, `the terminal has room for its rows, ${what}`);
+        assert.ok(now.strip >= now.line && (draft || now.strip > now.line), `the line stays, ${what}`);
+      });
     }
+    await run(`const text = $$("#say-text")[0]; text.value = ""; text.dispatchEvent(new Event("input", { bubbles: true }))`);
     await send("Emulation.clearDeviceMetricsOverride");
     for (const [key, expected] of [[enter, "false"], [space, "true"], [enter, "false"]]) {
       await run(`$$("#side-subs-line")[0].focus()`);
@@ -1242,6 +1255,49 @@ try {
       assert.equal((await strip())[1], expected, "with the keyboard");
     }
     assert.deepEqual((await run(`return talks`)).filter((asked) => asked.sub), [], "nothing about a subagent was read for all this");
+  });
+
+  await scene("a list that was opened with one subagent has room for more, and says when there are more than it shows", async () => {
+    await run(`${team} openedByApp(1); window.some = (n) => push(withSubs("A", 1, Array.from({ length: n }, (_, i) => sub("y" + i, "running", { description: "Task " + i })))); some(1)`);
+    await choose(0);
+    await until(async () => assert.equal((await called("terminal_size")).length, 1));
+    await run(`calls.length = 0`);
+    await click("#side-subs-line");
+    await until(async () => assert.equal((await called("terminal_size")).length, 1, "one new size for one click"));
+    const list = () => run(`const list = $$("#side-subs-list")[0], end = list.getBoundingClientRect().bottom, rows = $$("#side-subs-list .pick");
+      return { strip: $$("#side-subs")[0].getBoundingClientRect().height, terms: $$("#terms")[0].getBoundingClientRect().height, whole: rows.filter((n) => n.getBoundingClientRect().bottom <= end).length,
+        slides: list.scrollHeight > list.clientHeight, bar: list.offsetWidth - list.clientWidth, own: getComputedStyle(list, "::-webkit-scrollbar").width }`);
+    const one = await list();
+    assert.deepEqual([one.whole, one.slides, one.bar], [1, false, 0]);
+    await run(`calls.length = 0; some(12)`);
+    const twelve = await list();
+    assert.deepEqual([twelve.strip, twelve.terms, twelve.slides, await called("terminal_size")], [one.strip, one.terms, true, []], "the terminal hears nothing of it");
+    assert.ok(twelve.whole >= 2, `more than the one that was there: ${JSON.stringify(twelve)}`);
+    // A system that hides its scroll bars does not hide one that has a look of its own.
+    assert.ok(twelve.bar > 0 && twelve.own === `${twelve.bar}px`, `there is more, and one can see that: ${JSON.stringify(twelve)}`);
+    // Closed and open again it takes what it needs by now.
+    await click("#side-subs-line");
+    await click("#side-subs-line");
+    const again = await list();
+    assert.ok(again.strip > twelve.strip && again.whole > twelve.whole, JSON.stringify(again));
+  });
+
+  await scene("the keyboard keeps its place in the list when a subagent finishes", async () => {
+    await run(`${team} openedByApp(1); const [a, b, c] = ["a", "b", "c"].map((id) => sub(id, "running", { description: id })); window.crew = [a, b, c]; push(withSubs("A", 1, crew))`);
+    await choose(0);
+    await until(async () => assert.equal(await focused(), "terminal"));
+    await click("#side-subs-line");
+    await run(`$$("#side-subs-list .pick")[1].focus()`);
+    assert.equal(await focused(), "sub:b");
+    // Those that run stand first, so the first one goes to the end.
+    await run(`push(withSubs("A", 1, [crew[1], crew[2], { ...crew[0], state: "finished" }]))`);
+    assert.deepEqual([await run(`return $$("#side-subs-list .pick").map((n) => n.dataset.key)`), await focused()], [["sub:b", "sub:c", "sub:a"], "sub:b"]);
+    await run(`push(withSubs("A", 1, [crew[2], { ...crew[0], state: "finished" }, { ...crew[1], state: "finished" }]))`);
+    assert.equal(await focused(), "sub:b", "also when it is the one that moves");
+    await enter();
+    await until(async () => assert.equal((await under())[0], "to b"));
+    await run(`$$("#search")[0].focus(); push(withSubs("A", 1, crew))`);
+    assert.equal(await focused(), "search", "and nothing takes the keys from where they are");
   });
 
   await scene("a click on a subagent shows its own conversation, and Back leads to where the user was", async () => {
@@ -1264,14 +1320,14 @@ try {
     await run(`push(withSubs("A", 1))`);
 
     await click("#side-subs-list .pick:nth-child(3)");
-    await until(async () => assert.deepEqual(await under(), ["to w1", "general-purpose,Finished", false, false], "the app finds the run of a workflow by itself"));
+    await until(async () => assert.deepEqual(await under(), ["to run1/w1", "general-purpose,Finished", false, false], "one of a workflow is asked for with its run"));
     await moved([], "from one to the other the terminal is left alone");
     assert.equal(await focused(), "side-back");
     await enter();
     assert.deepEqual([(await under()).slice(1), await focused(), await sayBox()], [[false, true, true], "sub:run1/w1", ["half", true, hint]], "the row has the keys again, and the draft is there");
     await moved(["attach 1"]);
     await space();
-    await until(async () => assert.deepEqual([(await under())[0], await focused()], ["to w1", "side-back"]));
+    await until(async () => assert.deepEqual([(await under())[0], await focused()], ["to run1/w1", "side-back"]));
     await moved(["detach 1"]);
     // Its row can be gone by then.
     await run(`push(withSubs("A", 1, [team[0]]))`);
@@ -1306,6 +1362,50 @@ try {
     await run(`replies.talk = async ({ sub }) => [[8, 8], [{ who: "agent", text: "now " + sub, at: 1 }]]; late[0]()`);
     await until(async () => assert.equal((await under())[0], "now x2"));
     assert.deepEqual(await attachings(), []);
+    // It ends while one of its subagents is read.
+    await run(`push()`);
+    assert.deepEqual(await run(`return ["#side-back", "#side-name"].map((what) => $$(what)[0].textContent)`), ["Back to O", "Ended"], "the way back still says to whom");
+  });
+
+  await scene("Back leads to the place in the conversation where the user was reading", async () => {
+    await run(`${team} replies.talk = async ({ key, sub, seen }) => (seen ? null : [[1, 1], Array.from({ length: 80 }, (_, i) => ({ who: "agent", text: (sub ?? key) + " " + i, at: i }))]); push(withSubs("O"))`);
+    await choose(0);
+    const read = () => run(`await new Promise(requestAnimationFrame); const box = $$("#talk")[0]; return { top: Math.round(box.scrollTop), left: Math.round(box.scrollHeight - box.clientHeight - box.scrollTop), first: box.firstElementChild?.textContent }`);
+    await until(async () => assert.equal((await read()).first, "claude:O 0"));
+    await click("#side-subs-line");
+    const thereAndBack = async () => {
+      await click("#side-subs-list .pick");
+      await until(async () => assert.deepEqual([(await read()).first, (await read()).left], ["x1 0", 0], "a subagent's begins at its end"));
+      await click("#side-back");
+      return read();
+    };
+    await run(`$$("#talk")[0].scrollTop = $$("#talk .turn")[20].offsetTop - $$("#talk")[0].offsetTop`);
+    const before = await read();
+    assert.ok(before.top > 0 && before.left > 0);
+    assert.deepEqual(await thereAndBack(), before);
+    await run(`$$("#talk")[0].scrollTop = 1e6`);
+    assert.equal((await thereAndBack()).left, 0, "one who was at the end is there again");
+  });
+
+  await scene("that there is no conversation is said once it is known, not while the answer is on its way", async () => {
+    await run(`${team} window.late = []; replies.talk = (asked) => new Promise((done) => late.push([asked.sub ?? asked.key, done])); push(withSubs("O"))`);
+    const nothing = "No conversation to show yet";
+    const text = () => run(`return $$("#talk")[0].textContent`);
+    const answer = async (who, what) => {
+      await until(async () => assert.equal(await run(`return late.at(-1)?.[0]`), who));
+      await run(`late.pop()[1](${what}); await wait(0)`);
+    };
+    await choose(0);
+    assert.equal(await text(), "");
+    await answer("claude:O", `[[1, 0], []]`);
+    assert.equal(await text(), nothing);
+    await click("#side-subs-line");
+    for (const [i, who, what] of [[1, "x1", `null`], [2, "x2", `[[1, 0], []]`]]) {
+      await click(`#side-subs-list .pick:nth-child(${i})`);
+      assert.equal(await text(), "", "no word that is gone a moment later");
+      await answer(who, what);
+      assert.equal(await text(), nothing, "without waiting for the next news");
+    }
   });
 
   await scene("the words of a subagent stay when its agent ends", async () => {
@@ -1433,7 +1533,20 @@ try {
       replies.talk = async ({ sub }) => [[1, sub ? 1 : 2], [{ who: "you", text: "Find where the cart is saved, and say which file and which line.", at: 1 }, { who: "tool", text: "Grep  saveCart", at: 2 }, { who: "tool", text: "Read  /w/shop/src/cart.ts", at: 3 }, { who: "agent", text: "The cart is saved in one place:\\n\\n\`\`\`\\nsrc/cart.ts:42  saveCart(items)\\n\`\`\`\\nNothing else writes it.", at: 4 }]];
       window.show4 = () => push({ ...withSubs("fix the login page", 1, crew), status: "busy", meter: { used: 84000, window: 200000 } }, { id: "write the notes" }); show4(); await wait(50); $$(".row .name")[0].click(); $$("#say-text")[0].blur()`);
     await picture("subs-closed");
-    await run(`$$("#side-subs-line")[0].click(); $$(".row .subs-toggle")[0].click()`);
+    const smallest = async (name) => { await resize(560, 420); await picture(name); await resize(1280); };
+    const again = (show) => run(`if ($$("#side-subs-line")[0].getAttribute("aria-expanded") === "true") $$("#side-subs-line")[0].click(); ${show}; $$("#side-subs-line")[0].click()`);
+    await run(`window.showSome = (list, total) => push({ ...withSubs("fix the login page", 1, list, total), status: "busy" });
+      window.many = [...crew, ...Array.from({ length: 16 }, (_, i) => sub("m" + i, "finished", { description: "Check page " + (i + 1) }))]`);
+    await again(`showSome([crew[3]])`);
+    await picture("subs-one-finished");
+    await again(`showSome([crew[0]])`);
+    await picture("subs-one");
+    await smallest("smallest-subs-one");
+    await run(`showSome(many, 31)`);
+    await picture("subs-one-then-many");
+    await again(`show4()`);
+    await smallest("smallest-subs-open");
+    await run(`$$(".row .subs-toggle")[0].click()`);
     await picture("subs-open");
     await run(`$$("#side-subs-line")[0].focus()`);
     await strike("Tab", 9);
@@ -1445,7 +1558,9 @@ try {
     await run(`$$("#side-back")[0].click()`);
     await picture("narrow-subs-open");
     await resize(1280);
-    await run(`$$("#side-subs-line")[0].click(); crew = [...crew, ...Array.from({ length: 16 }, (_, i) => sub("m" + i, "finished", { description: "Check page " + (i + 1) }))]; push({ ...withSubs("fix the login page", 1, crew, 31), status: "busy" }); $$("#side-subs-line")[0].click(); $$("#side-subs-list")[0].scrollTop = 1e4`);
+    await again(`showSome(many, 31)`);
+    await smallest("smallest-subs-many");
+    await run(`$$("#side-subs-list")[0].scrollTop = 1e4`);
     await picture("subs-many");
     await run(`$$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"; $$("#first")[0].value = "Read the notes in docs, then say what is missing."; $$("#first")[0].focus()`);
     await picture("first-message");

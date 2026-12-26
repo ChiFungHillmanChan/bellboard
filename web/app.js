@@ -173,6 +173,7 @@ $("side-back").addEventListener("click", () => {
   const { sub } = side.current;
   side.closeSub();
   render();
+  side.backInPlace();
   focusSub($("side-subs"), sub);
 });
 

@@ -12,6 +12,12 @@ export function put(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+/** The same for a text that can be cut: in full under the pointer. */
+export function putCut(node, text) {
+  put(node, text);
+  if (node.title !== text) node.title = text;
+}
+
 export function button(cls, onClick) {
   const node = el("button", cls);
   node.type = "button";

@@ -40,16 +40,17 @@ fn folder_of(transcript: &Path) -> PathBuf {
     transcript.with_extension("").join("subagents")
 }
 
-/// The conversation of one subagent, in the places where `list` finds them. The id comes from the page and
-/// becomes part of a path, so it must be a plain name: `list` puts the run before it, and that is left out.
+/// The conversation of one subagent, where `list` found it. `id`: as `list` gives it, so that of a workflow has
+/// its run and a slash before it. It comes from the page and becomes part of a path, so each must be a plain name.
 pub fn record_of(transcript: &Path, id: &str) -> Option<PathBuf> {
-    let plain = (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if !plain {
-        return None;
-    }
-    let (root, file) = (folder_of(transcript), format!("agent-{id}.jsonl"));
-    let runs = fs::read_dir(root.join("workflows")).into_iter().flatten().flatten().map(|run| run.path());
-    std::iter::once(root).chain(runs).map(|dir| dir.join(&file)).find(|path| path.is_file())
+    let plain = |name: &str| (1..=128).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let root = folder_of(transcript);
+    let (dir, id) = match id.split_once('/') {
+        Some((run, id)) if plain(run) => (root.join("workflows").join(run), id),
+        Some(_) => return None,
+        None => (root, id),
+    };
+    plain(id).then(|| dir.join(format!("agent-{id}.jsonl"))).filter(|path| path.is_file())
 }
 
 struct Entry {
@@ -341,15 +342,22 @@ mod tests {
             let made = home.subagent(&t, id, None, &x());
             assert_eq!(record_of(&t, id), Some(made), "{} characters", id.len());
         }
+        // The same id in two runs, and beside them.
         let root = t.with_extension("").join("subagents");
-        let run = root.join("workflows/run1");
-        fs::create_dir_all(&run).unwrap();
-        fs::rename(home.subagent(&t, "w1", None, &x()), run.join("agent-w1.jsonl")).unwrap();
-        assert_eq!(record_of(&t, "w1"), Some(run.join("agent-w1.jsonl")));
+        let mut same = vec![("w1".to_string(), home.subagent(&t, "w1", None, &x()))];
+        for run in ["run1", "wf_2-b"] {
+            let dir = root.join("workflows").join(run);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("agent-w1.jsonl"), "{}\n").unwrap();
+            same.push((format!("{run}/w1"), dir.join("agent-w1.jsonl")));
+        }
+        for (id, path) in same {
+            assert_eq!(record_of(&t, &id), Some(path), "{id}");
+        }
 
         let listed = folder.list(&t, now()).items;
-        assert_eq!(listed.len(), 4);
-        assert!(listed.iter().all(|s| record_of(&t, s.id.rsplit('/').next().unwrap()).is_some()), "each one that is on the list");
+        assert_eq!(listed.len(), 6);
+        assert!(listed.iter().all(|s| record_of(&t, &s.id).is_some()), "each one that is on the list");
     }
 
     #[test]
@@ -365,17 +373,18 @@ mod tests {
         for id in ["", "/x", "a/b", "a b", "é", &"x".repeat(129), "../x", "a/../agent-abc", "..\\x", "abc.jsonl", "abc\0"] {
             assert_eq!(record_of(&t, id), None, "{id:?}");
         }
-        // And these are where the list does not look.
-        for file in ["workflows/agent-q.jsonl", "workflows/run1/more/agent-q.jsonl", "more/agent-q.jsonl", "../agent-q.jsonl"] {
+        // And these are where the list does not look, or in another run than the one that was asked for.
+        let long = "r".repeat(129);
+        for file in ["workflows/agent-q.jsonl", "workflows/run1/agent-q.jsonl", "workflows/run1/more/agent-q.jsonl", "workflows/run 1/agent-q.jsonl", &format!("workflows/{long}/agent-q.jsonl"), "more/agent-q.jsonl", "../agent-q.jsonl", "agent-run1/q.jsonl"] {
             fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
             fs::write(root.join(file), "{}\n").unwrap();
         }
         let other = home.transcript("/Users/me/shop", "s-2", &x());
         home.subagent(&other, "q", None, &x());
-        for id in ["q", "none"] {
+        for id in ["q", "none", "/q", "./q", "../q", "../more/q", "../../q", "run2/q", "run1/more/q", "run1//q", "run1/./q", "run1/", "run1/../run1/q", "run 1/q", &format!("{long}/q"), "run1\\q", "run1/q.jsonl"] {
             assert_eq!(record_of(&t, id), None, "{id:?}");
         }
-        assert!(record_of(&other, "q").is_some());
+        assert!(record_of(&t, "run1/q").is_some() && record_of(&other, "q").is_some());
     }
 
     #[test]

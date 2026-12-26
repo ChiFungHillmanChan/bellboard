@@ -1,5 +1,5 @@
 // The right half: one session, as its own terminal or as a conversation to read, or one of its subagents.
-import { $, el, put } from "./dom.js";
+import { $, el, put, putCut } from "./dom.js";
 import { lampOf, shortPath } from "./format.js";
 import { subName } from "./subs.js";
 import { sync } from "./sync.js";
@@ -7,13 +7,15 @@ import { forget, showTerminal, terminals } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 /** What is shown: a session's key, a terminal's number, or both. `sub`: the subagent whose conversation covers
- *  that for now, with the key of the session that it belongs to. */
+ *  that for now, with the key and the name of the agent that it belongs to. */
 export const current = { key: null, terminal: null, starting: false, sub: null };
-/** Whose conversation this page wants now, and what it has: a session, or one of its subagents. */
+/** Whose conversation this page wants now, and what it has: a session, or one of its subagents. `known`: the
+ *  app has answered. */
 const about = () => (current.sub ? `${current.sub.key}/${current.sub.id}` : current.key);
-const nothing = () => ({ about: about(), stamp: null, turns: [] });
+const nothing = () => ({ about: about(), stamp: null, turns: [], known: false });
 let talk = nothing();
-let behind = talk; // that of the session, while that of a subagent is shown
+let behind = talk; // that of the session, while that of a subagent is shown. `top`: where the user was in it
+let empty = ""; // what stands in place of a conversation without a word
 let asking = false;
 const listed = new Set(); // sessions whose list of subagents is open here
 
@@ -59,8 +61,8 @@ export function toggleList() {
 /** Shows the conversation of a subagent until `closeSub`, or until something else is opened. */
 export function openSub(sub) {
   if (current.sub?.id === sub.id) return;
-  if (!current.sub) behind = talk;
-  current.sub = { ...sub, key: current.key };
+  if (!current.sub) behind = { ...talk, top: atEnd() ? null : $("talk").scrollTop };
+  current.sub = { ...sub, key: current.key, agent: $("side-name").textContent };
   turnTo(nothing());
   showTerminal(null);
   readTalk();
@@ -71,6 +73,10 @@ export function closeSub() {
   turnTo(behind.about === about() ? behind : nothing());
   showTerminal(current.terminal, false);
   readTalk();
+}
+/** Once the page stands as it did before: to where the user was reading. */
+export function backInPlace() {
+  $("talk").scrollTop = behind.top ?? $("talk").scrollHeight;
 }
 
 /** Forgets the terminals that have ended, once nothing on the board leads to them. The one that is shown
@@ -86,12 +92,12 @@ export async function readTalk() {
   if (asking || !key) return;
   asking = true;
   const asked = about();
-  // One of a workflow is on the list with its run before its id. The app finds that by itself.
-  const next = await invoke("talk", { key, seen: talk.about === asked ? talk.stamp : null, sub: sub && sub.id.split("/").pop() }).catch(() => null);
+  const next = await invoke("talk", { key, seen: talk.about === asked ? talk.stamp : null, sub: sub?.id ?? null }).catch(() => null);
   asking = false;
   if (asked !== about()) return readTalk();
-  if (!next) return;
-  talk = { about: asked, stamp: next[0], turns: next[1] };
+  if (next) talk = { about: asked, stamp: next[0], turns: next[1], known: true };
+  else if (talk.known) return;
+  talk.known = true;
   drawTalk();
 }
 
@@ -107,9 +113,12 @@ function fill(node, text) {
   node.replaceChildren(...parts.map((part, i) => el(i % 2 ? "pre" : "p", "", part.replace(/^\n+|\n+$/g, ""))).filter((n) => n.textContent));
 }
 
+/** Whether the user reads the last words of the conversation, and so wants to see the next ones. */
+const atEnd = () => $("talk").scrollHeight - $("talk").scrollTop - $("talk").clientHeight < 60;
+
 function drawTalk() {
   const box = $("talk");
-  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60 || !box.childElementCount;
+  const follows = atEnd() || !box.childElementCount;
   // A turn keeps its place in the list, so reading further up is not disturbed.
   const seen = new Map();
   const items = talk.turns.map((turn) => {
@@ -124,7 +133,8 @@ function drawTalk() {
     else fill(node, turn.text);
     return node;
   }, () => {});
-  if (atEnd) box.scrollTop = box.scrollHeight;
+  if (!items.length) put(box, empty);
+  if (follows) box.scrollTop = box.scrollHeight;
 }
 
 export function render(state, sessions, t, toolOf) {
@@ -160,7 +170,9 @@ export function render(state, sessions, t, toolOf) {
   put($("side-stop"), t(lamp === "stalled" ? "remove" : "stop"));
   drawSubHead(session, t);
   $("talk").hidden = !current.sub && (current.terminal !== null || (current.starting && current.key === null));
-  if (!$("talk").hidden && !talk.turns.length) put($("talk"), t(over && !current.sub ? "ended" : "noTalk"));
+  const ended = over && !current.sub;
+  empty = t(ended ? "ended" : "noTalk");
+  if (!$("talk").hidden && !talk.turns.length) put($("talk"), ended || talk.known ? empty : "");
 }
 
 /** Whose conversation covers that of the agent, and the way back. */
@@ -168,9 +180,11 @@ function drawSubHead(session, t) {
   const { sub } = current;
   $("side-sub").hidden = !sub;
   if (!sub) return;
-  const now = session?.key === sub.key ? session.subagents.find((a) => a.id === sub.id) : undefined;
-  put($("side-back"), t("backTo", $("side-name").textContent));
-  put($("side-sub-name"), subName(now ?? sub));
+  const own = session?.key === sub.key;
+  if (own) sub.agent = $("side-name").textContent; // once it has ended, there can be another word
+  const now = own ? session.subagents.find((a) => a.id === sub.id) : undefined;
+  putCut($("side-back"), t("backTo", sub.agent));
+  putCut($("side-sub-name"), subName(now ?? sub));
   $("side-sub").dataset.sub = now?.state ?? "";
   put($("side-sub-state"), now ? t(`subState.${now.state}`) : ""); // without news nobody knows it
 }

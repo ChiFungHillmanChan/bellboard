@@ -1,6 +1,6 @@
 // The subagents of an agent: under its row on the board, and beside its terminal as one line that opens into a
 // list. `words` has what the page's own words need: { t, span, putDoing, folder }.
-import { el, put } from "./dom.js";
+import { el, put, putCut } from "./dom.js";
 import { sync } from "./sync.js";
 
 export const subName = (a) => a.description || a.type || a.id;
@@ -22,10 +22,10 @@ export function updateSub(node, a, now, { t, span, putDoing, folder }) {
   if (a.more) return put(node, t("subMore", a.more));
   const { name, status, model, ago, doing } = node.parts;
   node.dataset.sub = a.state;
-  put(name, subName(a));
+  putCut(name, subName(a));
   put(status, t(`subState.${a.state}`));
   // "inherit": the same model as its session.
-  put(model, [now && a.type !== subName(a) && a.type, a.model !== "inherit" && a.model].filter(Boolean).join(" · "));
+  putCut(model, [now && a.type !== subName(a) && a.type, a.model !== "inherit" && a.model].filter(Boolean).join(" · "));
   ago.hidden = !now || !a.lastAt;
   if (!ago.hidden) put(ago, t("ago", span(now - a.lastAt)));
   doing.hidden = a.state !== "running";
@@ -60,13 +60,18 @@ export function drawSubs(root, session, { open, chosen, onToggle, onPick, ...wor
   hold(root, open ? session.key : "");
 }
 
-/** The list keeps the height that it had when the user opened it, and slides. If it grew by itself, the tool in
- *  the terminal under it would get another size each time that a subagent begins or ends. */
+/** The line and room for two that run, as the first one is seldom the last. A third would be cut through
+ *  its name, so that nobody takes it for the end of the list. */
+const LEAST = 152;
+
+/** An open list is as high as its rows need when the user opens it, but at least LEAST, and at most a third of
+ *  the panel or what leaves the terminal its five rows (styles.css). It keeps that and slides: if it grew by
+ *  itself, the tool in the terminal would get another size each time that a subagent begins or ends. */
 function hold(root, opened) {
   if (root.dataset.opened === opened) return;
-  root.style.height = "";
-  const height = opened && root.getBoundingClientRect().height;
-  if (height) root.style.height = `${height}px`;
+  root.style.cssText = opened && "flex: none; max-height: none"; // for a moment, to measure
+  const { height } = root.getBoundingClientRect();
+  root.style.cssText = opened && height ? `height: ${Math.max(height, LEAST)}px` : "";
   if (height || !opened) root.dataset.opened = opened;
 }
 

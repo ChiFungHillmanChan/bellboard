@@ -655,9 +655,9 @@ fn the_conversation_of_a_subagent_is_read_from_its_own_file() {
     let more = fs::read_to_string(&abc).unwrap() + &line("assistant", "And one more.", true);
     fs::write(&abc, more).unwrap();
     assert_eq!(texts(&talk(&first[0], json!("abc"))), ["look for it", "Found it.", "And one more."]);
-    assert_eq!(texts(&talk(&Value::Null, json!("w1"))), ["Checked."], "one of a workflow");
+    assert_eq!(texts(&talk(&Value::Null, json!("run1/w1"))), ["Checked."], "one of a workflow, with its run as on the list");
     assert_eq!(texts(&talk(&Value::Null, Value::Null)), ["the session's own"]);
-    for id in ["none", "", "../../s2", "run1/w1"] {
+    for id in ["none", "", "../../s2", "w1", "run2/w1", "run1/../run1/w1"] {
         assert_eq!(talk(&Value::Null, json!(id)), Value::Null, "{id:?}");
     }
 
