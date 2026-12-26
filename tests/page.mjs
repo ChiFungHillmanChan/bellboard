@@ -304,7 +304,7 @@ try {
 
   await scene("a newer version is one click, and asks first when agents would end", async () => {
     const button = `$$("#update")[0]`;
-    const marked = () => run(`return $$(".marked").map((n) => [n.id || n.dataset.key, n.title])`);
+    const marked = () => run(`return $$(".marked").map((n) => [n.id || n.dataset.key, n.title.split("\\n")[0]])`);
     await run(`push(); on["settings-asked"]({ payload: "about" }); await wait(50)`);
     assert.equal(await run(`return ${button}.hidden`), true);
     assert.match(await run(`return $$("#settings-body")[0].textContent`), /Bellboard 1\.2\.3.*No newer version is known/);
@@ -360,6 +360,57 @@ try {
         return [bar.scrollWidth - bar.clientWidth, whole, seen.length - whole]`);
       assert.ok(over <= 0 && whole >= least && half === 0, `${width}: ${[over, whole, half]}`);
     }
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("the bar says in full what can be opened, where nothing has to give way for that", async () => {
+    const TEXTS = { en: ["New agent", "New agent or terminal"], zh: ["開新 Agent", "開新 Agent 或 Terminal"] };
+    await run(`${accounts} window.of = (count) => Array.from({ length: count }, (_, i) => ({ ...madeAccounts[0], id: "claude@" + i, name: i ? "work" + i : "", limits: [limit(300, 90 - i)] })); window.counted = { working: 3, waiting: 1, idle: 2 }`);
+    /** Whether the bar has its order, and whether the long words are there exactly if they move and cut nothing:
+     *  both are tried here. */
+    const bar = ([short, long]) => run(`const box = (n) => n.getBoundingClientRect(), node = $$(".bar [data-new]")[0], words = node.textContent;
+      const others = (text) => { node.textContent = text; const end = box($$("#usage")[0]).bottom; return [box($$("#open-settings")[0]).left, ...$$("#usage .meter").map(box).filter((r) => r.top < end).map((r) => r.width)]; };
+      const [before, after] = [others("${short}"), others("${long}")], room = before.length === after.length && before.every((at, i) => Math.abs(at - after[i]) <= 0.05);
+      node.textContent = words;
+      const all = [...$$(".bar")[0].children].filter((n) => n.checkVisibility()).map(box), middles = all.map((r) => (r.top + r.bottom) / 2);
+      return { words, right: words === (room ? "${long}" : "${short}"), apart: all.every((r, i) => !i || r.left >= all[i - 1].right), inside: all.at(-1).right <= innerWidth, line: Math.max(...middles) - Math.min(...middles) < 2, named: [node.title.startsWith("${long}"), node.getAttribute("aria-label")] }`);
+    const good = { right: true, apart: true, inside: true, line: true };
+    for (const [lang, texts] of Object.entries(TEXTS)) for (const width of [1700, 1280, 1000, 900, 760, 660, 560]) {
+      await resize(width);
+      for (const count of [0, 1, 3, 9]) {
+        await run(`settings.lang = "${lang}"; madeAccounts = of(${count}); push()`);
+        await until(async () => {
+          const { words, ...rest } = await bar(texts);
+          assert.deepEqual(rest, { ...good, named: [true, texts[1]] }, `${lang}, ${width}, ${count} accounts, "${words}"`);
+          if (width === 1700 && count < 9) assert.equal(words, texts[1], "there is room for all");
+        });
+      }
+    }
+    // Only the size of the window changes. The name of this account has no room in a narrow one, whatever the font.
+    // At once: the page draws itself each second, and nobody should see the wrong words for so long.
+    for (const [lang, [short, long]] of Object.entries(TEXTS)) {
+      await run(`settings.lang = "${lang}"; madeAccounts = [{ ...of(1)[0], name: "w".repeat(24) }]; push()`);
+      for (const [width, expected] of [[1700, long], [560, short], [1700, long]]) {
+        await resize(width);
+        await run(`for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame)`);
+        assert.equal((await bar([short, long])).words, expected, `at ${width}`);
+      }
+    }
+    // And only the mark on Settings, which takes a little room too.
+    await run(`settings.lang = "en"; madeAccounts = of(3); push()`);
+    let gaveWay = 0;
+    for (let width = 1300; width > 560; width -= 10) {
+      await resize(width);
+      const both = [];
+      for (const newer of ["null", `{ version: "9.9.9", notes: "", percent: null }`]) {
+        await run(`on.newer({ payload: ${newer} })`);
+        const { words, right } = await bar(TEXTS.en);
+        assert.equal(right, true, `${newer}, at ${width}`);
+        both.push(words);
+      }
+      if (both[0] !== both[1]) gaveWay++;
+    }
+    assert.ok(gaveWay, "at some width it was the mark that decided");
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
@@ -1476,7 +1527,7 @@ try {
     assert.deepEqual(await rows(), [false, false, false, false, true]);
     assert.ok(![before, ""].includes(await words()), "it says something else");
     assert.equal(await title(), "New terminal");
-    assert.deepEqual(await run(`return [$$(".bar [data-new]")[0], $$("#empty [data-new]")[0]].map((n) => [n.textContent, n.getAttribute("aria-label")])`), [["New agent", "New agent or terminal"], ["New agent or terminal", null]], "the buttons that lead there say so too");
+    assert.deepEqual(await run(`return [$$(".bar [data-new]")[0], $$("#empty [data-new]")[0]].map((n) => [n.textContent, n.getAttribute("aria-label")])`), [["New agent or terminal", "New agent or terminal"], ["New agent or terminal", null]], "the buttons that lead there say so too");
     await run(`$$("#new-start")[0].click()`);
     const [asked] = await until(async () => { const list = await called("open_here"); assert.equal(list.length, 1); return list; });
     assert.deepEqual([asked.what, await called("launch"), await called("add_account")], [{ shell: { folder: "/w/shop" } }, [], []]);
@@ -1542,6 +1593,10 @@ try {
       ["C", ["Would you like to run the following command?\n$ rm -rf dist", "Yes, proceed", "No, and tell Codex what to do differently"], ["Answer here"]],
       ["B", ["npm test"], ["Allow once", "Refuse", "Answer here"]],
     ], "the question is there, and one way to answer it"));
+    // What cannot be clicked looks like the words of the question, and not like a button that is switched off.
+    const looks = await run(`const look = (n) => { const { borderTopWidth, backgroundColor, boxShadow } = getComputedStyle(n); return [borderTopWidth, backgroundColor, boxShadow].join(); };
+      return $$(".ask .choices").map((list) => [new Set([...list.children].map((n) => n.getBoundingClientRect().left)).size, ...[...list.children].map((n) => look(n) === look($$(".ask .question")[0]))])`);
+    assert.deepEqual(looks, [[1, true, true], [1, true, true]], "one under the other, without a frame");
     await run(`await wait(700); $$(".ask button")[0].click()`);
     await until(async () => assert.equal(await focused(), "terminal"));
     assert.equal(await run(`return $$("#side-name")[0].textContent`), "A");
@@ -1808,6 +1863,11 @@ try {
     assert.deepEqual(await run(`return $$("#side-tabs [role=tab]").map(${lastLine})`), ["Cmd+1", "Cmd+2", "Cmd+3"].map(written));
     assert.equal(await run(`return $$("#side-tabs [data-new]")[0].title`), `New agent or terminal (${written("Cmd+T")})\nNext terminal (${written("Shift+Cmd+]")})\nPrevious terminal (${written("Shift+Cmd+[")})`);
     assert.equal(await run(`return $$("#say-text")[0].title`), `Message to A (${written("Cmd+L")})`);
+    // On a Mac the menu of the app says it. Windows has no such menu.
+    const settingsTitle = () => run(`return $$("#open-settings")[0].title`);
+    assert.equal(await settingsTitle(), mac ? "" : "Settings (Ctrl+,)");
+    await run(`on.newer({ payload: { version: "9.9.9", notes: "", percent: null } })`);
+    assert.equal(await settingsTitle(), mac ? "Update to 9.9.9" : "Update to 9.9.9\nSettings (Ctrl+,)");
     await until(async () => assert.equal(await focused(), "terminal"));
     for (const [what, name] of [["next", "B"], ["next", "shop"], ["next", "A"], ["prev", "shop"], ["prev", "B"], ["nth:3", "shop"], ["nth:1", "A"], ["nth:9", "A"], ["nth:2", "B"]]) await goes(what, name);
     assert.equal(await focused(), "terminal");
@@ -1956,6 +2016,16 @@ try {
     await run(`push()`);
     await picture("empty");
     await run(`fill()`);
+    // The bar, with four accounts and with one.
+    for (const [name, list] of [["bar", "madeAccounts"], ["bar-one-account", "madeAccounts.slice(0, 1)"]]) {
+      await run(`window.kept = madeAccounts; madeAccounts = ${list}; fill()`);
+      for (const [size, width] of [["wide", 1280], ["middle", 900], ["narrow", 560]]) {
+        await resize(width, 420);
+        await picture(`${name}-${size}`);
+      }
+      await run(`madeAccounts = kept; fill()`);
+    }
+    await resize(1280);
     await click("#open-settings");
     const ids = await run(`return $$("#settings-nav button").map((n) => n.dataset.key)`);
     for (const id of ids) {

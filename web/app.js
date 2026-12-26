@@ -23,6 +23,7 @@ let failure = null;
 const opened = new Set(); // sessions whose subagent list is open
 
 const t = (key, ...args) => translate(lang, key, ...args);
+const withKeys = (text, what) => `${text} (${keysOf(what, mac)})`;
 const span = (ms) => {
   const d = duration(ms);
   return t(`dur.${d.unit}`, d.a, d.b);
@@ -547,7 +548,6 @@ function render() {
   $("tool-filter").hidden = used.length < 2;
   $("search").placeholder = t("search");
   $("search").setAttribute("aria-label", t("search"));
-  const withKeys = (text, what) => `${text} (${keysOf(what, mac)})`;
   for (const node of document.querySelectorAll("[data-label]")) {
     const { label, keys, more } = node.dataset;
     node.setAttribute("aria-label", t(label));
@@ -585,6 +585,7 @@ function render() {
   $("say-text").title = withKeys($("say-text").placeholder, "say");
   renderNew();
   renderSettings();
+  fitNew();
 }
 
 let told = null; // the language that the menu bar and the notifications use
@@ -612,6 +613,27 @@ function renderUsage() {
     put(node.firstElementChild, name(a));
   });
 }
+
+const bar = document.querySelector(".bar");
+let fitted = ""; // what stood in the bar when its words were chosen
+/** The button in the bar says in full what it opens, where nothing else there has to give way for that. How wide the
+ *  words are depends on the font, so they are tried. */
+function fitNew() {
+  const now = JSON.stringify([innerWidth, lang, $("counts").textContent, $("usage").textContent, Boolean(newer)]);
+  if (now === fitted) return;
+  fitted = now;
+  const node = bar.querySelector("[data-new]");
+  /** Where Settings begins, and how wide each account is that can be seen. */
+  const others = (words) => {
+    put(node, t(words));
+    const { bottom } = $("usage").getBoundingClientRect();
+    const seen = [...$("usage").children].map((one) => one.getBoundingClientRect()).filter((one) => one.top < bottom);
+    return [$("open-settings").getBoundingClientRect().left, ...seen.map((one) => one.width)];
+  };
+  const [short, long] = [others("newAgent"), others("tabs.add")];
+  if (short.length !== long.length || short.some((at, i) => Math.abs(at - long[i]) > 0.05)) put(node, t("newAgent"));
+}
+new ResizeObserver(fitNew).observe(bar);
 
 /** Claude Code can go on with a conversation with another account. The others have no way to. */
 function renderSideAccount(s) {
@@ -652,7 +674,8 @@ const addAccount = () => openNew(true);
 function renderSettings() {
   const button = $("open-settings");
   button.classList.toggle("marked", Boolean(newer));
-  button.title = newer ? t("update.to", newer.version) : "";
+  // On a Mac the menu of the app says the shortcut. Windows has no such menu.
+  button.title = [newer ? t("update.to", newer.version) : "", mac ? "" : withKeys(t("settings"), "settings")].filter(Boolean).join("\n");
   drawSettings({ state, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update });
 }
 function showSettings(id) {
@@ -899,7 +922,12 @@ await listen("close-asked", async ({ payload }) => {
   if ($("closing-box").checked) await invoke("set_settings", { patch: { onClose: choice } }).catch(() => {});
   invoke(choice === "stay" ? "hide" : "quit");
 });
-await listen("newer", ({ payload }) => { newer = payload; if (awake()) renderSettings(); });
+await listen("newer", ({ payload }) => {
+  newer = payload;
+  if (!awake()) return;
+  renderSettings();
+  fitNew();
+});
 await listen("update-asked", () => { showSettings("about"); update(); }); // there it says how far it is
 newer ??= await invoke("get_newer");
 version = await invoke("get_version");
