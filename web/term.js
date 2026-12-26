@@ -16,9 +16,10 @@ export const SHELL = "shell";
  *  has closed it, and does not want its last words) and how it is attached: `output` (the channel, or
  *  null), `live` (its picture is up to date), `drawn` (a promise for that, which `settle` keeps), `looks`
  *  (who reads it now), `answers` (what its tool asks the terminal is answered here), `left` (a promise:
- *  the page has left it, and nothing more comes). For the next picture: `up` (how far from the end the user
- *  was reading), `told` (the last that its tool heard of being in front) and `old` (it has ended, and its
- *  last words are not in the picture). */
+ *  the page has left it, and nothing more comes) and `moving` (null, or: once it is drawn, it is brought to this
+ *  `line`; Infinity is its end, and null where the user has scrolled to since). For the next picture: `up` (how
+ *  far from the end the user was reading), `told` (the last that its tool heard of being in front) and `old`
+ *  (it has ended, and its last words are not in the picture). */
 export const terminals = new Map();
 /** What a terminal sends when it comes to the front, and when it is not there any more. */
 const FRONT = "\x1b[I", AWAY = "\x1b[O";
@@ -50,7 +51,7 @@ function create(about) {
     const key = event.key.toLowerCase();
     return !(key === "v" || (key === "c" && term.hasSelection()));
   });
-  const entry = { term, box, plain: about.tool === SHELL, ended: false, closing: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, answers: false, left: Promise.resolve(), up: 0, told: null, old: false, ...about };
+  const entry = { term, box, plain: about.tool === SHELL, ended: false, closing: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, answers: false, left: Promise.resolve(), moving: null, up: 0, told: null, old: false, ...about };
   // One that was made out of sight cannot be measured before it is drawn for the first time.
   const first = term.onRender(() => { if (size(entry)) { first.dispose(); fit(); } });
   return entry;
@@ -90,25 +91,44 @@ export function fit() {
   // A picture on its way was made for the old size.
   const next = (entry?.live || (entry?.ended && !entry.old)) && size(entry);
   if (!next || (next.cols === entry.term.cols && next.rows === entry.term.rows)) return;
-  const { baseY, viewportY } = entry.term.buffer.active;
-  if (baseY === viewportY) toEnd(entry);
+  if (entry.moving ? entry.moving.line !== null : isAtEnd(entry)) bring(entry, entry.moving?.line);
   entry.term.resize(next.cols, next.rows);
   if (!entry.ended) invoke("terminal_size", { id: shown, ...next });
 }
 
-/** Keeps a terminal at its end once it is drawn. One that comes on the screen learns its new height only
- *  then, and its scroll bar not even then. Until it does, it stands some lines above its end, as if the
- *  user had scrolled, and does not follow its tool any more. */
-function toEnd(entry) {
-  entry.ending ??= entry.term.onRender(() => {
-    entry.ending.dispose();
-    entry.ending = null;
-    setTimeout(() => {
+function isAtEnd({ term }) {
+  const { baseY, viewportY } = term.buffer.active;
+  return baseY === viewportY;
+}
+
+/** Keeps a terminal at its end, or at this line, once it is drawn. One that comes on the screen learns its new
+ *  height only then, and its scroll bar not even then. Until it does, it stands some lines above its end, as if
+ *  the user had scrolled, and does not follow its tool any more. A user who does scroll before that stays where
+ *  they are: what xterm moves by itself, it moves while it brings its scroll bar up to date. */
+function bring(entry, line = Infinity) {
+  const { term } = entry, viewport = term._core?._viewport;
+  entry.moving?.stop();
+  let timer;
+  const drawn = term.onRender(() => {
+    drawn.dispose();
+    timer = setTimeout(() => {
+      moving.stop();
       if (!entry.box.isConnected) return;
-      entry.term._core?._viewport?._sync?.();
-      entry.term.scrollToBottom();
+      viewport?._sync?.();
+      if (moving.line === Infinity) term.scrollToBottom();
+      else if (moving.line !== null) term.scrollToLine(moving.line);
     });
   });
+  const scrolled = viewport?.onRequestScrollLines?.(() => { if (!viewport._isSyncing) moving.line = isAtEnd(entry) ? Infinity : null; });
+  const moving = entry.moving = {
+    line,
+    stop() {
+      clearTimeout(timer);
+      drawn.dispose();
+      scrolled?.dispose();
+      entry.moving = null;
+    },
+  };
 }
 
 // In a narrow window Settings covers the terminal, and then it has no size.
@@ -167,8 +187,10 @@ function attach(id, entry) {
 function drawn(id, entry) {
   entry.live = true;
   fit();
-  if (entry.up) entry.term.scrollLines(-entry.up);
-  else toEnd(entry);
+  if (entry.up) {
+    entry.term.scrollLines(-entry.up);
+    bring(entry, entry.term.buffer.active.baseY - entry.up); // in another size, that was not the right line yet
+  } else bring(entry);
   tell(id, entry, id === seen() && document.hasFocus() && document.activeElement === entry.term.textarea);
 }
 

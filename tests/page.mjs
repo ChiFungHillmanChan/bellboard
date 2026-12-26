@@ -125,6 +125,9 @@ const resize = async (width, height = 820) => {
 };
 const called = (name) => run(`await wait(150); return calls.filter(([c]) => c === "${name}").map(([, args]) => args)`);
 
+/** Until the terminal on the screen has the keys. It takes them once the page has drawn it. */
+const terminalHasKeys = () => until(async () => assert.ok(await run(`return Boolean(document.activeElement.closest(".term")?.checkVisibility())`), "the terminal has the keys"));
+
 const words = process.argv[2] ?? "";
 let played = 0;
 async function scene(name, play) {
@@ -175,7 +178,8 @@ try {
   await scene("a session that arrives does not take over what is being typed", async () => {
     await run(`push({ id: "T", job: "t" }, { id: "S" }); await bring(0); push({ id: "T", job: "t", terminal: 1 }, { id: "S" });
       replies.open_here = () => new Promise((done) => { window.finish = () => done(2); });
-      await bring(1); $$("#confirm-yes")[0].click(); await wait(100); $$(".row .name")[0].click(); await wait(150)`);
+      await bring(1); $$("#confirm-yes")[0].click(); await wait(100); $$(".row .name")[0].click()`);
+    await terminalHasKeys();
     await press("ab");
     await run(`finish(); await wait(200)`);
     await press("cd");
@@ -208,6 +212,7 @@ try {
 
   await scene("Option and a number types a character, and a reload is refused", async () => {
     await run(`push({ id: "A", job: "a" }); await bring(0)`);
+    await terminalHasKeys();
     await send("Input.dispatchKeyEvent", { type: "keyDown", modifiers: 1, key: "#", code: "Digit3", text: "#", unmodifiedText: "3", windowsVirtualKeyCode: 51 });
     if (process.platform === "darwin") assert.deepEqual((await called("terminal_type")).map((c) => c.text), ["#"]);
     const kept = `const e = (type, init) => !document.body.dispatchEvent(new type(...init)); return [e(KeyboardEvent, ["keydown", { key: "F5", bubbles: true, cancelable: true }]), e(KeyboardEvent, ["keydown", { key: "r", ctrlKey: true, bubbles: true, cancelable: true }]), e(MouseEvent, ["contextmenu", { bubbles: true, cancelable: true }])]`;
@@ -937,12 +942,20 @@ try {
     await send("Emulation.setFocusEmulationEnabled", { enabled: false });
   });
 
+  /** Until a terminal has drawn its new size: before that, the page may still bring it to its end. */
+  const atRest = (id) => until(async () => assert.ok(await run(`const { live, moving } = (await import("/term.js")).terminals.get(${id}); return live && !moving`), "nothing is on its way"));
+  /** A computer that draws late: after `hold` nothing is drawn before `draw`. */
+  const drawsLate = () => run(`const now = requestAnimationFrame.bind(window), held = [];
+    window.hold = () => { window.requestAnimationFrame = (f) => held.push(f); };
+    window.draw = () => { window.requestAnimationFrame = now; held.splice(0).forEach((f) => f(performance.now())); }`);
+
   await scene("where the user was reading is found again", async () => {
     await run(`openedByApp(1); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 })`);
     await choose(0);
     await until(async () => assert.match(await run(`return screenText()`), /line 299$/));
     const place = () => run(`const { term } = (await import("/term.js")).terminals.get(1), { baseY, viewportY } = term.buffer.active; return [baseY - viewportY, screenText()]`);
-    await run(`await wait(200); (await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
+    await atRest(1);
+    await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
     await until(async () => assert.match((await place())[1], /line 200$/));
     const before = await place();
     assert.equal(before[0], 100);
@@ -950,9 +963,58 @@ try {
     await moved(["detach 1"]);
     await run(`look = { visible: true, front: true }; beat()`);
     await moved(["attach 1"]);
+    await atRest(1);
+    await until(async () => assert.deepEqual(await place(), before)); // the text is there once it is drawn
+    // Also when the window has another size by then, and the tool writes on before it is drawn.
+    await drawsLate();
+    await run(`calls.length = 0; look = { visible: false, front: false }; beat()`);
+    await moved(["detach 1"]);
+    await resize(1280, 600);
+    await run(`hold(); look = { visible: true, front: true }; beat()`);
+    await moved(["attach 1"]);
     await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
-    await run(`await wait(300)`);
-    assert.deepEqual(await place(), before);
+    await run(`show(0, "more\\nand more\\n"); await wait(100); draw()`);
+    await atRest(1);
+    await until(async () => { const [up, text] = await place(); assert.deepEqual([up, /line 200$/.test(text)], [102, true], `in a lower window: ${text.slice(-9)}`); });
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("who scrolls up while the terminal gets another size stays there", async () => {
+    await run(`openedByApp(1); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 })`);
+    await choose(0);
+    await until(async () => assert.match(await run(`return screenText()`), /line 299$/));
+    await atRest(1);
+    const place = () => run(`const { term } = (await import("/term.js")).terminals.get(1), { baseY, viewportY } = term.buffer.active; return { rows: term.rows, up: baseY - viewportY }`);
+    const type = (text) => run(`const box = $$("#say-text")[0]; box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event("input", { bubbles: true }))`);
+    const turn = async (deltaY) => {
+      const [x, y] = await run(`const r = $$("#terms")[0].getBoundingClientRect(); return [r.x + 100, r.y + 100]`);
+      await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY });
+    };
+    await drawsLate();
+    const { rows } = await place();
+    await run(`hold()`);
+    await type("a\nb\nc");
+    await until(async () => assert.ok((await place()).rows < rows, "it has made room"));
+    await turn(-600);
+    const { up } = await until(async () => { const now = await place(); assert.ok(now.up > 0, "it is scrolled"); return now; });
+    await run(`draw()`);
+    await atRest(1);
+    assert.equal((await place()).up, up, "the page does not take the user back to the end");
+    await run(`show(0, "more\\nand more\\n")`);
+    await until(async () => assert.equal((await place()).up, up + 2, "nor does what the tool writes"));
+    // Who has turned back to the end by then is at the end, and stays there. One turn is only some lines.
+    const toEnd = () => until(async () => { await turn(600); assert.equal((await place()).up, 0); });
+    await toEnd();
+    await run(`hold()`);
+    await type("");
+    await until(async () => assert.equal((await place()).rows, rows));
+    await until(async () => { await turn(-600); assert.ok((await place()).up > 0); });
+    await toEnd();
+    await run(`draw()`);
+    await atRest(1);
+    assert.equal((await place()).up, 0, "at the end again");
+    await run(`show(0, "more\\n")`);
+    await until(async () => assert.match(await run(`return screenText()`), /more$/, "and it follows its tool"));
   });
 
   await scene("the phone command needs one look at its terminal, also when the user has gone to another one", async () => {
@@ -997,7 +1059,10 @@ try {
     const ends = (id) => run(`const { baseY, viewportY } = (await import("/term.js")).terminals.get(${id}).term.buffer.active; return [baseY > 200, baseY - viewportY]`);
     const lines = `Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("") + "end"`;
     for (let id = 1; id <= 12; id++) { // it depends on when it is drawn: without its care, one of three was wrong
-      const atEnd = (why) => until(async () => assert.deepEqual(await ends(id), [true, 0], `${id}: how far it is from its end, ${why}`));
+      const atEnd = async (why) => {
+        await atRest(id);
+        await until(async () => assert.deepEqual(await ends(id), [true, 0], `${id}: how far it is from its end, ${why}`));
+      };
       // It was in a bigger window before.
       await run(`on["terminal-opened"]({ payload: { id: ${id}, key: null, tool: "claude", folder: "/w/shop", cols: 100, rows: ${29 + id} } }); show(${id - 1}, ${lines}); push({ id: "P${id}", terminal: ${id} }); await wait(${id * 3}); $$(".row .name")[0].click(); await wait(200)`);
       await atEnd("at first");
@@ -1006,6 +1071,7 @@ try {
     }
     // While its tool writes, the message box grows and gets smaller.
     await run(`const box = $$("#say-text")[0]; for (let i = 0; i < 40; i++) { box.value = "a\\n".repeat(i % 6); box.dispatchEvent(new Event("input", { bubbles: true })); show(11, "\\nmore " + i); await wait(i % 9); }`);
+    await atRest(12);
     await until(async () => assert.deepEqual(await ends(12), [true, 0]));
   });
 
@@ -1045,7 +1111,8 @@ try {
       assert.equal(await sayBox(), null, "it cannot be moved here");
     }
     await choose(3);
-    await run(`await wait(50); $$("#say-text")[0].focus()`);
+    await terminalHasKeys();
+    await run(`$$("#say-text")[0].focus()`);
     await press("half");
     await run(`push({ id: "A", terminal: 1, ...asks("t", "Bash", "ls") })`);
     assert.deepEqual(await sayBox(), ["half", false, ask]);
@@ -1128,10 +1195,12 @@ try {
       return { box: $$("#say-text")[0].getBoundingClientRect().height, say: $$("#say")[0].getBoundingClientRect().height, rows: term.rows, up: baseY - viewportY, last: screenText().endsWith("line 299end"),
         over: $$("#terms")[0].getBoundingClientRect().bottom - $$("#say")[0].getBoundingClientRect().top, below: $$("#say")[0].getBoundingClientRect().bottom - innerHeight, slides: $$("#say-text")[0].scrollHeight > $$("#say-text")[0].clientHeight }`);
     const fill = (text) => run(`const box = $$("#say-text")[0]; box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event("input", { bubbles: true }))`);
-    /** Once the terminal has made room: its end is in sight, and nothing covers it. */
+    /** Once the terminal has made room and has drawn it: its end is in sight, and nothing covers it. */
     const settled = (check) => until(async () => {
+      const early = await at();
+      assert.ok(check(early), JSON.stringify(early));
+      await atRest(1);
       const now = await at();
-      assert.ok(check(now), JSON.stringify(now));
       assert.deepEqual([now.up, now.last, Math.round(now.over), Math.round(now.below)], [0, true, 0, 0], "the end of the terminal stays in sight");
       return now;
     });
@@ -1176,7 +1245,9 @@ try {
     await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
     await run(`$$("#say-text")[0].focus()`);
     await enter();
-    const after = await until(async () => { const now = await at(); assert.equal(now.rows, one.rows); return now; });
+    await until(async () => assert.equal((await at()).rows, one.rows));
+    await atRest(1);
+    const after = await at();
     assert.deepEqual([after.box, after.say, after.up >= 95], [one.box, one.say, true], `who reads further up stays there: ${after.up}`);
     // Its line of words has always the same room.
     for (const width of [1280, 560]) for (const lang of ["en", "zh"]) {
@@ -1874,6 +1945,7 @@ try {
     await key("wide");
     assert.deepEqual(await inWhole(), [true, false, true]);
     await goes("next", "shop");
+    await terminalHasKeys();
     await key("wide");
     assert.deepEqual(await inWhole(), [false, true, false]);
     // A dialog has all keys. (Enter in one of its fields starts an agent, so that one is not tried.)
