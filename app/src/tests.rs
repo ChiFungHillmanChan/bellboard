@@ -80,14 +80,26 @@ draw() {
 	esac
 }
 ask() { printf '\033[2J\033[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n'; }
+list() { printf '\033[2J\033[H  Update available\r\n\r\n› 1. Update now\r\n  2. Skip\r\n'; }
+file() { while [ ! -e "$1" ]; do sleep 0.05; done; }
 case "$PWD" in
-*/newer) printf '\033[2J\033[H  Update available\r\n\r\n› 1. Update now\r\n  2. Skip\r\n'; says idle ;;
+*/newer) list; says idle ;;
+*/opens) list; says idle; file go; printf '\033[?2004h'; draw ;;
+*/view) printf '\033[2J\033[H  Settings\r\n\r\n  Theme  dark\r\n'; says idle ;;
+*/note) printf '\033[?2004h'; line='[Pasted text #1 +9 lines]'; draw; says idle ;;
+*/long | */long-draft) # drawn once, and then more than a terminal keeps, all in one place
+	case "$PWD" in *draft) line='mine ' ;; esac
+	printf '\033[?2004h'; draw
+	dd if=/dev/zero bs=600000 count=1 2>/dev/null | tr '\0' '\r'
+	case "$0" in *codex) row=3 ;; *) row=4 ;; esac
+	[ -n "$line" ] && printf '\033[%s;1H\033[2m>\033[0m' "$row"
+	printf '\033[%s;%sH' "$row" $((3 + ${#line})); says idle ;;
 */asks) ask; says blocked ;;
 */plain) draw; says idle ;;
 */busy | */later) printf '\033[?2004h'; draw; says working ;;
 *) printf '\033[?2004h'; draw; says idle ;;
 esac
-case "$PWD" in */later) while [ ! -e go ]; do sleep 0.05; done; printf 'idle now: ' >> keys; says idle ;; esac
+case "$PWD" in */later) file go; printf 'idle now: ' >> keys; says idle ;; esac
 while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${piece%x} && [ -n "$piece" ]; do
 	typed=$typed$piece
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
@@ -96,6 +108,9 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 	case "$PWD$line" in
 	*/reports?*) says blocked ;;
 	*/swaps?*) ask; continue ;;
+	*/long*) printf '%s' "$line"; continue ;;
+	*/slow?*) file go ;;
+	*/turns?*) file go; draw; file ask; list; continue ;;
 	esac
 	draw
 done
@@ -548,6 +563,8 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     until("it has its new size", || text(&seen).ends_with("size 20 90\r\n").then_some(()));
     let views = call(&window, "terminals", json!({})).unwrap();
     assert_eq!((&views[3]["cols"], &views[3]["rows"]), (&json!(90), &json!(20)));
+    let shows = lock(&hub.terminals).1[&id].shows();
+    assert_eq!((shows.len(), shows[18].as_str()), (20, "size 20 90"), "the app's own picture of it has that size too");
 
     // The page that asks for one gets its output from the start, and needs no news of it.
     call(&window, "open_here", json!({ "what": new("four"), "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap();
@@ -687,6 +704,104 @@ fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
 }
 
+/// Tools draw only what changes, so what is on the screen can be older than all that is kept.
+#[test]
+fn the_screen_is_known_however_much_was_written_since() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    for tool in ["claude", "codex"] {
+        let [long, draft] = ["long", "long-draft"].map(|name| Agent::new(&window, &place, tool, name, None));
+        let keys = [&long, &draft].map(|agent| agent.key(Lamp::Idle));
+        for agent in [&long, &draft] {
+            until("the beginning is lost", || lock(&lock(&hub.terminals).1[&agent.id].written).scroll.dropped().then_some(()));
+        }
+        assert_eq!((long.say(&keys[0], "hello"), draft.say(&keys[1], "hello")), (Ok(Value::Null), Err(json!("unsent"))), "{tool}: alone, and behind a draft");
+        until("it is sent", || (long.file("sent") == "hello\n").then_some(()));
+        assert_eq!(draft.keys(), "\x1b[200~hello\x1b[201~", "{tool}: no Enter");
+    }
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+#[test]
+fn nothing_is_typed_where_something_else_stands_or_nothing_can() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let no = |code: &str| Err(json!(code));
+    for tool in ["claude", "codex"] {
+        let [note, view, own] = ["note", "view", "box"].map(|name| Agent::new(&window, &place, tool, name, None));
+        let key = note.key(Lamp::Idle);
+        assert_eq!((note.say(&key, "a\nb"), note.say(&key, "short")), (no("taken"), no("taken")), "{tool}: a note of some other text");
+        assert_eq!(note.keys(), "", "{tool}");
+        assert_eq!(view.say(&view.key(Lamp::Idle), "hello"), no("noLine"), "{tool}");
+        assert_eq!(view.keys(), "", "{tool}");
+        // It stands there from an earlier try, and looks like a list to choose from.
+        let key = own.key(Lamp::Idle);
+        own.press("1. first");
+        until("it is typed", || (own.file("keys") == "1. first").then_some(()));
+        until("it is shown", || lock(&lock(&hub.terminals).1[&own.id].written).scroll.copy().windows(8).any(|shown| shown == b"1. first").then_some(()));
+        assert_eq!((own.say(&key, "1. first"), own.keys().as_str()), (no("unsent"), "1. first"), "{tool}");
+    }
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+/// A list opens after the text was seen, and before Enter.
+#[test]
+fn enter_comes_with_the_last_look_at_the_screen() {
+    let (place, app, window) = typing();
+    let hub = &app.state::<Hub>();
+    for tool in ["claude", "codex"] {
+        let agent = Agent::new(&window, &place, tool, "turns", None);
+        agent.key(Lamp::Idle);
+        let (id, file) = (agent.id, |name: &str| fs::write(agent.folder.join(name), "").unwrap());
+        let shows = |text: &str| until(text, || String::from_utf8_lossy(&lock(&lock(&hub.terminals).1[&id].written).scroll.copy()).contains(text).then_some(()));
+        std::thread::scope(|threads| {
+            let said = threads.spawn(move || say_to(hub, id, "hello"));
+            until("it is typed", || (agent.file("keys") == "\x1b[200~hello\x1b[201~").then_some(()));
+            // Whether the agent asks something cannot be told as long as this is held.
+            let latest = lock(&hub.latest);
+            file("go");
+            shows("hello");
+            std::thread::sleep(Duration::from_millis(300)); // for it to be seen
+            file("ask");
+            shows("Update now");
+            drop(latest);
+            assert_eq!(said.join().unwrap(), Err("unsent"), "{tool}");
+        });
+        assert_eq!(agent.keys(), "\x1b[200~hello\x1b[201~", "{tool}: Enter would install something");
+    }
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+#[test]
+fn a_message_and_the_command_for_the_phone_do_not_mix() {
+    let (place, app, window) = typing();
+    let hub = &app.state::<Hub>();
+    let agent = Agent::new(&window, &place, "claude", "slow", None);
+    let (id, key) = (agent.id, agent.key(Lamp::Idle));
+    let phone = |step: Step| to_phone(app.state(), &key, step);
+    std::thread::scope(|threads| {
+        let said = threads.spawn(move || say_to(hub, id, "hello"));
+        until("it is typed", || (agent.file("keys") == "\x1b[200~hello\x1b[201~").then_some(()));
+        let (handle, key) = (app.handle().clone(), key.clone());
+        let command = threads.spawn(move || to_phone(handle.state(), &key, Step::Type));
+        std::thread::sleep(Duration::from_millis(300)); // for it to be typed, if it does not wait
+        fs::write(agent.folder.join("go"), "").unwrap();
+        assert_eq!((said.join().unwrap(), command.join().unwrap()), (Ok(()), Ok(())));
+    });
+    until("one after the other", || (agent.file("keys") == "\x1b[200~hello\x1b[201~\r/remote-control").then_some(()));
+    assert_eq!(say_to(hub, id, "next"), Err("taken"), "until the page has seen that the command stands alone");
+    phone(Step::Enter).unwrap();
+    until("the command is sent", || (agent.file("sent") == "hello\n/remote-control\n").then_some(()));
+    assert_eq!(say_to(hub, id, "next"), Ok(()));
+    until("it is sent", || (agent.file("sent") == "hello\n/remote-control\nnext\n").then_some(()));
+    assert_eq!(agent.keys(), "\x1b[200~hello\x1b[201~\r/remote-control\r\x1b[200~next\x1b[201~\r");
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
 #[test]
 fn the_first_message_waits_until_the_agent_does() {
     let (place, app, window) = typing();
@@ -705,17 +820,24 @@ fn the_first_message_waits_until_the_agent_does() {
         assert_eq!(later.file("keys"), "idle now: \x1b[200~  hello\nthere\x1b[201~\r", "{tool}");
     }
     let next = || unsent.recv_timeout(Duration::from_secs(30)).expect("the page is told");
-    // Idle, it says, and shows a list where Enter would install something.
-    let newer = new("codex", "newer", "3 tests");
-    assert_eq!(next(), json!({ "key": newer.key(Lamp::Idle), "id": newer.id, "why": "asking" }));
-    assert_eq!(newer.keys(), "");
+    // Idle, it says, and shows a list where Enter would install something. The user takes it away in one
+    // of them.
+    let [newer, opens] = ["newer", "opens"].map(|name| new("codex", name, "3 tests"));
+    opens.key(Lamp::Idle);
+    std::thread::sleep(Duration::from_secs(1)); // for it to be tried
+    assert_eq!(opens.file("keys"), "");
+    fs::write(opens.folder.join("go"), "").unwrap();
+    until("it is sent after all", || (opens.file("sent") == "3 tests\n").then_some(()));
+    assert_eq!(opens.file("keys"), "\x1b[200~3 tests\x1b[201~\r");
     assert_eq!(next(), json!({ "key": busy.key(Lamp::Working), "id": busy.id, "why": "notIdle" }));
     assert_eq!(busy.keys(), "", "never typed blind");
-    assert_eq!(lock(&hub.terminals).1.len(), 4, "all of them stay open");
+    assert_eq!(next(), json!({ "key": newer.key(Lamp::Idle), "id": newer.id, "why": "asking" }), "only after all the time");
+    assert_eq!(newer.keys(), "");
+    assert_eq!(lock(&hub.terminals).1.len(), 5, "all of them stay open");
 
     let open = |first: &str| call(&window, "open_here", json!({ "what": { "new": { "tool": "codex", "folder": place.base, "first": first } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
     assert_eq!(open(&"x".repeat(20_001)), Err(json!("tooLong")));
-    assert_eq!(lock(&hub.terminals).1.len(), 4, "before anything is started");
+    assert_eq!(lock(&hub.terminals).1.len(), 5, "before anything is started");
     let id = open(" \n").unwrap().as_u64().unwrap() as u32;
     assert!(lock(&hub.terminals).1[&id].first.is_none(), "an empty box is no message");
     assert!(unsent.try_recv().is_err());

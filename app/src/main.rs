@@ -11,7 +11,7 @@ use bellboard_core::monitor::{Monitor, Terminal};
 use bellboard_core::others::{stamp, OtherTools, Stamp};
 use bellboard_core::procs::{running, AgentScanner};
 use bellboard_core::pty::{Pty, Start};
-use bellboard_core::screen;
+use bellboard_core::screen::{self, Screen};
 use bellboard_core::scroll::Scroll;
 use bellboard_core::settings::SettingsStore;
 use bellboard_core::signals::Listener;
@@ -72,14 +72,16 @@ const REDRAW: Duration = Duration::from_millis(100);
 /// For a tool to show what was typed into it, and how often its screen is looked at in that time.
 const SHOWS_TEXT: Duration = Duration::from_millis(2500);
 const LOOK_AT_TEXT: Duration = Duration::from_millis(60);
+/// For the page to look whether the command for the phone stands alone, and to say what is to be done.
+const PHONE_DECIDES: Duration = Duration::from_secs(6);
 /// For a new agent to wait for its first message. The user may have to trust the folder before.
 const FIRST_WAITS: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 90 });
 
-/// What a terminal has written, and the page while it shows it. One lock for both: a page that begins
-/// to look gets everything once, first what was there and then what comes.
-#[derive(Default)]
+/// What a terminal has written, what it shows now, and the page while it shows it. One lock for all: a
+/// page that begins to look gets everything once, first what was there and then what comes.
 struct Written {
     scroll: Scroll,
+    screen: Screen,
     page: Option<Channel<InvokeResponseBody>>,
 }
 
@@ -95,8 +97,9 @@ struct Open {
     folder: PathBuf,
     /// The message that waits until the agent does.
     first: Option<First>,
-    /// Held while a message is typed: the next one waits until this one is sent.
-    saying: Arc<Mutex<()>>,
+    /// Held while something is typed on its input line from here: the next one waits until this one is
+    /// sent. In it: since when the command for the phone stands there, until the page has decided about it.
+    saying: Arc<Mutex<Option<Instant>>>,
 }
 
 struct First {
@@ -125,6 +128,11 @@ impl Open {
     fn view(&self) -> TerminalView {
         let ((cols, rows), folder) = (self.size, self.folder.to_string_lossy().into_owned());
         TerminalView { id: self.terminal.id, key: self.terminal.key.clone(), tool: self.tool.clone(), folder, cols, rows }
+    }
+
+    /// The rows that it shows now.
+    fn shows(&self) -> Vec<String> {
+        lock(&self.written).screen.rows()
     }
 }
 
@@ -198,6 +206,24 @@ impl Hub {
     fn session_in(&self, terminal: u32) -> Option<Session> {
         let latest = lock(&self.latest);
         latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).find(|s| s.terminal == Some(terminal)).cloned()
+    }
+
+    /// Looked up every time: a terminal can end, and get another size, while something waits for it.
+    fn with_terminal<T>(&self, id: u32, look: impl FnOnce(&Open) -> T) -> Result<T, &'static str> {
+        lock(&self.terminals).1.get(&id).map(look).ok_or("gone")
+    }
+
+    /// Whether the agent in a terminal asks something now, for the moment in which the terminal is locked.
+    /// The board can be some seconds behind, so this looks where the tool itself tells of it. One that
+    /// nothing is known about may ask something.
+    fn asks(&self, terminal: u32) -> impl Fn(&Open) -> bool {
+        let s = self.session_in(terminal);
+        let account = s.as_ref().and_then(|s| self.account(s.tool, &s.account).ok());
+        move |open| match (&s, &account) {
+            (Some(s), Some(account)) if s.tool == CLAUDE => waits_now(&account.folder, s),
+            (Some(s), _) if s.tool != CLAUDE => lock(&open.listening).says().is_some_and(|says| says.state == Said::Blocked),
+            _ => true,
+        }
     }
 
     /// A session on the board, or a conversation from before.
@@ -368,7 +394,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let start = Start { program: &program, files: &files, args: &args, variable: account.variable(), folder: &folder, cols, rows };
     let by_itself = output.is_none();
     let listening = Arc::new(Mutex::new(Listener::default()));
-    let written = Arc::new(Mutex::new(Written { page: output, ..Written::default() }));
+    let written = Arc::new(Mutex::new(Written { scroll: Scroll::default(), screen: Screen::new(cols, rows), page: output }));
     let (listener, writes, handle) = (listening.clone(), written.clone(), app.clone());
     let on_output = Box::new(move |bytes: &[u8]| {
         let mut listener = lock(&listener);
@@ -378,6 +404,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         drop(listener);
         let mut written = lock(&writes);
         written.scroll.push(bytes);
+        written.screen.feed(bytes);
         if let Some(page) = &written.page {
             let _ = page.send(InvokeResponseBody::Raw(bytes.to_vec()));
         }
@@ -463,6 +490,7 @@ fn terminal_type(hub: State<Hub>, id: u32, text: &str) {
 fn terminal_size(hub: State<Hub>, id: u32, cols: u16, rows: u16) {
     if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
         open.size = (cols, rows);
+        lock(&open.written).screen.resize(cols, rows);
         open.pty.resize(cols, rows);
     }
 }
@@ -550,17 +578,22 @@ enum Step {
 #[tauri::command(async)]
 fn to_phone(hub: State<Hub>, key: &str, step: Step) -> Result<(), &'static str> {
     const COMMAND: &str = "/remote-control";
-    let s = hub.session(key).filter(|s| HAS_PHONE.contains(&s.tool)).ok_or("gone")?;
-    let id = s.terminal.ok_or("gone")?;
+    let find = || hub.session(key).filter(|s| HAS_PHONE.contains(&s.tool)).ok_or("gone");
+    let id = find()?.terminal.ok_or("gone")?;
+    let saying = hub.with_terminal(id, |open| open.saying.clone())?;
+    let mut stands = lock(&saying);
     // The board can be some seconds old; what the program reports itself is not.
-    let says = lock(&hub.terminals).1.get(&id).and_then(|open| lock(&open.listening).says());
+    let (s, says) = (find()?, hub.with_terminal(id, |open| lock(&open.listening).says())?);
     let busy = s.lamp() != Lamp::Idle || says.is_some_and(|says| !matches!(says.state, Said::Idle | Said::Done));
     match step {
         Step::Undo => terminal_type(hub, id, &"\x7f".repeat(COMMAND.len())),
         _ if busy => return Err("notIdle"),
+        // The page took too long: a message may have been typed behind it since.
+        Step::Enter if stands.is_none_or(|since| since.elapsed() >= PHONE_DECIDES) => return Err("notAlone"),
         Step::Type => terminal_type(hub, id, COMMAND),
         Step::Enter => terminal_type(hub, id, "\r"),
     }
+    *stands = matches!(step, Step::Type).then(Instant::now);
     Ok(())
 }
 
@@ -621,57 +654,51 @@ fn message(text: &str) -> Result<String, &'static str> {
 
 /// Types a message on the input line of the tool in this terminal, and presses Enter there. Not while
 /// the tool asks something, and Enter only when its screen shows that exactly this text stands alone
-/// on that line. `unsent`: the text stands in the terminal, and the user has to judge.
+/// on that line. `unsent`: the text stands in the terminal, and the user has to judge. After every other
+/// code nothing of it does.
 fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
     let text = message(text)?;
-    // Every time looked up again: it can end, and get another size, while this waits for it.
-    let with = |look: &dyn Fn(&Open) -> bool| lock(&hub.terminals).1.get(&id).map(look).ok_or("gone");
-    let shown = || {
-        let (written, (cols, rows)) = lock(&hub.terminals).1.get(&id).map(|open| (open.written.clone(), open.size)).ok_or("gone")?;
-        let bytes = lock(&written).scroll.copy();
-        Ok::<_, &'static str>(screen::rows(&bytes, cols, rows))
-    };
-    let write = |keys: &[u8]| if with(&|open| open.pty.write(keys).is_ok())? { Ok(()) } else { Err("gone") };
-    // The board can be some seconds behind, so the question is looked for where the tool itself tells of
-    // it. One that nothing is known about may ask something.
-    let asks = || {
-        let Some(s) = hub.session_in(id) else { return true };
-        if s.tool == CLAUDE {
-            return hub.account(s.tool, &s.account).map_or(true, |account| waits_now(&account.folder, &s));
+    let saying = hub.with_terminal(id, |open| open.saying.clone())?;
+    let phone = lock(&saying);
+    if phone.is_some_and(|since| since.elapsed() < PHONE_DECIDES) {
+        return Err("taken");
+    }
+    let asks = hub.asks(id);
+    hub.with_terminal(id, |open| {
+        if asks(open) {
+            return Err("asking");
         }
-        with(&|open| lock(&open.listening).says().is_some_and(|says| says.state == Said::Blocked)).unwrap_or(true)
-    };
-
-    let saying = lock(&hub.terminals).1.get(&id).map(|open| open.saying.clone()).ok_or("gone")?;
-    let _alone = lock(&saying);
-    let before = shown()?;
-    if asks() || screen::offers_choice(&before) {
-        return Err("asking");
-    }
-    // Left there by an earlier try. Typed once more it would stand there twice, and until the tool has
-    // drawn that, its screen would look right.
-    if screen::typed_alone(&before, &text) {
-        return Err("unsent");
-    }
-    write(&screen::keys(&text, with(&|open| lock(&open.listening).pastes())?)?)?;
+        // Also when the same text stands there. Typed once more it would be there twice, and until the
+        // tool has drawn that, its screen would look right.
+        if let Some(why) = screen::refuses(&open.shows(), &text) {
+            return Err(why);
+        }
+        let keys = screen::keys(&text, lock(&open.listening).pastes())?;
+        open.pty.write(&keys).map_err(|_| "gone")
+    })??;
     let typed = Instant::now();
-    while !screen::typed_alone(&shown()?, &text) {
+    while !hub.with_terminal(id, |open| screen::typed_alone(&open.shows(), &text))? {
         if typed.elapsed() >= SHOWS_TEXT {
             return Err("unsent");
         }
         std::thread::sleep(LOOK_AT_TEXT);
     }
-    // It may have asked something since.
-    if asks() {
-        return Err("unsent");
-    }
-    write(b"\r")?;
+    // It may ask something since, or show something else. This last look and Enter are one: the terminal
+    // is locked for both.
+    let asks = hub.asks(id);
+    hub.with_terminal(id, |open| {
+        if asks(open) || !screen::typed_alone(&open.shows(), &text) {
+            return Err("unsent");
+        }
+        open.pty.write(b"\r").map_err(|_| "gone")
+    })??;
     hub.refresh_now();
     Ok(())
 }
 
 /// Sends the first messages whose agents wait for the user now. One that did not wait in all this time
-/// may be at a question of its own, or at a sign-in, and nothing is ever typed blind.
+/// may be at a question of its own, or at a sign-in, and nothing is ever typed blind. While something
+/// else stands in the way it is tried again: the user may answer a question or close a list.
 fn say_first<R: Runtime>(app: &AppHandle<R>) {
     #[derive(Clone, Serialize)]
     struct Unsent {
@@ -687,10 +714,14 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
         let (Some(first), app) = (first, app.clone()) else { continue };
         std::thread::spawn(move || {
             let hub = app.state::<Hub>();
-            let sent = if idle { say_to(&hub, id, &first.text) } else { Err("notIdle") };
-            if let Err(why) = sent {
-                let _ = app.emit("first-unsent", Unsent { key: hub.session_in(id).map(|s| s.key), id, why });
+            let Err(why) = (if idle { say_to(&hub, id, &first.text) } else { Err("notIdle") }) else { return };
+            if matches!(why, "asking" | "taken" | "noLine") && first.since.elapsed() < FIRST_WAITS {
+                if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
+                    open.first = Some(first);
+                    return;
+                }
             }
+            let _ = app.emit("first-unsent", Unsent { key: hub.session_in(id).map(|s| s.key), id, why });
         });
     }
 }

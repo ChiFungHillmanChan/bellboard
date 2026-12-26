@@ -123,7 +123,7 @@ pub fn refuses(rows: &[String], text: &str) -> Option<&'static str> {
 
 /// Whether the lowest row with a mark is a choice in a numbered list. In such a list Enter takes the
 /// choice that is marked, and a digit takes another one.
-pub fn offers_choice(rows: &[String]) -> bool {
+fn offers_choice(rows: &[String]) -> bool {
     rows.iter().rev().find_map(|row| marked(inside(row))).is_some_and(|first| {
         let rest = first.trim_start_matches(|c: char| c.is_ascii_digit());
         rest.len() < first.len() && rest.strip_prefix('.').is_some_and(|rest| rest.starts_with(char::is_whitespace))
