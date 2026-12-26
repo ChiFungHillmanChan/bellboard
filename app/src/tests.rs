@@ -60,11 +60,11 @@ while read -r word; do echo "<$word>"; done
 /// Draws an input line and says back what is typed after its mark, as Claude Code or as Codex: only the
 /// first has a box around it, and each says in its own way what it is doing. The name of its folder
 /// decides what else it does. In that folder it keeps every key that it reads, and every line that was
-/// sent to it.
+/// sent to it, without a space at its end. While a list of its own is open, Enter sends nothing.
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 stty -icanon -echo -icrnl
-esc=$(printf '\033') enter=$(printf '\r') typed= line=
+esc=$(printf '\033') enter=$(printf '\r') typed= line= above= polls=
 says() {
 	case "$0" in
 	*codex) printf '\033]7501;state=%s:app=codex\033\\' "$1" ;;
@@ -74,6 +74,7 @@ says() {
 }
 draw() {
 	printf '\033[2J\033[H> before\r\n\r\n'
+	[ -n "$above" ] && printf '  %s\r\n\r\n' "$above"
 	case "$0" in
 	*codex) printf '\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line" ;;
 	*) printf '────────\r\n\033[1m> \033[0m%s\r\n────────\r\n  ? for help' "$line" ;;
@@ -96,20 +97,26 @@ case "$PWD" in
 	printf '\033[%s;%sH' "$row" $((3 + ${#line})); says idle ;;
 */asks) ask; says blocked ;;
 */plain) draw; says idle ;;
+*/redraws) # its screen again each time that the size changes: for that it must not wait for a key
+	polls=1; stty min 0 time 1; trap 'stty size >> drawn; draw' WINCH; printf '\033[?2004h'; draw; says idle ;;
 */busy | */later) printf '\033[?2004h'; draw; says working ;;
 *) printf '\033[?2004h'; draw; says idle ;;
 esac
 case "$PWD" in */later) file go; printf 'idle now: ' >> keys; says idle ;; esac
-while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${piece%x} && [ -n "$piece" ]; do
+while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${piece%x} && [ -n "$piece$polls" ]; do
+	[ -n "$piece" ] || continue
 	typed=$typed$piece
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
 	line=$(printf '%s' "${typed%"$enter"}" | sed "s/$esc\[20[01]~//g")
-	case "$typed" in *"$enter") printf '%s\n' "$line" >> sent; typed= line= ;; esac
+	case "$typed" in *"$enter") [ -z "$above" ] && printf '%s\n' "${line% }" >> sent; typed= line= above=; draw; continue ;; esac
+	above=
 	case "$PWD$line" in
+	*/files?*) case "${line##* }" in @*) above=notes.txt ;; esac ;;
+	*/always?*) above=notes.txt ;;
 	*/reports?*) says blocked ;;
 	*/swaps?*) ask; continue ;;
 	*/long*) printf '%s' "$line"; continue ;;
-	*/slow?*) file go ;;
+	*/slow?*) file go; draw; sleep 0.5; continue ;;
 	*/turns?*) file go; draw; file ask; list; continue ;;
 	esac
 	draw
@@ -632,14 +639,14 @@ fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
         let key = one.key(Lamp::Idle);
         assert_eq!(one.say(&key, "hello"), Ok(Value::Null), "{tool}");
         until("it is sent", || (one.file("sent") == "hello\n").then_some(()));
-        assert_eq!(one.file("keys"), "\x1b[200~hello\x1b[201~\r");
+        assert_eq!(one.file("keys"), "\x1b[200~hello \x1b[201~\r");
         assert_eq!(one.say(&key, "你好\r\nand  bye \n"), Ok(Value::Null), "{tool}");
         until("it is sent", || (one.file("sent") == "hello\n你好\nand  bye\n").then_some(()));
         // Two paragraphs. The tool shows the empty line between them.
         let before = one.file("keys").len();
         assert_eq!(one.say(&key, "first part\n\nsecond part"), Ok(Value::Null), "{tool}");
         until("it is sent", || one.file("sent").ends_with("\nfirst part\n\nsecond part\n").then_some(()));
-        assert_eq!(one.file("keys")[before..], *"\x1b[200~first part\n\nsecond part\x1b[201~\r", "{tool}");
+        assert_eq!(one.file("keys")[before..], *"\x1b[200~first part\n\nsecond part \x1b[201~\r", "{tool}");
         // What would end the paste early, and be keys from there on.
         assert_eq!(one.say(&key, "a\x1b[201~\rb\x03"), Ok(Value::Null), "{tool}");
         until("it is sent", || one.file("sent").ends_with("\na[201~\nb\n").then_some(()));
@@ -651,9 +658,9 @@ fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
         one.press("mine ");
         until("it is typed", || (since() == "mine ").then_some(()));
         assert_eq!(one.say(&key, "hello"), no("unsent"), "something of the user's was there");
-        assert_eq!(since(), "mine \x1b[200~hello\x1b[201~", "{tool}: no Enter");
+        assert_eq!(since(), "mine \x1b[200~hello \x1b[201~", "{tool}: no Enter");
         assert_eq!(one.say(&key, "mine hello"), no("unsent"), "it stands there already, and typed again it would be there twice");
-        assert_eq!(since(), "mine \x1b[200~hello\x1b[201~", "{tool}: nothing is typed again");
+        assert_eq!(since(), "mine \x1b[200~hello \x1b[201~", "{tool}: nothing is typed again");
         one.press("\r");
         until("the user has sent it", || one.file("sent").ends_with("\nmine hello\n").then_some(()));
 
@@ -671,7 +678,7 @@ fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
         assert_eq!(plain.say(&key, "a\nb"), no("oneLine"), "without a paste in one piece, a new line is Enter");
         assert_eq!(plain.say(&key, "hello"), Ok(Value::Null));
         until("it is sent", || (plain.file("sent") == "hello\n").then_some(()));
-        assert_eq!(plain.file("keys"), "hello\r", "{tool}");
+        assert_eq!(plain.file("keys"), "hello \r", "{tool}");
 
         // It asks: nothing may reach the question.
         assert_eq!(asks.say(&asks.key(Lamp::Waiting), "yes"), no("asking"));
@@ -683,7 +690,7 @@ fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
         // stands alone on its screen. The other only shows it.
         for late in [reports, swaps] {
             assert_eq!(late.say(&late.key(Lamp::Idle), "hello"), no("unsent"), "{:?}", late.folder);
-            assert_eq!(late.keys(), "\x1b[200~hello\x1b[201~", "{:?}: no Enter", late.folder);
+            assert_eq!(late.keys(), "\x1b[200~hello \x1b[201~", "{:?}: no Enter", late.folder);
         }
 
         call(&window, "terminal_close", json!({ "id": plain.id })).unwrap();
@@ -717,7 +724,68 @@ fn the_screen_is_known_however_much_was_written_since() {
         }
         assert_eq!((long.say(&keys[0], "hello"), draft.say(&keys[1], "hello")), (Ok(Value::Null), Err(json!("unsent"))), "{tool}: alone, and behind a draft");
         until("it is sent", || (long.file("sent") == "hello\n").then_some(()));
-        assert_eq!(draft.keys(), "\x1b[200~hello\x1b[201~", "{tool}: no Enter");
+        assert_eq!(draft.keys(), "\x1b[200~hello \x1b[201~", "{tool}: no Enter");
+    }
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+/// The app can lose its picture of a screen. The tool draws it again then, when it is asked to.
+#[test]
+fn a_screen_that_is_lost_is_drawn_again() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let no = |code: &str| Err(json!(code));
+    for tool in ["claude", "codex"] {
+        let [again, never, asks] = ["redraws", "box", "asks"].map(|name| Agent::new(&window, &place, tool, name, None));
+        let keys = [&again, &never].map(|agent| agent.key(Lamp::Idle));
+        let lose = |agent: &Agent| lock(&lock(&hub.terminals).1[&agent.id].written).screen.lose();
+        let asking = asks.key(Lamp::Waiting);
+        lose(&asks);
+        assert_eq!(asks.say(&asking, "yes"), no("asking"), "{tool}");
+        assert!(lock(&hub.terminals).1[&asks.id].redrawn.is_none(), "{tool}: a question need not jump");
+        until("it is drawn", || lock(&hub.terminals).1[&again.id].shows().iter().any(|row| row.contains("? for help")).then_some(()));
+        lose(&again);
+        assert_eq!(again.say(&keys[0], "hello"), Ok(Value::Null), "{tool}");
+        until("it is sent", || (again.file("sent") == "hello\n").then_some(()));
+        let drawn = again.file("drawn");
+        assert!(drawn.ends_with("30 100\n"), "{tool}: it has its old size again: {drawn:?}");
+
+        // Not over and over: a screen that jumps is worse than a message that has to wait.
+        lose(&again);
+        assert_eq!(again.say(&keys[0], "next"), no("noLine"), "{tool}");
+        std::thread::sleep(Duration::from_millis(500)); // for it to be drawn, if it is
+        assert_eq!((again.file("drawn"), again.file("keys").as_str()), (drawn.clone(), "\x1b[200~hello \x1b[201~\r"), "{tool}");
+        // Later it is asked again, and what stood there all the time is seen.
+        again.press("mine ");
+        until("it is typed", || again.file("keys").ends_with("\rmine ").then_some(()));
+        lock(&hub.terminals).1.get_mut(&again.id).unwrap().redrawn = None;
+        assert_eq!(again.say(&keys[0], "next"), no("unsent"), "{tool}");
+        assert!(again.file("drawn").len() > drawn.len());
+        assert_eq!(again.keys(), "\x1b[200~hello \x1b[201~\rmine \x1b[200~next \x1b[201~", "{tool}: no Enter");
+
+        // This one does not draw anything by itself.
+        lose(&never);
+        assert_eq!(never.say(&keys[1], "hello"), no("noLine"), "{tool}");
+        assert_eq!(never.keys(), "", "{tool}");
+        assert!(lock(&lock(&hub.terminals).1[&never.id].written).screen.is_lost(), "{tool}: a part of it is not the screen");
+    }
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+/// Tools open a list while the last word begins in a certain way. Enter takes a row of it then.
+#[test]
+fn enter_is_not_pressed_while_a_list_is_open() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    for tool in ["claude", "codex"] {
+        let [files, always] = ["files", "always"].map(|name| Agent::new(&window, &place, tool, name, None));
+        assert_eq!(files.say(&files.key(Lamp::Idle), "look at @notes"), Ok(Value::Null), "{tool}: a space closes the list");
+        until("it is sent", || (files.file("sent") == "look at @notes\n").then_some(()));
+        assert_eq!(files.keys(), "\x1b[200~look at @notes \x1b[201~\r", "{tool}");
+        assert_eq!(always.say(&always.key(Lamp::Idle), "hello"), Err(json!("unsent")), "{tool}");
+        assert_eq!(always.keys(), "\x1b[200~hello \x1b[201~", "{tool}: no Enter");
     }
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
@@ -746,30 +814,41 @@ fn nothing_is_typed_where_something_else_stands_or_nothing_can() {
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
 }
 
-/// A list opens after the text was seen, and before Enter.
+/// A list opens after the text was seen, and before Enter: also when it was seen well once.
 #[test]
 fn enter_comes_with_the_last_look_at_the_screen() {
     let (place, app, window) = typing();
     let hub = &app.state::<Hub>();
-    for tool in ["claude", "codex"] {
-        let agent = Agent::new(&window, &place, tool, "turns", None);
+    for (tool, one_look) in [("claude", false), ("codex", false), ("claude", true), ("codex", true)] {
+        let agent = Agent::new(&window, &place, tool, if one_look { "once/turns" } else { "turns" }, None);
         agent.key(Lamp::Idle);
+        let mut judged = true;
         let (id, file) = (agent.id, |name: &str| fs::write(agent.folder.join(name), "").unwrap());
         let shows = |text: &str| until(text, || String::from_utf8_lossy(&lock(&lock(&hub.terminals).1[&id].written).scroll.copy()).contains(text).then_some(()));
         std::thread::scope(|threads| {
             let said = threads.spawn(move || say_to(hub, id, "hello"));
-            until("it is typed", || (agent.file("keys") == "\x1b[200~hello\x1b[201~").then_some(()));
+            until("it is typed", || (agent.file("keys") == "\x1b[200~hello \x1b[201~").then_some(()));
             // Whether the agent asks something cannot be told as long as this is held.
-            let latest = lock(&hub.latest);
+            let mut latest = lock(&hub.latest);
             file("go");
             shows("hello");
             std::thread::sleep(Duration::from_millis(300)); // for it to be seen
+            if one_look {
+                drop(latest);
+                let free = Instant::now();
+                std::thread::sleep(LOOK_AT_TEXT / 3);
+                latest = lock(&hub.latest);
+                // On a very slow machine it may have looked twice, and then it is right to send it.
+                judged = free.elapsed() < LOOK_AT_TEXT;
+            }
             file("ask");
             shows("Update now");
             drop(latest);
-            assert_eq!(said.join().unwrap(), Err("unsent"), "{tool}");
+            let said = said.join().unwrap();
+            assert!(!judged || said == Err("unsent"), "{tool}, seen well once {one_look}: {said:?}");
         });
-        assert_eq!(agent.keys(), "\x1b[200~hello\x1b[201~", "{tool}: Enter would install something");
+        let keys = agent.keys();
+        assert!(!judged || keys == "\x1b[200~hello \x1b[201~", "{tool}: Enter would install something: {keys:?}");
     }
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
@@ -784,20 +863,35 @@ fn a_message_and_the_command_for_the_phone_do_not_mix() {
     let phone = |step: Step| to_phone(app.state(), &key, step);
     std::thread::scope(|threads| {
         let said = threads.spawn(move || say_to(hub, id, "hello"));
-        until("it is typed", || (agent.file("keys") == "\x1b[200~hello\x1b[201~").then_some(()));
+        until("it is typed", || (agent.file("keys") == "\x1b[200~hello \x1b[201~").then_some(()));
         let (handle, key) = (app.handle().clone(), key.clone());
         let command = threads.spawn(move || to_phone(handle.state(), &key, Step::Type));
         std::thread::sleep(Duration::from_millis(300)); // for it to be typed, if it does not wait
         fs::write(agent.folder.join("go"), "").unwrap();
         assert_eq!((said.join().unwrap(), command.join().unwrap()), (Ok(()), Ok(())));
     });
-    until("one after the other", || (agent.file("keys") == "\x1b[200~hello\x1b[201~\r/remote-control").then_some(()));
+    until("one after the other", || (agent.file("keys") == "\x1b[200~hello \x1b[201~\r/remote-control").then_some(()));
+    assert_eq!(agent.file("sent"), "hello\n", "the tool had taken that Enter before anything else was typed");
     assert_eq!(say_to(hub, id, "next"), Err("taken"), "until the page has seen that the command stands alone");
+    until("the page sees it", || screen::typed_alone(&lock(&hub.terminals).1[&id].shows(), "/remote-control").then_some(()));
     phone(Step::Enter).unwrap();
-    until("the command is sent", || (agent.file("sent") == "hello\n/remote-control\n").then_some(()));
     assert_eq!(say_to(hub, id, "next"), Ok(()));
-    until("it is sent", || (agent.file("sent") == "hello\n/remote-control\nnext\n").then_some(()));
-    assert_eq!(agent.keys(), "\x1b[200~hello\x1b[201~\r/remote-control\r\x1b[200~next\x1b[201~\r");
+    until("each is sent by itself", || (agent.file("sent") == "hello\n/remote-control\nnext\n").then_some(()));
+    let sent = "\x1b[200~hello \x1b[201~\r/remote-control\r\x1b[200~next \x1b[201~\r";
+    assert_eq!(agent.file("keys"), sent);
+
+    // The page takes the command back when it does not stand alone, but not once it took too long: then a
+    // message can stand behind it, and would lose its end.
+    phone(Step::Type).unwrap();
+    phone(Step::Undo).unwrap();
+    let undone = format!("{sent}/remote-control{}", "\x7f".repeat(15));
+    until("it is taken back", || (agent.file("keys") == undone).then_some(()));
+    assert_eq!(phone(Step::Undo), Err("notAlone"), "there is nothing to take back");
+    phone(Step::Type).unwrap();
+    let saying = lock(&hub.terminals).1[&id].saying.clone();
+    *lock(&saying) = Instant::now().checked_sub(PHONE_DECIDES);
+    assert_eq!((phone(Step::Undo), phone(Step::Enter)), (Err("notAlone"), Err("notAlone")));
+    assert_eq!(agent.keys(), format!("{undone}/remote-control"));
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
 }
@@ -817,7 +911,7 @@ fn the_first_message_waits_until_the_agent_does() {
         assert_eq!(later.file("keys"), "", "{tool}: it is busy");
         fs::write(later.folder.join("go"), "").unwrap();
         until("it is sent", || (later.file("sent") == "  hello\nthere\n").then_some(()));
-        assert_eq!(later.file("keys"), "idle now: \x1b[200~  hello\nthere\x1b[201~\r", "{tool}");
+        assert_eq!(later.file("keys"), "idle now: \x1b[200~  hello\nthere \x1b[201~\r", "{tool}");
     }
     let next = || unsent.recv_timeout(Duration::from_secs(30)).expect("the page is told");
     // Idle, it says, and shows a list where Enter would install something. The user takes it away in one
@@ -828,7 +922,7 @@ fn the_first_message_waits_until_the_agent_does() {
     assert_eq!(opens.file("keys"), "");
     fs::write(opens.folder.join("go"), "").unwrap();
     until("it is sent after all", || (opens.file("sent") == "3 tests\n").then_some(()));
-    assert_eq!(opens.file("keys"), "\x1b[200~3 tests\x1b[201~\r");
+    assert_eq!(opens.file("keys"), "\x1b[200~3 tests \x1b[201~\r");
     assert_eq!(next(), json!({ "key": busy.key(Lamp::Working), "id": busy.id, "why": "notIdle" }));
     assert_eq!(busy.keys(), "", "never typed blind");
     assert_eq!(next(), json!({ "key": newer.key(Lamp::Idle), "id": newer.id, "why": "asking" }), "only after all the time");

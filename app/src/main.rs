@@ -72,6 +72,9 @@ const REDRAW: Duration = Duration::from_millis(100);
 /// For a tool to show what was typed into it, and how often its screen is looked at in that time.
 const SHOWS_TEXT: Duration = Duration::from_millis(2500);
 const LOOK_AT_TEXT: Duration = Duration::from_millis(60);
+/// For a tool to draw its screen again, and how seldom it is asked to: the user sees it jump.
+const DRAWS_AGAIN: Duration = Duration::from_secs(1);
+const DRAW_AGAIN_AFTER: Duration = Duration::from_secs(10);
 /// For the page to look whether the command for the phone stands alone, and to say what is to be done.
 const PHONE_DECIDES: Duration = Duration::from_secs(6);
 /// For a new agent to wait for its first message. The user may have to trust the folder before.
@@ -100,6 +103,8 @@ struct Open {
     /// Held while something is typed on its input line from here: the next one waits until this one is
     /// sent. In it: since when the command for the phone stands there, until the page has decided about it.
     saying: Arc<Mutex<Option<Instant>>>,
+    /// When its tool was last asked to draw its screen again: see `draw_again`.
+    redrawn: Option<Instant>,
 }
 
 struct First {
@@ -133,6 +138,12 @@ impl Open {
     /// The rows that it shows now.
     fn shows(&self) -> Vec<String> {
         lock(&self.written).screen.rows()
+    }
+
+    /// Gives it another size. The picture has it first: what the tool draws for that size comes after.
+    fn fit(&self, cols: u16, rows: u16) {
+        lock(&self.written).screen.resize(cols, rows);
+        self.pty.resize(cols, rows);
     }
 }
 
@@ -424,7 +435,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
     let terminal = Terminal { id, pid: pty.pid, account: Some(account.name.clone()), key, says: None };
     let first = first.map(|text| First { text, since: Instant::now() });
-    let open = Open { pty, terminal, listening, written, size: (cols, rows), tool, folder, first, saying: Arc::default() };
+    let open = Open { pty, terminal, listening, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None };
     let view = open.view();
     terminals.0 = id;
     terminals.1.insert(id, open);
@@ -490,8 +501,7 @@ fn terminal_type(hub: State<Hub>, id: u32, text: &str) {
 fn terminal_size(hub: State<Hub>, id: u32, cols: u16, rows: u16) {
     if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
         open.size = (cols, rows);
-        lock(&open.written).screen.resize(cols, rows);
-        open.pty.resize(cols, rows);
+        open.fit(cols, rows);
     }
 }
 
@@ -585,13 +595,17 @@ fn to_phone(hub: State<Hub>, key: &str, step: Step) -> Result<(), &'static str> 
     // The board can be some seconds old; what the program reports itself is not.
     let (s, says) = (find()?, hub.with_terminal(id, |open| lock(&open.listening).says())?);
     let busy = s.lamp() != Lamp::Idle || says.is_some_and(|says| !matches!(says.state, Said::Idle | Said::Done));
+    // The page took too long: a message may have been typed behind it since.
+    let late = stands.is_none_or(|since| since.elapsed() >= PHONE_DECIDES);
     match step {
-        Step::Undo => terminal_type(hub, id, &"\x7f".repeat(COMMAND.len())),
-        _ if busy => return Err("notIdle"),
-        // The page took too long: a message may have been typed behind it since.
-        Step::Enter if stands.is_none_or(|since| since.elapsed() >= PHONE_DECIDES) => return Err("notAlone"),
+        Step::Enter | Step::Type if busy => return Err("notIdle"),
+        Step::Enter | Step::Undo if late => return Err("notAlone"),
         Step::Type => terminal_type(hub, id, COMMAND),
-        Step::Enter => terminal_type(hub, id, "\r"),
+        Step::Undo => terminal_type(hub, id, &"\x7f".repeat(COMMAND.len())),
+        Step::Enter => {
+            terminal_type(hub.clone(), id, "\r");
+            until_taken(&hub, id, COMMAND);
+        }
     }
     *stands = matches!(step, Step::Type).then(Instant::now);
     Ok(())
@@ -652,10 +666,52 @@ fn message(text: &str) -> Result<String, &'static str> {
     }
 }
 
+/// Asks the tool in this terminal to draw its screen again when the app's picture of it is lost, and waits
+/// for that. It does when its width changes, so it gets one column less for a moment.
+fn draw_again(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
+    if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
+        if !lock(&open.written).screen.is_lost() || open.redrawn.is_some_and(|at| at.elapsed() < DRAW_AGAIN_AFTER) {
+            return Ok(());
+        }
+        open.redrawn = Some(Instant::now());
+        open.fit(open.size.0.saturating_sub(1), open.size.1);
+    }
+    std::thread::sleep(REDRAW);
+    // The page may have given it another size by now.
+    hub.with_terminal(id, |open| open.fit(open.size.0, open.size.1))?;
+    let has_line = |rows: &[String]| screen::refuses(rows, text) != Some("noLine");
+    let (asked, mut last) = (Instant::now(), Vec::new());
+    while asked.elapsed() < DRAWS_AGAIN {
+        std::thread::sleep(LOOK_AT_TEXT);
+        let rows = hub.with_terminal(id, Open::shows)?;
+        // The same twice, as it can draw in several pieces.
+        if has_line(&rows) && rows == last {
+            return Ok(());
+        }
+        last = rows;
+    }
+    hub.with_terminal(id, |open| {
+        let mut written = lock(&open.written);
+        if !has_line(&written.screen.rows()) {
+            // It may have drawn nothing, and what it changes later is not all that there is.
+            written.screen.lose();
+        }
+    })
+}
+
+/// Waits until the tool has taken an Enter: the text does not stand on its input line any more. What is
+/// typed before that can reach the tool in one piece with the Enter, and then it is one text with two lines.
+fn until_taken(hub: &Hub, id: u32, text: &str) {
+    let pressed = Instant::now();
+    while pressed.elapsed() < SHOWS_TEXT && hub.with_terminal(id, |open| screen::typed_alone(&open.shows(), text)).unwrap_or(false) {
+        std::thread::sleep(LOOK_AT_TEXT);
+    }
+}
+
 /// Types a message on the input line of the tool in this terminal, and presses Enter there. Not while
-/// the tool asks something, and Enter only when its screen shows that exactly this text stands alone
-/// on that line. `unsent`: the text stands in the terminal, and the user has to judge. After every other
-/// code nothing of it does.
+/// the tool asks something, and Enter only when its screen shows that this would send exactly this
+/// text. `unsent`: the text stands in the terminal, and the user has to judge. After every other code
+/// nothing of it does.
 fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
     let text = message(text)?;
     let saying = hub.with_terminal(id, |open| open.saying.clone())?;
@@ -664,35 +720,50 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
         return Err("taken");
     }
     let asks = hub.asks(id);
-    hub.with_terminal(id, |open| {
+    if hub.with_terminal(id, asks)? {
+        return Err("asking");
+    }
+    draw_again(hub, id, &text)?;
+    let asks = hub.asks(id);
+    let before = hub.with_terminal(id, |open| {
         if asks(open) {
             return Err("asking");
         }
+        let before = open.shows();
         // Also when the same text stands there. Typed once more it would be there twice, and until the
         // tool has drawn that, its screen would look right.
-        if let Some(why) = screen::refuses(&open.shows(), &text) {
+        if let Some(why) = screen::refuses(&before, &text) {
             return Err(why);
         }
         let keys = screen::keys(&text, lock(&open.listening).pastes())?;
-        open.pty.write(&keys).map_err(|_| "gone")
+        open.pty.write(&keys).map_err(|_| "gone")?;
+        Ok(before)
     })??;
-    let typed = Instant::now();
-    while !hub.with_terminal(id, |open| screen::typed_alone(&open.shows(), &text))? {
+    let (typed, mut good) = (Instant::now(), false);
+    // One look can come in the middle of a drawing, so Enter needs two good ones. The second look, the
+    // question and Enter are one: the terminal is locked for all of them.
+    loop {
+        let asks = hub.asks(id);
+        let sent = hub.with_terminal(id, |open| {
+            if asks(open) {
+                return Err("unsent");
+            }
+            let last = std::mem::replace(&mut good, screen::enter_sends(&before, &open.shows(), &text));
+            if last && good {
+                open.pty.write(b"\r").map_err(|_| "gone")?;
+            }
+            Ok(last && good)
+        })??;
+        if sent {
+            break;
+        }
         if typed.elapsed() >= SHOWS_TEXT {
             return Err("unsent");
         }
         std::thread::sleep(LOOK_AT_TEXT);
     }
-    // It may ask something since, or show something else. This last look and Enter are one: the terminal
-    // is locked for both.
-    let asks = hub.asks(id);
-    hub.with_terminal(id, |open| {
-        if asks(open) || !screen::typed_alone(&open.shows(), &text) {
-            return Err("unsent");
-        }
-        open.pty.write(b"\r").map_err(|_| "gone")
-    })??;
     hub.refresh_now();
+    until_taken(hub, id, &text);
     Ok(())
 }
 

@@ -2,6 +2,7 @@
 //! the tool's input line. Only then may Enter be pressed: on anything else it could answer a question
 //! or send words that the user did not write.
 
+use std::borrow::Cow;
 use std::num::NonZeroU16;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -18,6 +19,9 @@ const SIDES: [char; 4] = ['│', '┃', '║', '|'];
 const CORNERS: [char; 8] = ['╭', '╰', '┌', '└', '┏', '┗', '╔', '╚'];
 /// How the tools begin the note that stands for a longer text.
 const NOTE: &str = "[Pasted ";
+/// After an emoji it makes a narrow one wide.
+const WIDE: char = '\u{fe0f}';
+const WIDE_BYTES: [u8; 3] = [0xef, 0xb8, 0x8f];
 
 /// The text without anything that a terminal would take for a key or a command.
 pub fn clean(text: &str) -> String {
@@ -29,11 +33,13 @@ pub fn clean(text: &str) -> String {
 
 /// What to write so that the tool has the text on its input line. Never with Enter at the end.
 /// `pastes`: see `Listener::pastes`. Without it every character is a key, and Tab would choose something.
+/// The space at the end is no part of the text: while the last word begins with `/` or `@`, the tools open a
+/// list, and Enter would take a row of it.
 pub fn keys(text: &str, pastes: bool) -> Result<Vec<u8>, &'static str> {
     match pastes {
-        true => Ok(format!("\x1b[200~{text}\x1b[201~").into_bytes()),
+        true => Ok(format!("\x1b[200~{text} \x1b[201~").into_bytes()),
         false if text.contains('\n') => Err("oneLine"),
-        false => Ok(text.replace('\t', " ").into()),
+        false => Ok((text.replace('\t', " ") + " ").into()),
     }
 }
 
@@ -41,33 +47,79 @@ pub fn keys(text: &str, pastes: bool) -> Result<Vec<u8>, &'static str> {
 /// draws only what changes, so its input line can be older than anything that a `Scroll` still keeps.
 pub struct Screen {
     terminal: vt100::Parser,
-    /// `vt100` panics at some rare output, like an emoji that becomes wide in the last column and is
-    /// written over later. The terminal goes on, and nobody may take what is left here for its screen.
+    /// `vt100` can panic at rare output. The terminal goes on, and nobody may take what is left here for
+    /// its screen.
     lost: bool,
+    /// How many bytes of `WIDE` stood at the end of the last piece.
+    held: usize,
 }
 
 impl Screen {
     pub fn new(cols: u16, rows: u16) -> Self {
-        Screen { terminal: vt100::Parser::new(size(rows), size(cols), 0), lost: false }
+        Screen { terminal: vt100::Parser::new(size(rows), size(cols), 0), lost: false, held: 0 }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.change(|terminal| terminal.process(bytes));
+        // An emoji that becomes wide in the last column, and is written over later, is all that is known
+        // to stop `vt100`.
+        let bytes = self.without_wide(bytes);
+        self.change(|terminal| terminal.process(&bytes));
+    }
+
+    /// The bytes without `WIDE`, also where a piece ends in the middle of it.
+    fn without_wide<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+        if self.held == 0 && !bytes.contains(&WIDE_BYTES[0]) {
+            return bytes.into();
+        }
+        let mut rest = Vec::with_capacity(bytes.len() + WIDE_BYTES.len());
+        for &byte in bytes {
+            if byte == WIDE_BYTES[self.held] {
+                self.held = (self.held + 1) % WIDE_BYTES.len();
+                continue;
+            }
+            match byte {
+                // Another character that begins like it.
+                0x80..=0xbf => rest.extend(&WIDE_BYTES[..self.held]),
+                // Half a character. As it is, it could become a whole one with what comes later.
+                _ if self.held > 0 => rest.extend("\u{fffd}".as_bytes()),
+                _ => {}
+            }
+            self.held = usize::from(byte == WIDE_BYTES[0]);
+            if self.held == 0 {
+                rest.push(byte);
+            }
+        }
+        rest.into()
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        if self.terminal.screen().size() == (size(rows), size(cols)) {
+        let old = self.terminal.screen().size();
+        let new = (size(rows), size(cols));
+        if old == new {
             return;
         }
-        // The tool draws everything again now, so a lost picture can begin again.
-        match self.lost {
-            true => *self = Screen::new(cols, rows),
-            false => self.change(|terminal| terminal.set_size(size(rows), size(cols))),
+        if self.lost {
+            // It begins again when the number of columns changes: then the tool draws everything again.
+            // Of a change of rows only that is not known.
+            (self.terminal, self.lost) = (vt100::Parser::new(new.0, new.1, 0), old.1 == new.1);
+        } else {
+            self.change(|terminal| terminal.set_size(new.0, new.1));
         }
     }
 
     fn change(&mut self, change: impl FnOnce(&mut vt100::Parser)) {
-        self.lost = self.lost || catch_unwind(AssertUnwindSafe(|| change(&mut self.terminal))).is_err();
+        if !self.lost && catch_unwind(AssertUnwindSafe(|| change(&mut self.terminal))).is_err() {
+            self.lose();
+        }
+    }
+
+    /// Gives the picture up: nobody knows what the terminal shows.
+    pub fn lose(&mut self) {
+        self.lost = true;
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.lost
     }
 
     /// Its rows from top to bottom, without the spaces at their ends. All of them are empty when the
@@ -99,8 +151,25 @@ pub fn rows(bytes: &[u8], cols: u16, rows: u16) -> Vec<String> {
 /// Whether exactly this text stands on the tool's input line, and nothing else. For a longer text the
 /// tool's note of it is enough, so this is only for a text that was just typed.
 pub fn typed_alone(rows: &[String], text: &str) -> bool {
-    let long = text.contains('\n') || text.chars().count() > FOLDED;
-    input(rows).is_some_and(|input| input.is(text) || (long && input.is_note()))
+    input(rows).is_some_and(|input| input.is(text) || input.is_note_of(text))
+}
+
+/// Whether Enter would send exactly this text. It has to stand alone on the input line, and typing it may
+/// have brought nothing new onto the screen outside of the input: that could be a list that the tool has
+/// opened by itself, and Enter would take a row of it. `before`: the rows just before it was typed.
+pub fn enter_sends(before: &[String], rows: &[String], text: &str) -> bool {
+    let Some(input) = input(rows) else { return false };
+    let below = match input.is(text) {
+        true => input.end(empty_lines(text)),
+        // The tool may say something else below a note, like how to see all of it.
+        false if input.is_note_of(text) => rows.len(),
+        false => return false,
+    };
+    let above = if input.boxed { input.start.saturating_sub(1) } else { input.start };
+    let before: Vec<String> = before.iter().map(|row| plain(row)).collect();
+    let outside = rows[..above].iter().chain(rows.iter().skip(below)).map(|row| plain(row));
+    // Tools take a hint away when something is typed, and the rest of its row stays.
+    outside.filter(|row| !row.is_empty()).all(|row| before.iter().any(|old| old.starts_with(&row) || old.ends_with(&row)))
 }
 
 /// Why nothing may be typed on this screen, if so. `unsent`: the text stands there already, from an
@@ -125,6 +194,7 @@ pub fn refuses(rows: &[String], text: &str) -> Option<&'static str> {
 /// choice that is marked, and a digit takes another one.
 fn offers_choice(rows: &[String]) -> bool {
     rows.iter().rev().find_map(|row| marked(inside(row))).is_some_and(|first| {
+        let first = first.trim_start_matches(is_space);
         let rest = first.trim_start_matches(|c: char| c.is_ascii_digit());
         rest.len() < first.len() && rest.strip_prefix('.').is_some_and(|rest| rest.starts_with(char::is_whitespace))
     })
@@ -135,13 +205,15 @@ struct Input<'a> {
     /// The input line without its mark, and what is below it: in a box down to the border, and else down
     /// to the end of the screen.
     rows: Vec<&'a str>,
+    /// The row of the screen where it begins. The border of its box is not part of it.
+    start: usize,
     boxed: bool,
 }
 
 /// The input line is the first row in the lowest box, or without a box the lowest row with a mark. What
 /// was sent before stands above it. A line of the text can have a mark too, but it is indented.
 fn input(rows: &[String]) -> Option<Input<'_>> {
-    let end = rows.iter().rposition(|row| !row.trim().is_empty())? + 1;
+    let end = rows.iter().rposition(|row| !is_empty(row))? + 1;
     let at = rows.iter().rposition(|row| marked(inside(row)).is_some())?;
     let bottom = (at..end).find(|&row| is_border(&rows[row]));
     let start = match bottom {
@@ -155,54 +227,77 @@ fn input(rows: &[String]) -> Option<Input<'_>> {
         return None;
     }
     own[0] = marked(own[0])?;
-    (end - start <= NEAR).then_some(Input { rows: own, boxed: bottom.is_some() })
+    (end - start <= NEAR).then_some(Input { rows: own, start, boxed: bottom.is_some() })
 }
 
 impl Input<'_> {
     fn is(&self, text: &str) -> bool {
         // Where a line is broken, and with how many spaces, is the tool's own way to draw it.
-        let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-        let empty = text.lines().filter(|line| line.trim().is_empty()).count();
-        self.shown(empty).is_some_and(|shown| bare(&shown) == bare(text))
+        let bare = |text: &str| text.chars().filter(|&c| !c.is_whitespace() && c != WIDE).collect::<String>();
+        self.shown(empty_lines(text)).is_some_and(|shown| bare(&shown) == bare(text))
     }
 
-    /// A note has no empty rows, whatever the text has.
-    fn is_note(&self) -> bool {
-        self.shown(0).is_some_and(|shown| shown.trim().strip_prefix(NOTE).and_then(|rest| rest.strip_suffix(']')).is_some_and(|rest| !rest.contains(']')))
+    /// Whether the tool shows a note in the place of this text. A note has no empty rows, whatever the text
+    /// has.
+    fn is_note_of(&self, text: &str) -> bool {
+        let long = text.contains('\n') || text.chars().count() > FOLDED;
+        long && self.shown(0).is_some_and(|shown| shown.trim().strip_prefix(NOTE).and_then(|rest| rest.strip_suffix(']')).is_some_and(|rest| !rest.contains(']')))
     }
 
-    /// What stands in the input. In a box that is everything. Without one an empty row ends it, after as
-    /// many others as belong to the text. Nothing when there is another mark below: that is a list which
-    /// has opened there, and it gets the keys.
-    fn shown(&self, mut empty: usize) -> Option<String> {
-        let mut shown = String::new();
-        let mut rows = self.rows.iter();
-        for row in rows.by_ref() {
-            if !self.boxed && row.trim().is_empty() {
-                if empty == 0 {
-                    break;
-                }
-                empty -= 1;
-            }
-            shown = shown + " " + row;
-        }
-        rows.all(|row| marked(inside(row)).is_none()).then_some(shown)
+    /// How many of its rows are the text. In a box that is all of them. Without one an empty row ends it,
+    /// after as many others as belong to the text.
+    fn height(&self, empty: usize) -> usize {
+        let mut ends = self.rows.iter().enumerate().filter(|(_, row)| !self.boxed && is_empty(row));
+        ends.nth(empty).map_or(self.rows.len(), |(at, _)| at)
     }
+
+    /// The first row of the screen below it.
+    fn end(&self, empty: usize) -> usize {
+        self.start + self.height(empty) + usize::from(self.boxed)
+    }
+
+    /// What stands in the input. Nothing when there is another mark below: that is a list which has opened
+    /// there, and it gets the keys.
+    fn shown(&self, empty: usize) -> Option<String> {
+        let (own, below) = self.rows.split_at(self.height(empty));
+        below.iter().all(|row| marked(inside(row)).is_none()).then(|| own.join(" "))
+    }
+}
+
+/// How many of the rows that show this text are empty.
+fn empty_lines(text: &str) -> usize {
+    text.lines().filter(|line| is_empty(line)).count()
+}
+
+/// Codex moves Braille dots around its empty input, and over it. Wherever a place on the screen is looked
+/// for they are spaces, but not in the text itself.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{2800}'..='\u{28ff}')
+}
+
+fn is_empty(row: &str) -> bool {
+    row.chars().all(is_space)
+}
+
+/// A row as it is compared with others: a clock or a counter goes on, and a hint can move.
+fn plain(row: &str) -> String {
+    let row: String = row.chars().filter(|c| !c.is_ascii_digit()).collect();
+    row.split(is_space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 /// What stands after the mark, in a row that begins with one.
 fn marked(row: &str) -> Option<&str> {
-    let rest = row.trim_start().strip_prefix(MARKS)?;
-    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())
+    let rest = row.trim_start_matches(is_space).strip_prefix(MARKS)?;
+    (rest.is_empty() || rest.starts_with(is_space)).then(|| rest.trim_start())
 }
 
 fn indent(row: &str) -> usize {
-    row.chars().take_while(|c| c.is_whitespace()).count()
+    row.chars().take_while(|&c| is_space(c)).count()
 }
 
 /// A row without anything that could be a side of a box.
 fn inside(row: &str) -> &str {
-    row.trim_matches(|c: char| c.is_whitespace() || SIDES.contains(&c))
+    row.trim_matches(|c: char| is_space(c) || SIDES.contains(&c))
 }
 
 /// A row of a box that has sides, without them. The text in it can begin or end with such a character.
@@ -227,7 +322,8 @@ mod tests {
     // What the real tools drew in a terminal of 100 columns and 30 rows, without the empty rows at the
     // end. The folder, the model and the plan are replaced.
 
-    /// Claude Code 2.1.358. The words on the input line are a suggestion that nobody has typed.
+    /// Claude Code 2.1.358. The words on the input line are a suggestion that nobody has typed. The space
+    /// after the mark is one where no line may break.
     const CLAUDE_EMPTY: &[&str] = &[
         " ▐▛███▛█   Claude Code v2.1.358",
         "▝▜██████▀  Model with medium effort · Plan",
@@ -235,7 +331,7 @@ mod tests {
         "",
         "",
         RULE,
-        "❯ Try \"write a test for main.rs\"",
+        "❯\u{a0}Try \"write a test for main.rs\"",
         RULE,
         "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
     ];
@@ -246,7 +342,7 @@ mod tests {
         "",
         "",
         RULE,
-        "❯ hello there",
+        "❯\u{a0}hello there",
         RULE,
         "  ⏵⏵ auto mode on (shift+tab to cycle)",
     ];
@@ -268,7 +364,7 @@ mod tests {
     /// Codex 0.177.3: a suggestion, and dots that move also over the input line.
     const CODEX_EMPTY: &[&str] = &[
         "╭─────────────────────────────────────────────────╮",
-        "│ ✨ Update available! 0.177.3 -> 0.180.0         │",
+        "│ ✨\u{200a}Update available! 0.177.3 -> 0.180.0         │",
         "│ Run npm install -g @openai/codex to update.     │",
         "│                                                 │",
         "│ See full release notes:                         │",
@@ -300,7 +396,7 @@ mod tests {
     ];
     const CODEX_TYPED: &[&str] = &[
         "╭─────────────────────────────────────────────────╮",
-        "│ ✨ Update available! 0.177.3 -> 0.180.0         │",
+        "│ ✨\u{200a}Update available! 0.177.3 -> 0.180.0         │",
         "│ Run npm install -g @openai/codex to update.     │",
         "│                                                 │",
         "│ See full release notes:                         │",
@@ -417,17 +513,201 @@ mod tests {
         (0..30).map(|row| shown.get(row).copied().unwrap_or_default().to_string()).collect()
     }
 
+    // The same tools a little later, each with what was pasted into it. The top of their screens stays.
+
+    const CLAUDE_HINT: &str = "  ⏵⏵ auto mode on (shift+tab to cycle)";
+    fn claude(input: &[&str], below: &[&str]) -> Vec<String> {
+        screen(&[&CLAUDE_EMPTY[..6], input, &[RULE], below].concat())
+    }
+
+    const ANTIGRAVITY_HINT: &str = "                                                                           auto · Model · high";
+    fn antigravity(input: &[&str], below: &[&str]) -> Vec<String> {
+        screen(&[&ANTIGRAVITY_EMPTY[..12], input, &[RULE], below].concat())
+    }
+
+    /// Its input stands at the end of the screen. The dots stand still while a text is there.
+    const CODEX_HINTS: [&str; 3] = ["", "  model effort · /tmp/demo", "                                                                          ⚠ 2 warnings · f2 to view"];
+    fn codex(input: &[&str], below: &[&str]) -> Vec<String> {
+        let gap = vec![""; 30 - 19 - input.len() - below.len()];
+        screen(&[&CODEX_EMPTY[..19], &gap, input, below].concat())
+    }
+    /// Empty, with a dot right after the mark.
+    fn codex_before() -> Vec<String> {
+        let dots = ["                            ⠈     ⢀     ⠁                 ⠂                        ⠄", "       ⢀            ⠠     ⠄         ⠠          ⢀    ⠠     ⡀                                    ⠠"];
+        codex(&[dots[0], "»⠁Ask Codex to do anything         ⠈      ⠁", dots[1]], &CODEX_EMPTY[28..])
+    }
+    /// Its list of files takes the place of what it says at the start.
+    const CODEX_FILES: &[&str] = &[
+        "",
+        "  Mentions",
+        "  Files, directories, plugins, skills and tasks",
+        "",
+        "   All Results   Filesystem Only   Plugins",
+        "",
+        "  notes.tx",
+        "",
+        "› notes.txt  ./                                                                               File",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "  enter/tab insert · esc close · ↑/↓ select · ←/→ filter",
+        "",
+        "» please look at @notes.tx",
+        "",
+        "  model effort · /tmp/demo",
+    ];
+    const ANTIGRAVITY_FILES: &[&str] = &["> notes.txt  File        /tmp/demo/not...", "", "", "", "", "", "", "", "  ↑/↓ Navigate · enter Select · tab Complete", ANTIGRAVITY_HINT];
+    const ANTIGRAVITY_COMMANDS: &[&str] = &[
+        "> /help                             Show available commands and keybindings",
+        "  /theme                            Select or customize the CLI color scheme",
+        "  /schedule                         Run an instruction on a recurring schedule or as a one-time t...",
+        "  /changelog                        Show release notes and changes",
+        "  /some-skill                        A skill of the user",
+        "   ↓ 1 more",
+        "",
+        "  ↑/↓ Navigate · enter Select · tab Complete",
+        "esc to cancel                                                              auto · Model · high",
+    ];
+
+    #[test]
+    fn enter_sends_what_the_real_tools_show_of_a_text() {
+        let (claude_before, antigravity_before) = (screen(CLAUDE_EMPTY), screen(ANTIGRAVITY_EMPTY));
+        let two = "first part of the message\n\nsecond part, after an empty line";
+        let four = "see this:\n> a quoted line\n| a | b |\nwhat is it?";
+        let forty = vec!["a line of the text"; 40].join("\n");
+        let file = "please look at @notes.tx";
+        let two_rows = |mark: &'static str| [mark, "", "  second part, after an empty line"];
+        let four_rows = |mark: &'static str| [mark, "  > a quoted line", "  | a | b |", "  what is it?"];
+        for (what, before, shown, text) in [
+            ("Claude Code, two paragraphs", &claude_before, claude(&two_rows("❯\u{a0}first part of the message"), &[CLAUDE_HINT]), two),
+            ("Claude Code, a note of four lines", &claude_before, claude(&["❯\u{a0}[Pasted text #1 +3 lines]"], &["  paste again to expand"]), four),
+            ("Claude Code, a file and a space", &claude_before, claude(&["❯\u{a0}please look at @notes.tx"], &[CLAUDE_HINT]), file),
+            ("Codex, two paragraphs", &codex_before(), codex(&two_rows("» first part of the message"), &CODEX_HINTS), two),
+            ("Codex, four lines", &codex_before(), codex(&four_rows("» see this:"), &CODEX_HINTS), four),
+            ("Codex, a note of 40 lines", &codex_before(), codex(&["» [Pasted Content 2599 chars]"], &CODEX_HINTS), &forty),
+            ("Codex, a file and a space", &codex_before(), codex(&["» please look at @notes.tx"], &CODEX_HINTS), file),
+            ("Codex, a command and a space", &codex_before(), codex(&["» /mod"], &CODEX_HINTS), "/mod"),
+            ("Antigravity, two paragraphs", &antigravity_before, antigravity(&two_rows("> first part of the message"), &[ANTIGRAVITY_HINT]), two),
+            ("Antigravity, four lines", &antigravity_before, antigravity(&four_rows("> see this:"), &[ANTIGRAVITY_HINT]), four),
+            ("Antigravity, a note of 40 lines", &antigravity_before, antigravity(&["> [Pasted text #1 +40 lines]"], &[ANTIGRAVITY_HINT]), &forty),
+            ("Antigravity, a file and a space", &antigravity_before, antigravity(&["> please look at @notes.tx"], &[ANTIGRAVITY_HINT]), file),
+        ] {
+            assert_eq!(refuses(before, text), None, "{what}: it is free");
+            assert!(enter_sends(before, &shown, text), "{what}: {shown:#?}");
+            assert!(!enter_sends(before, &shown, "hello"), "{what}");
+        }
+    }
+
+    #[test]
+    fn enter_takes_a_row_of_a_list_that_a_tool_opens_by_itself() {
+        let file = "please look at @notes.tx";
+        let claude_files = ["    + ../../SOME-FILE.txt", "    ◇ server:resource://name            A resource of a connected server", "    ◇ server:resource://name            A resource of a connected server"];
+        let claude_commands = [
+            "  ❯ /compact                                Free up context by summarizing the conversation so far",
+            "    /autocompact                            Set how full the context gets before auto-summarizing",
+            "    /computer-use                           Let Claude work in the apps on your Mac",
+        ];
+        for (what, before, shown, text) in [
+            ("Claude Code, files", screen(CLAUDE_EMPTY), claude(&["❯\u{a0}please look at @notes.tx"], &claude_files), file),
+            ("Claude Code, commands", screen(CLAUDE_EMPTY), claude(&["❯\u{a0}/compact"], &claude_commands), "/compact"),
+            ("Codex, commands", codex_before(), codex(&["› /model  choose what model and reasoning effort to use", "", "» /mod"], &["", CODEX_HINTS[1], ""]), "/mod"),
+            ("Codex, files", codex_before(), screen(&[&CODEX_EMPTY[..7], CODEX_FILES].concat()), file),
+            ("Antigravity, files", screen(ANTIGRAVITY_EMPTY), antigravity(&["> please look at @notes.tx"], ANTIGRAVITY_FILES), file),
+            ("Antigravity, commands", screen(ANTIGRAVITY_EMPTY), antigravity(&["> /he"], ANTIGRAVITY_COMMANDS), "/he"),
+        ] {
+            assert!(!enter_sends(&before, &shown, text), "{what}: {shown:#?}");
+        }
+        // No list, but the tool's own words behind the text.
+        let hint = claude(&["❯\u{a0}/compact  <optional custom summarization instructions>"], &[CLAUDE_HINT]);
+        assert!(!typed_alone(&hint, "/compact") && !enter_sends(&screen(CLAUDE_EMPTY), &hint, "/compact"));
+        // A draft that is longer than the screen. The mark is above it.
+        let draft: Vec<String> = (17..=40).map(|n| format!("  draft line {n}")).chain(["  message one", "  message two", "  message three", RULE, CLAUDE_HINT].map(String::from)).collect();
+        assert_eq!((refuses(&draft, "hello"), typed_alone(&draft, "message one\nmessage two\nmessage three")), (Some("noLine"), false));
+    }
+
+    /// What the tool shows around its input, before and after a text was typed there.
+    #[test]
+    fn typing_brings_nothing_new_onto_the_screen() {
+        let text = "a\n\nb";
+        let boxed = |above: &[&str], input: &[&str], below: &[&str]| screen(&[above, &["────"], input, &["────"], below].concat());
+        let bare = |above: &[&str], input: &[&str], below: &[&str]| screen(&[above, &[""], input, &[""], below].concat());
+        for draw in [&boxed as &dyn Fn(&[&str], &[&str], &[&str]) -> Vec<String>, &bare] {
+            let before = draw(&["● Done in 12 s", "  tokens: 1.2k"], &["> "], &["  ? for help · 3 files        ⚠ 2 warnings"]);
+            let is = |above: &[&str], below: &[&str]| enter_sends(&before, &draw(above, &["> a", "", "  b"], below), text);
+            assert!(is(&["● Done in 12 s", "  tokens: 1.2k"], &["  ? for help · 3 files        ⚠ 2 warnings"]), "the same");
+            assert!(is(&["● Done in 9 s", "  tokens: 13.4k"], &["  ? for help · files   ⚠ 10 warnings"]), "a digit or a space is not new");
+            assert!(is(&["⠋⠙ ● Done in 12 s ⠂", "⠐      ⠈"], &[]), "nor is a dot that moves");
+            assert!(is(&["  tokens: 1.2k", "● Done"], &["  ? for help"]), "somewhere else, or the beginning of one");
+            assert!(is(&[], &["                              ⚠ 2 warnings"]), "the end of one");
+            assert!(!is(&["● Done in 12 s", "  tokens: 1.2k", "  notes.txt"], &[]), "a new one above");
+            assert!(!is(&[], &["  notes.txt"]) && !is(&[], &["", "", "  notes.txt"]), "a new one below");
+            assert!(!is(&[], &["  for help"]), "the middle of one");
+            assert!(!is(&[], &["  ? for help · 3 files        ⚠ 2 warnings · more"]), "one that goes on");
+            // A note of the text. The tool may say below it what can be done with a note.
+            let note = |above: &[&str], below: &[&str]| enter_sends(&before, &draw(above, &["> [Pasted text #1 +3 lines]"], below), text);
+            assert!(note(&["● Done in 12 s"], &["  paste again to expand"]));
+            assert!(!note(&["  notes.txt"], &["  paste again to expand"]) && !note(&["  notes.txt"], &[]));
+        }
+    }
+
+    /// Codex moves them around its empty input. They are not part of any text, unless the user wrote one.
+    #[test]
+    fn moving_dots_are_spaces() {
+        for empty in [codex_before(), screen(&["⠐»⠁⠂Ask anything", "⠈      ⠁", "  model"]), screen(&["» ⠁", "", "  model"]), screen(&["────", "⠁❯⠂", "────"])] {
+            assert_eq!((refuses(&empty, "hello"), typed_alone(&empty, "hello")), (None, false), "{empty:#?}");
+        }
+        assert!(typed_alone(&screen(&["» hello", "  ⠈      ⠁", "  model"]), "hello"), "a row of dots is empty");
+        assert_eq!(refuses(&screen(&["›⠁1. Update now", "  2. Skip"]), "hello"), Some("asking"));
+        for shown in drawn(&["⠁⠂ hello ⠃"]) {
+            assert!(typed_alone(&shown, "⠁⠂ hello ⠃") && !typed_alone(&shown, "hello"), "{shown:#?}");
+        }
+    }
+
+    /// The sign that makes a narrow emoji wide. It was the only thing that is known to lose the picture.
+    #[test]
+    fn a_picture_without_the_sign_for_wide_emoji() {
+        for text in ["I ❤\u{fe0f} it ⚠\u{fe0f}", "\u{fe0f}⚠\u{fe0f}\u{fe0f}", "你，好　⚠\u{fe0f}，"] {
+            for size in 1..=text.len() {
+                let mut screen = Screen::new(40, 5);
+                screen.feed("\x1b[H» ".as_bytes());
+                text.as_bytes().chunks(size).for_each(|piece| screen.feed(piece));
+                assert_eq!(screen.rows()[0], format!("» {}", text.replace('\u{fe0f}', "")), "pieces of {size}");
+                assert!(typed_alone(&screen.rows(), text) && typed_alone(&screen.rows(), &text.replace('\u{fe0f}', "")));
+            }
+        }
+        // Halves of it. The rest must not become a whole one.
+        for halves in [&[&b"\xef\xb8\xef\xb8\x8f\x8f"[..]][..], &[b"\xef\xb8\xef\xb8", b"\x8f\x8f"], &[b"\xef\xb8", b"\xef\xb8", b"\x8f\x8f"], &[b"\xef", b"x\xb8\x8f"], &[b"\xef\xb8", b"\x1b[C\x8f"]] {
+            let mut screen = Screen::new(40, 5);
+            screen.feed("⚠".as_bytes());
+            halves.iter().for_each(|piece| screen.feed(piece));
+            assert!(!screen.rows().concat().contains('\u{fe0f}'), "{halves:x?}");
+        }
+        // What lost the picture before: an emoji that becomes wide in the last column and is written over.
+        for written in ["\x1b[5;20H⚠\u{fe0f}\x1bM\x1b[99b", "\x1b[5;20H❤\u{fe0f}\x1b[5;1Hover it\x1b[99b"] {
+            let mut screen = Screen::new(20, 5);
+            screen.feed(written.as_bytes());
+            screen.feed(b"\x1b[2J\x1b[H> hello");
+            assert!(!screen.is_lost() && typed_alone(&screen.rows(), "hello"), "{written:?}");
+        }
+    }
+
     #[test]
     fn cleaning() {
         assert_eq!(clean("a\r\nb\rc\x1b[201~\x07\td  \n"), "a\nb\nc[201~\td");
         assert_eq!(clean("\u{9b}201~a\x7fb\0\n \t\r\n"), "201~ab");
         assert_eq!(clean(" 你好，\n\n  é👩‍💻 "), " 你好，\n\n  é👩‍💻");
-        assert_eq!(keys("hi", true).unwrap(), b"\x1b[200~hi\x1b[201~");
-        assert_eq!(keys("a\nb", true).unwrap(), b"\x1b[200~a\nb\x1b[201~");
-        assert_eq!(keys("hi", false).unwrap(), b"hi");
+        // With one space at the end: no tool opens a list of its own then.
+        assert_eq!(keys("hi", true).unwrap(), b"\x1b[200~hi \x1b[201~");
+        assert_eq!(keys("a\nb", true).unwrap(), b"\x1b[200~a\nb \x1b[201~");
+        assert_eq!(keys("hi", false).unwrap(), b"hi ");
         assert_eq!(keys("a\nb", false), Err("oneLine"));
-        assert_eq!(keys("a\tb", true).unwrap(), b"\x1b[200~a\tb\x1b[201~");
-        assert_eq!(keys("a\tb", false).unwrap(), b"a b", "as a key it would complete a word or change the mode");
+        assert_eq!(keys("a\tb", true).unwrap(), b"\x1b[200~a\tb \x1b[201~");
+        assert_eq!(keys("a\tb", false).unwrap(), b"a b ", "as a key it would complete a word or change the mode");
     }
 
     #[test]
@@ -646,22 +926,26 @@ mod tests {
         assert_eq!(screen.rows().len(), 2, "as small as a terminal gets");
     }
 
-    /// An emoji that becomes wide in the last column, and something that is written over it.
     #[test]
     fn a_picture_that_is_lost_shows_nothing_until_all_is_drawn_again() {
         let mut screen = Screen::new(20, 5);
+        screen.feed(b"\x1b[2J\x1b[H> delete all of it ");
+        screen.change(|_| panic!("as the library does at some output"));
+        assert_eq!((screen.is_lost(), screen.rows()), (true, vec![String::new(); 5]));
+        // Its tool draws only the mark again, and then the message behind a draft that nobody sees. It does
+        // no more when only the number of rows changes: the message box grows and gets smaller.
+        for rows in [5, 6, 4, 5] {
+            screen.resize(20, rows);
+            screen.feed(b"\x1b[H>\x1b[1;20Hhello");
+            assert_eq!((screen.is_lost(), screen.rows()), (true, vec![String::new(); usize::from(rows)]));
+            assert_eq!((typed_alone(&screen.rows(), "hello"), refuses(&screen.rows(), "hello")), (false, Some("noLine")), "nobody knows what else is there");
+        }
+        // It draws everything again when the number of columns changes.
+        screen.resize(19, 5);
         screen.feed(b"\x1b[2J\x1b[H> hello");
-        assert!(typed_alone(&screen.rows(), "hello"));
-        screen.feed("\x1b[5;20H⚠\u{fe0f}\x1bM\x1b[99b".as_bytes());
-        assert_eq!(screen.rows(), vec![String::new(); 5]);
-        screen.feed(b"\x1b[2;1H> hello");
+        assert!(!screen.is_lost() && typed_alone(&screen.rows(), "hello"));
         screen.resize(20, 5);
-        screen.feed(b"\x1b[2;1H> hello");
-        assert_eq!((typed_alone(&screen.rows(), "hello"), refuses(&screen.rows(), "hello")), (false, Some("noLine")), "nobody knows what else is there");
-        // A tool draws everything again when its terminal gets another size.
-        screen.resize(20, 6);
-        screen.feed(b"\x1b[2J\x1b[H> hello");
-        assert!(typed_alone(&screen.rows(), "hello"));
+        assert!(typed_alone(&screen.rows(), "hello"), "a picture that is not lost stays");
     }
 
     #[test]
@@ -705,6 +989,7 @@ mod tests {
                 }
                 refuses(&screen.rows(), "a\nb");
             }
+            assert!(!screen.is_lost());
         }
     }
 }
