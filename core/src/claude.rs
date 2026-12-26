@@ -8,7 +8,7 @@ use crate::sessions::StatusFiles;
 use crate::subagents::{to_ms, SubagentFolder};
 use crate::tools::CLAUDE;
 use crate::transcript::{expected_transcript, read_tail, search_transcript};
-use crate::types::{Ask, Doing, Session, Source, Status};
+use crate::types::{Ask, Doing, Lamp, Session, Source, Status};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use serde_json::Value;
@@ -124,10 +124,11 @@ pub fn asks_now(claude_dir: &Path, s: &Session) -> Option<Ask> {
 }
 
 /// Whether this session waits for an answer at this very moment, also when it is not certain what it
-/// asks. Something that is typed for the input line must not go to a question.
+/// asks. Something that is typed for the input line must not go to a question. A version that writes no
+/// file for it is only known as the board shows it.
 pub fn waits_now(claude_dir: &Path, s: &Session) -> bool {
     let file = s.pid.and_then(|pid| fs::read(claude_dir.join("sessions").join(format!("{pid}.json"))).ok());
-    file.is_some_and(|file| serde_json::from_slice::<Value>(&file).map_or(true, |v| v["status"] == "waiting"))
+    file.map_or(s.lamp() == Lamp::Waiting, |file| serde_json::from_slice::<Value>(&file).map_or(true, |v| v["status"] == "waiting"))
 }
 
 impl AgentAdapter for ClaudeAdapter {
@@ -355,6 +356,9 @@ mod tests {
         assert!(waits_now(&home.claude_dir, &s), "being written now, so nobody can tell");
         std::fs::remove_file(home.sessions_dir.join("101.json")).unwrap();
         assert!(!waits_now(&home.claude_dir, &s), "a version that writes no such file");
+        let asks = Session { status: Status::Waiting, ..s };
+        assert!(waits_now(&home.claude_dir, &asks), "then it is as the board shows it");
+        assert!(waits_now(&home.claude_dir, &Session { pid: None, ..asks }));
     }
 
     #[test]
