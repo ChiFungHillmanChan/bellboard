@@ -9,8 +9,12 @@ import { settingsOpen } from "./settings.js";
 const { invoke, Channel } = window.__TAURI__.core;
 const mac = navigator.userAgent.includes("Macintosh");
 /** number -> { term, box, tool, folder, key, ended } and how it is attached: `output` (the channel, or
- *  null), `live` (its picture is up to date), `drawn` (a promise for that), `looks` (who reads it now). */
+ *  null), `live` (its picture is up to date), `drawn` (a promise for that, which `settle` keeps), `looks`
+ *  (who reads it now). For the next picture: `up` (how far from the end the user was reading) and `told`
+ *  (the last that its tool heard of being in front). */
 export const terminals = new Map();
+/** What a terminal sends when it comes to the front, and when it is not there any more. */
+const FRONT = "\x1b[I", AWAY = "\x1b[O";
 let shown = null;
 
 // Always dark: every agent's colours are made for that.
@@ -28,7 +32,7 @@ function create(about) {
     const key = event.key.toLowerCase();
     return !(key === "v" || (key === "c" && term.hasSelection()));
   });
-  const entry = { term, box, ended: false, output: null, live: false, drawn: Promise.resolve(), looks: 0, ...about };
+  const entry = { term, box, ended: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, up: 0, told: null, ...about };
   // One that was made out of sight cannot be measured before it is drawn for the first time.
   const first = term.onRender(() => { if (size(entry)) { first.dispose(); fit(); } });
   return entry;
@@ -41,7 +45,10 @@ function add(id, entry) {
   let byUser = false;
   entry.term._core?.coreService?.onUserInput(() => { byUser = true; });
   const type = (text) => {
-    if (!entry.ended && (entry.live || byUser)) invoke("terminal_type", { id, text });
+    if (!entry.ended && (entry.live || byUser)) {
+      if (text === FRONT || text === AWAY) entry.told = text;
+      invoke("terminal_type", { id, text });
+    }
     byUser = false;
   };
   entry.term.onData(type);
@@ -66,12 +73,15 @@ export function fit() {
 // In a narrow window Settings covers the terminal, and then it has no size.
 new ResizeObserver(() => { attend(); fit(); }).observe($("terms"));
 
+/** The terminal that can be seen now. */
+const seen = () => (awake() && $("terms").clientWidth ? shown : null);
+
 /** Attaches the page to the terminal that can be seen now, and to no other. Called whenever that may
  *  have changed. */
 export function attend() {
-  const seen = awake() && $("terms").clientWidth ? shown : null;
+  const now = seen();
   for (const [id, entry] of terminals) {
-    const wanted = id === seen || entry.looks > 0;
+    const wanted = id === now || entry.looks > 0;
     if (wanted && !entry.output && !entry.ended) attach(id, entry);
     else if (!wanted && entry.output) detach(id, entry);
   }
@@ -81,6 +91,7 @@ function attach(id, entry) {
   const output = new Channel();
   entry.output = output;
   entry.drawn = new Promise((done) => {
+    entry.settle = done;
     // First comes all that there is. The old picture stays until then, so nothing flickers.
     output.onmessage = (all) => {
       output.onmessage = (bytes) => entry.term.write(new Uint8Array(bytes));
@@ -97,30 +108,49 @@ function attach(id, entry) {
 function drawn(id, entry) {
   entry.live = true;
   fit();
-  // It had the focus before its picture said that the tool wants to hear of that.
-  if (entry.term.modes.sendFocusMode && document.hasFocus() && document.activeElement === entry.term.textarea) invoke("terminal_type", { id, text: "\x1b[I" });
+  if (entry.up) entry.term.scrollLines(-entry.up);
+  tell(id, entry, id === seen() && document.hasFocus() && document.activeElement === entry.term.textarea);
 }
 
 function detach(id, entry) {
+  if (entry.live) {
+    const { baseY, viewportY } = entry.term.buffer.active;
+    entry.up = baseY - viewportY;
+    tell(id, entry, false); // the text field loses the focus only later, or not at all
+  }
   entry.output.onmessage = () => {}; // what is still on its way comes again with the next picture
   entry.output = null;
   entry.live = false;
+  entry.settle(); // nothing more comes to wait for
   if (!entry.ended) invoke("terminal_detach", { id });
+}
+
+/** Tells a tool that wants to know whether its terminal is in front. The terminal does it by itself,
+ *  but only while the page is attached. A tool that thinks it is in front may not call the user. */
+function tell(id, entry, front) {
+  const report = front ? FRONT : AWAY;
+  if (entry.ended || !entry.term.modes.sendFocusMode || entry.told === report) return;
+  entry.told = report;
+  invoke("terminal_type", { id, text: report });
 }
 
 /** Whether what this terminal shows is what its program has drawn, now. */
 export const isLive = (id) => Boolean(terminals.get(id)?.live);
 
-/** Brings the picture of a terminal up to date, so that it can be read. One that is not on the screen
- *  is attached only for that. */
-export async function look(id) {
+/** Brings the picture of a terminal up to date, so that it can be read, and keeps it so until `read` is
+ *  done. One that is not on the screen is attached only for that. Answers what `read` answers. */
+export async function look(id, read = () => {}) {
   const entry = terminals.get(id);
-  if (!entry) return;
+  if (!entry) return read();
   entry.looks++;
   attend();
-  await entry.drawn;
-  entry.looks--;
-  attend();
+  try {
+    await entry.drawn;
+    return await read();
+  } finally {
+    entry.looks--;
+    attend();
+  }
 }
 
 /** A terminal that the page did not ask for: the app has opened it, or it was there before the page. */
@@ -180,6 +210,7 @@ export function ended(id) {
 export function forget(id) {
   const entry = terminals.get(id);
   if (!entry) return;
+  if (entry.output) detach(id, entry);
   terminals.delete(id);
   entry.term.dispose();
   entry.box.remove();

@@ -699,6 +699,81 @@ try {
     await moved([], "asked once");
   });
 
+  await scene("a tool hears that its terminal is not in front any more, also when the page switches by itself", async () => {
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const [front, away] = ["\u001b[I", "\u001b[O"];
+    const told = (id) => run(`return calls.filter(([c, args]) => c === "terminal_type" && args.id === ${id}).map(([, { text }]) => text)`);
+    const hears = async (id, expected, why) => {
+      await until(async () => assert.deepEqual(await told(id), expected, why));
+      await run(`await wait(300)`); // the text field loses the focus a moment later
+      assert.deepEqual(await told(id), expected, "nothing twice");
+      await run(`calls.length = 0`);
+    };
+    await run(`openedByApp(1); openedByApp(2); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await choose(0);
+    await until(async () => assert.ok(await run(`return document.activeElement === $$(".term")[0].querySelector("textarea")`)));
+    await run(`show(0, "\\u001b[?1004hasks")`);
+    await onScreen("asks");
+    await run(`calls.length = 0; on["go-to"]({ payload: "claude:B" })`); // a click on a notification
+    await hears(1, [away]);
+    await run(`on["go-to"]({ payload: "claude:A" })`);
+    await hears(1, [front]);
+    await run(`look = { visible: false, front: false }; beat()`);
+    await hears(1, [away], "nobody sees the window");
+    await run(`look = { visible: true, front: true }; beat()`);
+    await hears(1, [front]);
+    await run(`openedByApp(3); show(2, "\\u001b[?1004hasks"); const { look } = await import("/term.js"); await look(3)`);
+    await hears(3, [away], "one that the app opened was never in front");
+    assert.deepEqual(await told(1), []);
+    await run(`openedByApp(4); show(3, "\\u001b[?1004hon the screen"); push({ id: "A", terminal: 1 }, { id: "D", terminal: 4 });
+      $$("#search")[0].focus(); calls.length = 0; on["go-to"]({ payload: "claude:D" })`);
+    await onScreen("on the screen");
+    await hears(4, [away], "the user types in the search");
+    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  });
+
+  await scene("where the user was reading is found again", async () => {
+    await run(`openedByApp(1); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 })`);
+    await choose(0);
+    await until(async () => assert.match(await run(`return screenText()`), /line 299$/));
+    const place = () => run(`const { term } = (await import("/term.js")).terminals.get(1), { baseY, viewportY } = term.buffer.active; return [baseY - viewportY, screenText()]`);
+    await run(`await wait(200); (await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
+    await until(async () => assert.match((await place())[1], /line 200$/));
+    const before = await place();
+    assert.equal(before[0], 100);
+    await run(`calls.length = 0; look = { visible: false, front: false }; beat()`);
+    await moved(["detach 1"]);
+    await run(`look = { visible: true, front: true }; beat()`);
+    await moved(["attach 1"]);
+    await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
+    await run(`await wait(300)`);
+    assert.deepEqual(await place(), before);
+  });
+
+  await scene("the phone command needs one look at its terminal, also when the user has gone to another one", async () => {
+    await run(`openedByApp(1); openedByApp(2); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 });
+      replies.to_phone = async ({ step }) => { if (step === "type") { $$(".row .name")[1].click(); setTimeout(() => show(0, "\\u001b[2J\\u001b[H❯ /remote-control"), 900); } }`);
+    await choose(0);
+    await moved(["attach 1"]);
+    await click("#side-phone");
+    await click("#confirm-yes");
+    await until(async () => assert.deepEqual((await called("to_phone")).map((c) => c.step), ["type", "enter"]));
+    await moved(["attach 1", "attach 2", "detach 1", "detach 1"]);
+  });
+
+  await scene("a look at a terminal that ended before its picture came does not wait for ever", async () => {
+    await run(`replies.terminal_attach = async () => {}; openedByApp(1); push({ id: "A", terminal: 1 })`);
+    await choose(0);
+    await moved(["attach 1"]);
+    await run(`look = { visible: false, front: false }; beat()`);
+    await moved(["detach 1"]);
+    await run(`on["terminal-ended"]({ payload: 1 })`);
+    const back = (ends) => run(`const { look } = await import("/term.js"); const looks = look(${ends}).then(() => "came back"); await wait(50); on["terminal-ended"]({ payload: ${ends} }); return Promise.race([looks, wait(3000).then(() => "still waits")])`);
+    assert.equal(await back(1), "came back");
+    await run(`openedByApp(2)`);
+    assert.equal(await back(2), "came back", "also when it ends during the look");
+  });
+
   await scene("an agent that begins to wait rings three times, and nothing moves for ever", async () => {
     const moves = () => run(`await wait(50); return document.getAnimations().map(({ animationName, effect }) => [animationName, effect.pseudoElement, effect.getComputedTiming().iterations, effect.getComputedTiming().duration])`);
     // Whatever this computer is set to: a build machine may ask for less motion.

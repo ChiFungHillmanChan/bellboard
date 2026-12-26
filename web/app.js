@@ -134,13 +134,16 @@ $("side-phone").addEventListener("click", async () => {
   if (!s || !(await confirmed({ title: t("confirm.phoneH", nameOf(s)), text: t(`confirm.phone.${s.tool}`), yes: t("confirm.phoneYes"), calm: true }))) return;
   trouble = null;
   const step = (name) => invoke("to_phone", { key: s.key, step: name });
-  // The user may look at something else by now.
-  const alone = async () => { await look(s.terminal); return typedAlone(s.terminal, "/remote-control"); };
+  const alone = () => typedAlone(s.terminal, "/remote-control");
   try {
     await step("type");
-    // Enter only when the command stands alone: something half typed must not be sent with it.
-    for (let i = 0; i < 20 && !(await alone()); i++) await pause(100);
-    if (await alone()) return await step("enter");
+    // Enter only when the command stands alone: something half typed must not be sent with it. One look
+    // for all of it, as the user may have gone to another terminal by now.
+    const sure = await look(s.terminal, async () => {
+      for (let i = 0; i < 20 && !alone(); i++) await pause(100);
+      return alone();
+    });
+    if (sure) return await step("enter");
     await step("undo");
     fail(s.key, "notAlone");
   } catch (error) {
