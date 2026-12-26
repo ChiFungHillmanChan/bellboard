@@ -64,7 +64,7 @@ while read -r word; do echo "<$word>"; done
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 stty -icanon -echo -icrnl
-esc=$(printf '\033') enter=$(printf '\r') typed= line= above= polls= output=
+esc=$(printf '\033') enter=$(printf '\r') typed= line= above= below= polls= output=
 says() {
 	case "$0" in
 	*codex) printf '\033]7501;state=%s:app=codex\033\\' "$1" ;;
@@ -74,12 +74,18 @@ says() {
 }
 draw() {
 	printf '\033[2J\033[H> before\r\n\r\n'
-	case "$PWD" in */works*) output=${output}x; printf '  edited %s\r\n\r\n' "$output" ;; esac
+	case "$PWD" in
+	*/works*) output=${output}x; printf '  edited %s\r\n\r\n' "$output" ;;
+	*/whole) # as many rows as fit, and none is like another: the older one is longer
+		size=$(stty size) i=$((${size% *} - 10))
+		while [ $i -gt 0 ]; do printf '  %.*s\r\n' $i xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i - 1)); done ;;
+	esac
 	[ -n "$above" ] && printf '  %s\r\n\r\n' "$above"
 	case "$0" in
 	*codex) printf '\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line" ;;
 	*) printf '────────\r\n\033[1m> \033[0m%s\r\n────────\r\n  ? for help' "$line" ;;
 	esac
+	[ -n "$below" ] && printf '\r\n  %s' "$below"
 }
 ask() { printf '\033[2J\033[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n'; }
 list() { printf '\033[2J\033[H  Update available\r\n\r\n› 1. Update now\r\n  2. Skip\r\n'; }
@@ -103,6 +109,8 @@ case "$PWD" in
 */works*) # it goes on writing while it reads its keys: each drawing has another row above the input
 	polls=1; stty min 0 time 1; printf '\033[?2004h'; draw; says working ;;
 */busy | */later) printf '\033[?2004h'; draw; says working ;;
+*/whole) trap draw WINCH; printf '\033[?2004h'; draw; says idle ;;
+*/begins) printf '\033[?2004h'; draw; says idle; file go; says working; echo yes > begun ;;
 *) printf '\033[?2004h'; draw; says idle ;;
 esac
 case "$PWD" in */later) file go; printf 'idle now: ' >> keys; says idle ;; esac
@@ -111,11 +119,13 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 	typed=$typed$piece
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
 	line=$(printf '%s' "${typed%"$enter"}" | sed "s/$esc\[20[01]~//g")
-	case "$typed" in *"$enter") [ -z "$above" ] && printf '%s\n' "${line% }" >> sent; typed= line= above=; draw; continue ;; esac
+	case "$typed" in *"$enter") [ -z "$above" ] && printf '%s\n' "${line% }" >> sent; typed= line= above= below=; draw; continue ;; esac
 	above=
 	case "$PWD$line" in
 	*/files?*) case "${line##* }" in @*) above=notes.txt ;; esac ;;
 	*/always?*) above=notes.txt ;;
+	*/begins?*) below='tab to queue message' ;;
+	*/whole?*) file go ;;
 	*/reports?*) says blocked ;;
 	*/swaps?*) ask; continue ;;
 	*/long*) printf '%s' "$line"; continue ;;
@@ -567,8 +577,11 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     assert_eq!(opened(), Some(view(id, "flood")));
     until("it has written a lot", || written(id).ends_with(b"flooded\r\n").then_some(()));
     let (output, seen) = look();
+    let sized = || lock(&lock(&hub.terminals).1[&id].written).sized.is_some();
+    assert!(!sized());
     attach(id, output).unwrap();
     until("it draws again", || text(&seen).ends_with("size 30 100\r\n").then_some(()));
+    assert!(sized(), "what a tool draws for that is not compared with what was there");
     call(&window, "terminal_size", json!({ "id": id, "cols": 90, "rows": 20 })).unwrap();
     until("it has its new size", || text(&seen).ends_with("size 20 90\r\n").then_some(()));
     let views = call(&window, "terminals", json!({})).unwrap();
@@ -753,6 +766,7 @@ fn a_screen_that_is_lost_is_drawn_again() {
         until("it is sent", || (again.file("sent") == "hello\n").then_some(()));
         let drawn = again.file("drawn");
         assert!(drawn.ends_with("30 100\n"), "{tool}: it has its old size again: {drawn:?}");
+        assert!(lock(&lock(&hub.terminals).1[&again.id].written).sized.is_some(), "{tool}");
 
         // Not over and over: a screen that jumps is worse than a message that has to wait.
         lose(&again);
@@ -787,6 +801,7 @@ fn enter_is_not_pressed_while_a_list_is_open() {
         assert_eq!(files.say(&files.key(Lamp::Idle), "look at @notes"), Ok(Value::Null), "{tool}: a space closes the list");
         until("it is sent", || (files.file("sent") == "look at @notes\n").then_some(()));
         assert_eq!(files.keys(), "\x1b[200~look at @notes \x1b[201~\r", "{tool}");
+        terminal_size(app.state(), always.id, 100, 30); // the size that it has: nothing changes on its screen
         assert_eq!(always.say(&always.key(Lamp::Idle), "hello"), Err(json!("unsent")), "{tool}");
         assert_eq!(always.keys(), "\x1b[200~hello \x1b[201~", "{tool}: no Enter");
     }
@@ -814,6 +829,56 @@ fn a_message_to_an_agent_that_works_is_sent_whatever_is_new_on_its_screen_also_a
 
         assert_eq!(list.say(&list.key(Lamp::Working), "hello"), Ok(Value::Null), "{tool}");
         assert_eq!((list.keys().as_str(), list.file("sent").as_str()), ("\x1b[200~hello \x1b[201~\r", ""), "{tool}: its list took Enter");
+    }
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+/// The board is slow, and the agent has begun to work since its last look. Such a tool says something new
+/// under its input when a text is typed. Codex tells of it by itself, Claude Code only in a file.
+#[test]
+fn an_agent_that_has_just_begun_to_work_gets_the_message_too() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    call(&window, "set_settings", json!({ "patch": { "refreshMs": 5000 } })).unwrap();
+    for tool in ["claude", "codex"] {
+        let agent = Agent::new(&window, &place, tool, "begins", None);
+        let key = agent.key(Lamp::Idle);
+        // Right after a look, so that the next one is far away.
+        let looked = || lock(&hub.latest).1.filter(|beat| beat.every_ms == 5000).map(|beat| beat.at);
+        let last = looked();
+        until("the board looks", || looked().filter(|at| Some(*at) != last));
+        fs::write(agent.folder.join("go"), "").unwrap();
+        until("it works", || (agent.file("begun") == "yes\n").then_some(()));
+        assert_eq!(agent.say(&key, "hello"), Ok(Value::Null), "{tool}");
+        until("it is sent", || (agent.file("sent") == "hello\n").then_some(()));
+        assert_eq!(agent.keys(), "\x1b[200~hello \x1b[201~\r", "{tool}");
+    }
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+/// The terminal gets higher right after the message was typed. A tool that has the whole screen shows
+/// older rows then, and those are no list that has opened.
+#[test]
+fn a_message_is_sent_also_when_the_terminal_gets_higher_meanwhile() {
+    let (place, app, window) = typing();
+    let hub = &app.state::<Hub>();
+    for tool in ["claude", "codex"] {
+        let agent = Agent::new(&window, &place, tool, "whole", None);
+        agent.key(Lamp::Idle);
+        let (id, older) = (agent.id, |shows: &[String]| shows.iter().any(|row| row.contains(&"x".repeat(25))));
+        assert!(!older(&lock(&hub.terminals).1[&id].shows()), "{tool}");
+        std::thread::scope(|threads| {
+            let said = threads.spawn(move || say_to(hub, id, "hello"));
+            until("it is typed", || (agent.file("keys") == "\x1b[200~hello \x1b[201~").then_some(()));
+            terminal_size(app.state(), id, 100, 35);
+            fs::write(agent.folder.join("go"), "").unwrap();
+            assert_eq!(said.join().unwrap(), Ok(()), "{tool}");
+        });
+        assert!(older(&lock(&hub.terminals).1[&id].shows()), "{tool}: older rows have come into sight");
+        until("it is sent", || (agent.file("sent") == "hello\n").then_some(()));
+        assert_eq!(agent.keys(), "\x1b[200~hello \x1b[201~\r", "{tool}");
     }
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
@@ -880,6 +945,26 @@ fn enter_comes_with_the_last_look_at_the_screen() {
     }
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+#[test]
+fn one_look_in_the_middle_of_a_drawing_is_not_believed() {
+    let mut looks = vec![];
+    until_seen_twice(|| {
+        looks.push(Instant::now());
+        [false, true, false, true, true, true][looks.len() - 1]
+    });
+    assert_eq!(looks.len(), 5, "until two in a row have seen it");
+    assert!(looks.windows(2).all(|two| two[1] - two[0] >= LOOK_AT_TEXT));
+}
+
+#[test]
+fn rows_are_compared_only_while_the_terminal_keeps_its_size() {
+    let look = Instant::now() + Duration::from_secs(60);
+    let compares = |sized| Written { scroll: Scroll::default(), screen: Screen::new(100, 30), page: None, sized }.compares_with(look);
+    let ms = Duration::from_millis;
+    assert!(compares(None) && compares(Some(look - ms(500))));
+    assert!(!compares(Some(look - ms(499))) && !compares(Some(look + ms(1))), "its tool may still draw, and after the look too");
 }
 
 #[test]

@@ -30,7 +30,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{App, AppHandle, Builder, Config, Emitter, Manager, RunEvent, Runtime, State, UserAttentionType, Window, WindowEvent};
@@ -72,6 +72,10 @@ const REDRAW: Duration = Duration::from_millis(100);
 /// For a tool to show what was typed into it, and how often its screen is looked at in that time.
 const SHOWS_TEXT: Duration = Duration::from_millis(2500);
 const LOOK_AT_TEXT: Duration = Duration::from_millis(60);
+/// For a tool to draw its screen for another size.
+const DRAWS_FOR_SIZE: Duration = Duration::from_millis(500);
+/// For the board to look at the sessions when it is asked to.
+const BOARD_LOOKS: Duration = Duration::from_secs(1);
 /// For a tool to draw its screen again, and how seldom it is asked to: the user sees it jump.
 const DRAWS_AGAIN: Duration = Duration::from_secs(1);
 const DRAW_AGAIN_AFTER: Duration = Duration::from_secs(10);
@@ -86,6 +90,16 @@ struct Written {
     scroll: Scroll,
     screen: Screen,
     page: Option<Channel<InvokeResponseBody>>,
+    /// When the terminal last got another size. The tool draws its screen again then.
+    sized: Option<Instant>,
+}
+
+impl Written {
+    /// Whether the rows that it shows now can be compared with those of an earlier look. In a terminal with
+    /// another size a tool shows older rows, or fewer, a moment later.
+    fn compares_with(&self, look: Instant) -> bool {
+        self.sized.is_none_or(|at| at + DRAWS_FOR_SIZE <= look)
+    }
 }
 
 /// One terminal of this app. It goes on when the page does not show it, or is loaded again.
@@ -143,6 +157,12 @@ impl Open {
     /// Gives it another size. The picture has it first: what the tool draws for that size comes after.
     fn fit(&self, cols: u16, rows: u16) {
         lock(&self.written).screen.resize(cols, rows);
+        self.resize(cols, rows);
+    }
+
+    /// The same without the picture, only for the tool to draw again.
+    fn resize(&self, cols: u16, rows: u16) {
+        lock(&self.written).sized = Some(Instant::now());
         self.pty.resize(cols, rows);
     }
 }
@@ -150,6 +170,8 @@ impl Open {
 struct Hub {
     settings: Mutex<SettingsStore>,
     latest: Mutex<(Option<Snapshot>, Option<Beat>)>,
+    /// When the look began that `latest` is from, and who waits for a newer one.
+    looked: (Mutex<Option<Instant>>, Condvar),
     programs: Arc<Mutex<Programs>>,
     tools: Mutex<Vec<ToolInfo>>,
     /// For the small scripts that open a terminal window.
@@ -194,6 +216,15 @@ impl Hub {
     fn refresh_now(&self) {
         self.stirred.store(true, Ordering::SeqCst);
         let _ = lock(&self.wake).send(());
+    }
+
+    /// Has the sessions looked at now, and waits for that: what the board shows can be five seconds old.
+    /// Goes on without it after a while. Never in the thread that looks.
+    fn look_now(&self) {
+        let asked = Instant::now();
+        self.refresh_now();
+        let (looked, done) = &self.looked;
+        let _ = done.wait_timeout_while(lock(looked), BOARD_LOOKS, |began| began.is_none_or(|began| began < asked));
     }
 
     fn words(&self) -> Words {
@@ -405,7 +436,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let start = Start { program: &program, files: &files, args: &args, variable: account.variable(), folder: &folder, cols, rows };
     let by_itself = output.is_none();
     let listening = Arc::new(Mutex::new(Listener::default()));
-    let written = Arc::new(Mutex::new(Written { scroll: Scroll::default(), screen: Screen::new(cols, rows), page: output }));
+    let written = Arc::new(Mutex::new(Written { scroll: Scroll::default(), screen: Screen::new(cols, rows), page: output, sized: None }));
     let (listener, writes, handle) = (listening.clone(), written.clone(), app.clone());
     let on_output = Box::new(move |bytes: &[u8]| {
         let mut listener = lock(&listener);
@@ -467,14 +498,16 @@ fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, outp
     let mut written = lock(&open.written);
     let _ = output.send(InvokeResponseBody::Raw(written.scroll.copy()));
     written.page = Some(output);
-    if written.scroll.dropped() {
+    let dropped = written.scroll.dropped();
+    drop(written);
+    if dropped {
         // The beginning is lost, so the tool has to draw its screen again. It does when its size changes.
-        open.pty.resize(open.size.0.saturating_sub(1), open.size.1);
+        open.resize(open.size.0.saturating_sub(1), open.size.1);
         std::thread::spawn(move || {
             std::thread::sleep(REDRAW);
             // Looked up again: the page may have given it another size by now.
             if let Some(open) = lock(&app.state::<Hub>().terminals).1.get(&id) {
-                open.pty.resize(open.size.0, open.size.1);
+                open.resize(open.size.0, open.size.1);
             }
         });
     }
@@ -499,7 +532,8 @@ fn terminal_type(hub: State<Hub>, id: u32, text: &str) {
 
 #[tauri::command]
 fn terminal_size(hub: State<Hub>, id: u32, cols: u16, rows: u16) {
-    if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
+    // The size that it has already is no change, and the tool hears nothing of it.
+    if let Some(open) = lock(&hub.terminals).1.get_mut(&id).filter(|open| open.size != (cols, rows)) {
         open.size = (cols, rows);
         open.fit(cols, rows);
     }
@@ -702,8 +736,18 @@ fn draw_again(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
 /// Waits until the tool has taken an Enter: the text does not stand on its input line any more. What is
 /// typed before that can reach the tool in one piece with the Enter, and then it is one text with two lines.
 fn until_taken(hub: &Hub, id: u32, text: &str) {
-    let pressed = Instant::now();
-    while pressed.elapsed() < SHOWS_TEXT && hub.with_terminal(id, |open| screen::typed_alone(&open.shows(), text)).unwrap_or(false) {
+    until_seen_twice(|| !hub.with_terminal(id, |open| screen::typed_alone(&open.shows(), text)).unwrap_or(false));
+}
+
+/// Looks again and again until two looks in a row see it, but not for ever. One look can come in the middle
+/// of a drawing, when a text that is still there is not on the screen.
+fn until_seen_twice(mut look: impl FnMut() -> bool) {
+    let (began, mut seen) = (Instant::now(), false);
+    while began.elapsed() < SHOWS_TEXT {
+        let last = std::mem::replace(&mut seen, look());
+        if last && seen {
+            return;
+        }
         std::thread::sleep(LOOK_AT_TEXT);
     }
 }
@@ -724,15 +768,16 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
         return Err("asking");
     }
     draw_again(hub, id, &text)?;
+    hub.look_now();
     let (asks, works) = (hub.asks(id), hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Working));
     // The rows before typing, unless the tool is known to work: its screen changes by itself then, and
     // nothing can be told from a new row.
-    let before = hub.with_terminal(id, |open| {
+    let (look, before) = hub.with_terminal(id, |open| {
         if asks(open) {
             return Err("asking");
         }
         let works = works || lock(&open.listening).says().is_some_and(|says| says.state == Said::Working);
-        let before = open.shows();
+        let (look, before) = (Instant::now(), open.shows());
         // Also when the same text stands there. Typed once more it would be there twice, and until the
         // tool has drawn that, its screen would look right.
         if let Some(why) = screen::refuses(&before, &text) {
@@ -740,7 +785,7 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
         }
         let keys = screen::keys(&text, lock(&open.listening).pastes())?;
         open.pty.write(&keys).map_err(|_| "gone")?;
-        Ok((!works).then_some(before))
+        Ok((look, (!works).then_some(before)))
     })??;
     let (typed, mut good) = (Instant::now(), false);
     // One look can come in the middle of a drawing, so Enter needs two good ones. The second look, the
@@ -752,7 +797,11 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
                 return Err("unsent");
             }
             let rows = open.shows();
-            let now = before.as_ref().map_or_else(|| screen::typed_alone(&rows, &text), |before| screen::enter_sends(before, &rows, &text));
+            // Nor can anything be told from a new row once the terminal has another size.
+            let now = match before.as_ref().filter(|_| lock(&open.written).compares_with(look)) {
+                Some(before) => screen::enter_sends(before, &rows, &text),
+                None => screen::typed_alone(&rows, &text),
+            };
             let last = std::mem::replace(&mut good, now);
             if last && good {
                 open.pty.write(b"\r").map_err(|_| "gone")?;
@@ -1060,6 +1109,8 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
                 latest.0.clone_from(&changed);
             }
         }
+        *lock(&hub.looked.0) = Some(started);
+        hub.looked.1.notify_all();
         if let Some(snapshot) = changed {
             hub.stirred.store(true, Ordering::SeqCst);
             let now = snapshot.counts.waiting;
@@ -1170,6 +1221,7 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
     app.manage(Hub {
         settings: Mutex::new(SettingsStore::open(data_dir.join("settings.json"))),
         latest: Mutex::default(),
+        looked: Default::default(),
         tools: Mutex::new(vec![]),
         programs,
         scratch: data_dir.join("launch"),
