@@ -64,7 +64,7 @@ while read -r word; do echo "<$word>"; done
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 stty -icanon -echo -icrnl
-esc=$(printf '\033') enter=$(printf '\r') typed= line= above= below= polls= output=
+esc=$(printf '\033') enter=$(printf '\r') typed= line= above= below= polls= again= output=
 says() {
 	case "$0" in
 	*codex) printf '\033]7501;state=%s:app=codex\033\\' "$1" ;;
@@ -87,7 +87,13 @@ draw() {
 	esac
 	[ -n "$below" ] && printf '\r\n  %s' "$below"
 }
-late() { trap '' WINCH; sleep 0.7; printf '\033[2J\033[H> before\r\n'; sleep 0.5; draw; }
+redraw() { # never in the trap itself: the shell can run that inside of $(...), and then the text has the drawing in it
+	case "$PWD" in
+	*/pauses) trap '' WINCH; again=; sleep 0.7; printf '\033[2J\033[H> before\r\n'; sleep 0.5 ;;
+	*) again=; stty size >> drawn ;;
+	esac
+	draw
+}
 ask() { printf '\033[2J\033[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n'; }
 list() { printf '\033[2J\033[H  Update available\r\n\r\n› 1. Update now\r\n  2. Skip\r\n'; }
 file() { while [ ! -e "$1" ]; do sleep 0.05; done; }
@@ -105,19 +111,18 @@ case "$PWD" in
 	printf '\033[%s;%sH' "$row" $((3 + ${#line})); says idle ;;
 */asks) ask; says blocked ;;
 */plain) draw; says idle ;;
-*/redraws) # its screen again each time that the size changes: for that it must not wait for a key
-	polls=1; stty min 0 time 1; trap 'stty size >> drawn; draw' WINCH; printf '\033[?2004h'; draw; says idle ;;
-*/pauses) # the same once, but slowly: its first row comes late, and the others later still
-	polls=1; stty min 0 time 1; trap late WINCH; printf '\033[?2004h'; draw; says idle ;;
+*/redraws | */pauses) # its screen again when the size changes: for that it must not wait for a key. The second
+	# does it once and slowly: its first row comes late, and the others later still
+	polls=1; stty min 0 time 1; trap again=yes WINCH; printf '\033[?2004h'; draw; says idle ;;
 */works*) # it goes on writing while it reads its keys: each drawing has another row above the input
 	polls=1; stty min 0 time 1; printf '\033[?2004h'; draw; says working ;;
 */busy | */later) printf '\033[?2004h'; draw; says working ;;
-*/whole) trap draw WINCH; printf '\033[?2004h'; draw; says idle ;;
 */begins) printf '\033[?2004h'; draw; says idle; file go; says working; echo yes > begun ;;
 *) printf '\033[?2004h'; draw; says idle ;;
 esac
 case "$PWD" in */later) file go; printf 'idle now: ' >> keys; says idle ;; esac
 while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${piece%x} && [ -n "$piece$polls" ]; do
+	[ -n "$again" ] && redraw
 	[ -n "$piece" ] || { case "$PWD" in */works*) draw ;; esac; continue; }
 	typed=$typed$piece
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
