@@ -867,7 +867,10 @@ try {
     await press("x");
     assert.deepEqual(await sayBox(), ["x", true, hint], "it was read");
     await strike("Backspace", 8);
-    for (const [why, words] of [["asking", /asking a question/], ["tooLong", /at most 20,000 characters/], ["oneLine", /one line/], ["gone", /no longer there/], ["notHere", /Move it here/]]) {
+    const codes = [["asking", /asking a question/], ["tooLong", /at most 20,000 characters/], ["oneLine", /one line/], ["gone", /no longer there/], ["notHere", /Move it here/],
+      ["taken", /^Something else is already typed on the input line in the terminal\. Send it or clear it there first\.$/],
+      ["noLine", /^The terminal does not show an input line right now, so nothing was typed\. Look at the terminal\.$/]];
+    for (const [why, words] of codes) {
       await run(`why = "${why}"`);
       const [text, , note] = await tries();
       assert.deepEqual([text, words.test(note)], ["hi", true], `${why}: ${note}`);

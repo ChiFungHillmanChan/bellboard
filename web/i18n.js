@@ -106,6 +106,8 @@ export const TEXT = {
       notHere: "把它移到這裏，便可以向它輸入",
       asking: "它正在提問。請先回答。",
       unsent: "文字已輸入到 Terminal，但沒有送出，因為看不到輸入列。如果內容正確，請在 Terminal 按 Enter。",
+      taken: "Terminal 的輸入列已有其他文字。請先在那裏送出或清除。",
+      noLine: "Terminal 現在沒有顯示輸入列，所以沒有輸入任何文字。請看看 Terminal。",
     },
     say: {
       to: (name) => `給「${name}」的訊息`,
@@ -308,6 +310,8 @@ export const TEXT = {
       notHere: "Move it here to type to it",
       asking: "It is asking a question. Answer it first.",
       unsent: "It is typed in the terminal but was not sent, because the input line could not be seen. Press Enter in the terminal if it is right.",
+      taken: "Something else is already typed on the input line in the terminal. Send it or clear it there first.",
+      noLine: "The terminal does not show an input line right now, so nothing was typed. Look at the terminal.",
     },
     say: {
       to: (name) => `Message to ${name}`,
