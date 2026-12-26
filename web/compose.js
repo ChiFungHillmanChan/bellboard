@@ -41,7 +41,7 @@ export function drawCompose(session, name, t, reason) {
   for (const id of kept.keys()) if (!terminals.has(id)) kept.delete(id);
   const id = current.terminal;
   const lamp = session && lampOf(session);
-  $("say").hidden = !isOpen() || Boolean(terminals.get(id)?.ended) || (id === null && !current.starting && (!canMove(session) || session.past));
+  $("say").hidden = !isOpen() || Boolean(current.sub || terminals.get(id)?.ended) || (id === null && !current.starting && (!canMove(session) || session.past));
   if (shown !== id) {
     shown = id;
     fill(id === null ? "" : of(id).draft);

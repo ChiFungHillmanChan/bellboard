@@ -1,14 +1,21 @@
-// The right half: one session, as its own terminal or as a conversation to read.
+// The right half: one session, as its own terminal or as a conversation to read, or one of its subagents.
 import { $, el, put } from "./dom.js";
 import { lampOf, shortPath } from "./format.js";
+import { subName } from "./subs.js";
 import { sync } from "./sync.js";
 import { forget, showTerminal, terminals } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
-/** What is shown: a session's key, a terminal's number, or both. */
-export const current = { key: null, terminal: null, starting: false };
-let talk = { key: null, stamp: null, turns: [] };
+/** What is shown: a session's key, a terminal's number, or both. `sub`: the subagent whose conversation covers
+ *  that for now, with the key of the session that it belongs to. */
+export const current = { key: null, terminal: null, starting: false, sub: null };
+/** Whose conversation this page wants now, and what it has: a session, or one of its subagents. */
+const about = () => (current.sub ? `${current.sub.key}/${current.sub.id}` : current.key);
+const nothing = () => ({ about: about(), stamp: null, turns: [] });
+let talk = nothing();
+let behind = talk; // that of the session, while that of a subagent is shown
 let asking = false;
+const listed = new Set(); // sessions whose list of subagents is open here
 
 export const isOpen = () => current.key !== null || current.terminal !== null || current.starting;
 
@@ -26,10 +33,8 @@ export function open(session, terminal = session?.terminal ?? null) {
   current.key = session?.key ?? null;
   current.terminal = terminal;
   current.starting = false;
-  if (talk.key !== current.key) {
-    talk = { key: current.key, stamp: null, turns: [] };
-    $("talk").replaceChildren();
-  }
+  current.sub = null;
+  if (talk.about !== about()) turnTo(nothing());
   put($("side-error"), "");
   $("side").hidden = false;
   $("split").classList.add("open");
@@ -39,11 +44,33 @@ export function open(session, terminal = session?.terminal ?? null) {
 
 export function close() {
   if (terminals.get(current.terminal)?.ended) forget(current.terminal);
-  current.key = current.terminal = null;
+  current.key = current.terminal = current.sub = null;
   current.starting = false;
   $("split").classList.remove("open");
   $("side").hidden = true;
   showTerminal(null);
+}
+
+export const isListed = () => listed.has(current.key);
+export function toggleList() {
+  if (!listed.delete(current.key)) listed.add(current.key);
+}
+
+/** Shows the conversation of a subagent until `closeSub`, or until something else is opened. */
+export function openSub(sub) {
+  if (current.sub?.id === sub.id) return;
+  if (!current.sub) behind = talk;
+  current.sub = { ...sub, key: current.key };
+  turnTo(nothing());
+  showTerminal(null);
+  readTalk();
+}
+
+export function closeSub() {
+  current.sub = null;
+  turnTo(behind.about === about() ? behind : nothing());
+  showTerminal(current.terminal, false);
+  readTalk();
 }
 
 /** Forgets the terminals that have ended, once nothing on the board leads to them. The one that is shown
@@ -54,15 +81,24 @@ export function forgetEnded(sessions) {
 
 /** Asks for the conversation again; the answer is empty when nothing was added. */
 export async function readTalk() {
-  if (asking || !current.key || current.terminal !== null) return;
+  const { sub } = current;
+  const key = sub ? sub.key : current.terminal === null ? current.key : null;
+  if (asking || !key) return;
   asking = true;
-  const key = current.key;
-  const next = await invoke("talk", { key, seen: talk.key === key ? talk.stamp : null }).catch(() => null);
+  const asked = about();
+  // One of a workflow is on the list with its run before its id. The app finds that by itself.
+  const next = await invoke("talk", { key, seen: talk.about === asked ? talk.stamp : null, sub: sub && sub.id.split("/").pop() }).catch(() => null);
   asking = false;
-  if (key !== current.key) return readTalk();
+  if (asked !== about()) return readTalk();
   if (!next) return;
-  talk = { key, stamp: next[0], turns: next[1] };
+  talk = { about: asked, stamp: next[0], turns: next[1] };
   drawTalk();
+}
+
+function turnTo(next) {
+  talk = next;
+  $("talk").replaceChildren();
+  if (talk.turns.length) drawTalk();
 }
 
 /** ``` blocks in a fixed-width font, the rest as it was written. */
@@ -122,8 +158,21 @@ export function render(state, sessions, t, toolOf) {
   $("side-here").classList.toggle("go", Boolean(session?.past));
   $("side-stop").hidden = over || Boolean(session?.past) || (current.starting && !session);
   put($("side-stop"), t(lamp === "stalled" ? "remove" : "stop"));
-  $("talk").hidden = current.terminal !== null || (current.starting && current.key === null);
-  if (!$("talk").hidden && !talk.turns.length) put($("talk"), t(over ? "ended" : "noTalk"));
+  drawSubHead(session, t);
+  $("talk").hidden = !current.sub && (current.terminal !== null || (current.starting && current.key === null));
+  if (!$("talk").hidden && !talk.turns.length) put($("talk"), t(over && !current.sub ? "ended" : "noTalk"));
+}
+
+/** Whose conversation covers that of the agent, and the way back. */
+function drawSubHead(session, t) {
+  const { sub } = current;
+  $("side-sub").hidden = !sub;
+  if (!sub) return;
+  const now = session?.key === sub.key ? session.subagents.find((a) => a.id === sub.id) : undefined;
+  put($("side-back"), t("backTo", $("side-name").textContent));
+  put($("side-sub-name"), subName(now ?? sub));
+  $("side-sub").dataset.sub = now?.state ?? "";
+  put($("side-sub-state"), now ? t(`subState.${now.state}`) : ""); // without news nobody knows it
 }
 
 const lastPart = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;

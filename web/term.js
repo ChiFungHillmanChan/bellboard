@@ -250,7 +250,8 @@ export async function openHere(what, about) {
   }
 }
 
-export function showTerminal(id) {
+/** `takesKeys`: also from what has them now. If not, it gets them only when nothing else has. */
+export function showTerminal(id, takesKeys = true) {
   shown = id;
   $("terms").hidden = id === null;
   for (const [n, { box }] of terminals) box.hidden = n !== id;
@@ -259,7 +260,8 @@ export function showTerminal(id) {
     fit();
     // What is being typed in a search or in the message box must not go to an agent, nor a key that is
     // meant for Settings.
-    if (shown === id && !settingsOpen() && !document.activeElement?.matches("input, select, #say-text")) terminals.get(id)?.term.focus();
+    const has = document.activeElement;
+    if (shown === id && !settingsOpen() && !has?.matches("input, select, #say-text") && (takesKeys || has === document.body)) terminals.get(id)?.term.focus();
   });
 }
 

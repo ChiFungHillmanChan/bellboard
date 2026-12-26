@@ -5,6 +5,7 @@ import { daysAgo, duration, lampOf, matches, recapOf, shortPath, withoutFolder }
 import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { closeSettings, drawSettings, openSettings, settingsOpen } from "./settings.js";
 import * as side from "./side.js";
+import { createSub, drawSubs, focusSub, subItems, subKey, updateSub } from "./subs.js";
 import { sync } from "./sync.js";
 import { adopt, attend, ended, isLive, look, menuOn, onScreen, openHere, typedAlone } from "./term.js";
 
@@ -156,6 +157,23 @@ $("side-stop").addEventListener("click", () => {
   const s = find(side.current.key);
   if (s) stop(s);
   else if (side.current.terminal !== null) invoke("terminal_close", { id: side.current.terminal });
+});
+
+// ---- the subagents beside the terminal
+function renderSubs(s) {
+  drawSubs($("side-subs"), s, {
+    open: side.isListed(),
+    chosen: side.current.sub?.id,
+    onToggle: () => { side.toggleList(); render(); },
+    onPick: (sub) => { side.openSub(sub); render(); $("side-back").focus(); },
+    t, span, putDoing, folder: s?.cwd,
+  });
+}
+$("side-back").addEventListener("click", () => {
+  const { sub } = side.current;
+  side.closeSub();
+  render();
+  focusSub($("side-subs"), sub);
 });
 
 // ---- questions
@@ -325,27 +343,7 @@ function updateRow(row, s) {
   put(p.toggle, t("subagents", s.subagentTotal, s.subagentRunning));
   p.toggle.setAttribute("aria-expanded", String(open));
   p.subs.hidden = !open;
-  const hiddenCount = s.subagentTotal - s.subagents.length;
-  const items = open ? [...s.subagents, ...(hiddenCount > 0 ? [{ id: "", more: hiddenCount }] : [])] : [];
-  sync(p.subs, items, (a) => `sub:${a.id}`, createSub, (node, a) => updateSub(node, a, s.cwd));
-}
-
-function createSub(a) {
-  if (a.more) return el("div", "more");
-  const parts = { name: el("span", "name"), status: el("span", "state"), model: el("span", "model"), doing: el("div", "doing") };
-  const node = el("div", "sub", el("div", "line", parts.name, parts.status, parts.model), parts.doing);
-  node.parts = parts;
-  return node;
-}
-
-function updateSub(node, a, folder) {
-  if (a.more) return put(node, t("subMore", a.more));
-  node.dataset.sub = a.state;
-  put(node.parts.name, a.description || a.type || a.id);
-  put(node.parts.status, t(`subState.${a.state}`));
-  put(node.parts.model, a.model === "inherit" ? "" : a.model); // "inherit": the same model as its session
-  node.parts.doing.hidden = a.state !== "running";
-  putDoing(node.parts.doing, a.doing, folder);
+  sync(p.subs, open ? subItems(s) : [], subKey, createSub, (node, a) => updateSub(node, a, null, { t, span, putDoing, folder: s.cwd }));
 }
 
 // ---- the page
@@ -503,6 +501,7 @@ function render() {
   if (state) side.render(state, past ? [...all, ...past] : all, t, toolOf);
   const open = all.find((s) => s.key === side.current.key);
   const viewed = open ?? past?.find((p) => p.key === side.current.key);
+  renderSubs(open);
   renderSideAccount(viewed);
   $("side-phone").hidden = !open?.terminal || !PHONE.includes(open.tool) || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
