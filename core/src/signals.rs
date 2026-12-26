@@ -39,12 +39,16 @@ pub struct Listener {
     /// It has switched on pasting in brackets.
     pastes: bool,
     records: Records,
-    /// It reports its state, so its bells say nothing new.
-    reports: bool,
-    /// The last bell or notice that nobody has answered.
-    call: Option<String>,
+    /// When it last reported its state. One that does says nothing new with its bells.
+    reported: Option<i64>,
+    /// The last bell or notice that nobody has answered, and when it came.
+    call: Option<(i64, String)>,
     /// Goes up with every new state, so that an answer can be meant for one of them.
     number: u64,
+    /// Only for a plain terminal: the pid of the last agent that the board saw there, when it last did, and
+    /// whether it still does.
+    agent: Option<(u32, i64)>,
+    there: bool,
 }
 
 /// What the program in a terminal says about itself.
@@ -57,24 +61,25 @@ pub struct Says {
 }
 
 impl Listener {
-    /// Listens to a piece of the output. Returns what the terminal has to answer, mostly nothing.
-    pub fn hear(&mut self, bytes: &[u8]) -> Vec<u8> {
+    /// Listens to a piece of the output, which came `now`. Returns what the terminal has to answer, mostly
+    /// nothing.
+    pub fn hear(&mut self, bytes: &[u8], now: i64) -> Vec<u8> {
         let mut answer = vec![];
         for call in self.sequences(bytes) {
             let before = self.says();
             match call.strip_prefix("7501;") {
                 Some(ask) if ask.trim() == "?" => {
-                    self.reports = true;
+                    self.reported = Some(now);
                     answer.extend(ANSWER);
                 }
                 Some(body) => {
-                    self.reports = true;
-                    self.records.report(body);
+                    self.reported = Some(now);
+                    self.records.report(body, now);
                 }
                 None if call == RESET => self.records.clear(),
                 None => {
                     if let Some(words) = if call == BELL { Some(String::new()) } else { notice(&call) } {
-                        self.call = Some(words);
+                        self.call = Some((now, words));
                     }
                 }
             }
@@ -86,22 +91,45 @@ impl Listener {
         answer
     }
 
+    /// The board has seen `now` who runs in a plain terminal: this agent, with its pid and when it began, or
+    /// nobody. They come one after the other there, and what was said before this one began is not its word.
+    pub fn runs(&mut self, now: i64, agent: Option<(u32, i64)>) {
+        self.there = agent.is_some();
+        let Some((pid, began)) = agent else { return };
+        let last = self.agent.replace((pid, now));
+        if last.is_some_and(|(last, _)| last == pid) {
+            return;
+        }
+        // When it began is known in whole seconds. While the one before it was still there it had not.
+        let from = last.map_or(began, |(_, seen)| began.max(seen));
+        self.records.forget_before(from);
+        self.reported = self.reported.filter(|at| *at >= from);
+        self.call = self.call.take().filter(|(at, _)| *at >= from);
+        // Also when both have said the same.
+        self.number += 1;
+    }
+
+    /// Whether the board saw an agent in this plain terminal when it last looked.
+    pub fn has_agent(&self) -> bool {
+        self.there
+    }
+
     /// Someone has typed in the terminal.
     pub fn typed(&mut self, keys: &str) {
         // The terminal itself also sends things, such as "the window is in front now", and the
         // arrows and the mouse only look around.
         let looks = keys.len() > 1 && (keys.starts_with("\x1b[") || keys.starts_with("\x1bO"));
-        if !looks && self.call.take().is_some() && !self.reports {
+        if !looks && self.call.take().is_some() && self.reported.is_none() {
             self.number += 1;
         }
     }
 
     pub fn says(&self) -> Option<Says> {
-        if self.reports {
+        if self.reported.is_some() {
             let now = self.records.now()?;
             return Some(Says { state: now.state, need: now.need, text: now.text.clone(), number: self.number });
         }
-        let words = self.call.as_ref()?;
+        let (_, words) = self.call.as_ref()?;
         Some(Says { state: State::Blocked, need: None, text: words.clone(), number: self.number })
     }
 
@@ -195,16 +223,16 @@ mod tests {
     #[test]
     fn a_bell_counts_until_someone_types() {
         let mut l = Listener::default();
-        assert_eq!((l.hear(b"hello"), says(&l)), (vec![], None));
-        l.hear(b"\x07");
+        assert_eq!((l.hear(b"hello", 1), says(&l)), (vec![], None));
+        l.hear(b"\x07", 1);
         assert_eq!(says(&l), Some((State::Blocked, None, String::new(), 1)));
         l.typed("\x1b[I");
         l.typed("\x1b[A");
-        l.hear(b"more\x07");
+        l.hear(b"more\x07", 1);
         assert_eq!(says(&l).unwrap().3, 1, "the same call");
         l.typed("y");
         assert_eq!(says(&l), None);
-        l.hear(b"\x1b]9;Approval requested: ls\x07");
+        l.hear(b"\x1b]9;Approval requested: ls\x07", 1);
         assert_eq!(says(&l), Some((State::Blocked, None, "Approval requested: ls".into(), 3)));
         l.typed("\x1b");
         assert_eq!(says(&l), None, "Esc is an answer");
@@ -213,19 +241,68 @@ mod tests {
     #[test]
     fn a_program_that_reports_is_believed_and_answered() {
         let mut l = Listener::default();
-        assert_eq!(l.hear(b"\x07\x1b]7501;?\x1b\\"), ANSWER);
+        assert_eq!(l.hear(b"\x07\x1b]7501;?\x1b\\", 1), ANSWER);
         assert_eq!(says(&l), None, "the bell no longer counts");
-        assert!(l.hear(b"\x1b]7501;state=working:app=codex\x1b\\").is_empty());
-        l.hear(b"\x1b]7501;state=blocked:app=codex:kind=permission\x07\x07");
+        assert!(l.hear(b"\x1b]7501;state=working:app=codex\x1b\\", 1).is_empty());
+        l.hear(b"\x1b]7501;state=blocked:app=codex:kind=permission\x07\x07", 1);
         let asked = says(&l).unwrap();
         assert_eq!((asked.0, asked.1), (State::Blocked, Some(Need::Permission)));
         l.typed("y");
-        l.hear(b"\x1b]7501;state=blocked:app=codex:kind=permission\x07");
+        l.hear(b"\x1b]7501;state=blocked:app=codex:kind=permission\x07", 1);
         assert_eq!(says(&l).unwrap(), asked, "only the program says when it goes on");
-        l.hear(b"\x1b]7501;state=working:app=codex\x1b\\\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\");
+        l.hear(b"\x1b]7501;state=working:app=codex\x1b\\\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\", 1);
         assert!(says(&l).unwrap().3 > asked.3, "another question has another number");
-        l.hear(b"\x1bc");
+        l.hear(b"\x1bc", 1);
         assert_eq!(says(&l), None, "a full reset");
+    }
+
+    /// One agent after the other runs in a plain terminal, and all that they say comes the same way.
+    #[test]
+    fn an_agent_does_not_answer_for_the_one_before_it() {
+        const ASKS: &[u8] = b"\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\";
+        let mut l = Listener::default();
+        l.hear(ASKS, 5_500);
+        l.runs(6_000, Some((7, 5_000)));
+        let first = says(&l).expect("said before the board saw it for the first time");
+        l.runs(7_000, None);
+        l.runs(8_000, Some((7, 5_000)));
+        assert_eq!(says(&l), Some(first.clone()), "one look did not find it");
+        l.runs(10_000, Some((8, 9_000)));
+        assert_eq!(says(&l), None, "the next one has said nothing");
+
+        l.hear(ASKS, 11_000);
+        l.runs(12_000, Some((8, 9_000)));
+        let second = says(&l).unwrap();
+        l.hear(ASKS, 15_000);
+        l.runs(16_000, Some((9, 14_000)));
+        let third = says(&l).unwrap();
+        assert!(first.3 < second.3 && second.3 < third.3, "the same words from another agent are another question");
+
+        l.hear(b"\x1b]7501;state=blocked:app=codex:id=part/1\x1b\\", 17_000);
+        l.hear(b"\x1b]7501;state=working:app=codex\x1b\\", 21_000);
+        l.runs(22_000, Some((10, 20_000)));
+        assert_eq!(says(&l).unwrap().0, State::Working, "nor for a part of the one before it");
+
+        // When it began is known in whole seconds. The one before it was still seen in the same second.
+        l.hear(ASKS, 30_500);
+        l.runs(30_700, Some((10, 20_000)));
+        l.runs(31_500, Some((11, 30_000)));
+        assert_eq!(says(&l), None);
+    }
+
+    #[test]
+    fn a_bell_counts_after_an_agent_that_reported() {
+        let mut l = Listener::default();
+        l.hear(b"\x1b]7501;state=working:app=codex\x1b\\\x1b]7501;state=clear\x1b\\", 5_000);
+        l.runs(6_000, Some((7, 4_000)));
+        l.hear(b"\x07", 9_000);
+        l.runs(10_000, Some((8, 8_000)));
+        assert_eq!(says(&l).map(|says| says.0), Some(State::Blocked), "the next one does not report");
+        l.typed("y");
+        assert_eq!(says(&l), None);
+        l.hear(b"\x07", 11_000);
+        l.runs(12_000, Some((9, 11_500)));
+        assert_eq!(says(&l), None, "a bell from before it began");
     }
 
     #[test]
@@ -258,7 +335,7 @@ mod tests {
     fn whether_the_program_takes_a_paste_as_one_piece() {
         let after = |pieces: &[&str]| {
             let mut listener = Listener::default();
-            pieces.iter().for_each(|p| drop(listener.hear(p.as_bytes())));
+            pieces.iter().for_each(|p| drop(listener.hear(p.as_bytes(), 1)));
             listener.pastes()
         };
         assert!(!after(&[]) && !after(&["hello"]));

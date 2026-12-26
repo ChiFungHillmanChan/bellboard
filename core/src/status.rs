@@ -34,6 +34,8 @@ pub enum Need {
 pub struct Record {
     /// Empty for the program itself, a path for one of its parts.
     id: String,
+    /// When it was reported.
+    at: i64,
     pub state: State,
     pub need: Option<Need>,
     pub text: String,
@@ -44,8 +46,8 @@ pub struct Record {
 pub struct Records(Vec<Record>);
 
 impl Records {
-    /// Takes what stands between `7501;` and the end of the sequence.
-    pub fn report(&mut self, body: &str) {
+    /// Takes what stands between `7501;` and the end of the sequence, which came `now`.
+    pub fn report(&mut self, body: &str, now: i64) {
         let mut pairs: Vec<(&str, &str)> = vec![];
         for (key, value) in body.split(':').filter_map(|pair| pair.split_once('=')) {
             let (key, value) = (key.trim(), value.trim());
@@ -82,7 +84,7 @@ impl Records {
         };
         let (Some(text), Some(_)) = (line(get("msg"), 2732), line(get("title"), 256)) else { return };
         self.0.retain(|r| r.id != id);
-        self.0.push(Record { id: id.into(), state, need, text });
+        self.0.push(Record { id: id.into(), at: now, state, need, text });
         if self.0.len() > MAX_RECORDS {
             self.0.remove(0);
         }
@@ -90,6 +92,10 @@ impl Records {
 
     pub fn clear(&mut self) {
         self.0.clear();
+    }
+
+    pub fn forget_before(&mut self, from: i64) {
+        self.0.retain(|r| r.at >= from);
     }
 
     /// The one thing to show for the whole terminal: what stops it, or else the program itself.
@@ -151,7 +157,7 @@ mod tests {
 
     fn after(reports: &[&str]) -> Records {
         let mut records = Records::default();
-        reports.iter().for_each(|r| records.report(r));
+        reports.iter().for_each(|r| records.report(r, 1));
         records
     }
 
@@ -209,8 +215,8 @@ mod tests {
     #[test]
     fn many_records_do_not_fill_the_memory() {
         let mut records = Records::default();
-        records.report("state=blocked:id=first");
-        (0..1000).for_each(|i| records.report(&format!("state=working:id=w{i}")));
+        records.report("state=blocked:id=first", 1);
+        (0..1000).for_each(|i| records.report(&format!("state=working:id=w{i}"), 1));
         assert_eq!(records.0.len(), MAX_RECORDS);
         assert_eq!(records.now().unwrap().state, State::Working);
     }

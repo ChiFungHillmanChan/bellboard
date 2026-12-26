@@ -1258,10 +1258,10 @@ fn a_plain_terminal_is_the_users_shell_in_a_folder() {
     assert_eq!(installed(&hub).last().map(|t| (t.id, t.name, t.installed)), Some(("shell", "Terminal", true)));
     let open = |folder: &Path| call(&window, "open_here", json!({ "what": { "shell": { "folder": folder } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
     assert_eq!(open(&place.base.join("nowhere")), Err(json!("noFolder")));
-    let id = open(&folder).unwrap().as_u64().unwrap() as u32;
+    let id = open(&place.base.join("work/../work/shop/")).unwrap().as_u64().unwrap() as u32;
     let key = format!("shell:{id}");
     let row = until("it is on the board", || hub.session(&key));
-    assert_eq!((row.tool, row.name.as_str(), row.cwd.as_str(), row.lamp(), row.terminal), ("shell", "shop", folder.to_str().unwrap(), Lamp::Open, Some(id)));
+    assert_eq!((row.tool, row.name.as_str(), row.cwd.as_str(), row.lamp(), row.terminal), ("shell", "shop", folder.to_str().unwrap(), Lamp::Open, Some(id)), "one folder has one name");
     assert_eq!(call(&window, "terminals", json!({})), Ok(json!([{ "id": id, "key": null, "tool": "shell", "folder": folder, "cols": 90, "rows": 30 }])));
     let enter = |line: &str| call(&window, "terminal_type", json!({ "id": id, "text": format!("{line}\n") })).unwrap();
     enter("pwd > here");
@@ -1271,13 +1271,14 @@ fn a_plain_terminal_is_the_users_shell_in_a_folder() {
     // What the page hides, the command does not do either: a message would be run as a command.
     let say = |key: &str| call(&window, "say", json!({ "key": key, "text": "touch sent" }));
     let stop = |key: &str| call(&window, "stop", json!({ "key": key, "remove": false, "force": false, "window": true }));
-    assert_eq!(say(&key), Err(json!("notHere")));
+    assert_eq!(say(&key), Err(json!("inShell")));
     // Not to an agent that was started in it either: it can end or be put aside at any moment, and then the
     // shell has the keys.
     enter(&format!("CLAUDE_CONFIG_DIR='{0}/config' '{0}/claude'", place.base.display()));
     let agent = until("the agent stands for its terminal", || hub.session_in(id).filter(|s| s.tool == CLAUDE && s.lamp() == Lamp::Idle));
     assert!(hub.session(&key).is_none(), "one terminal is one row");
-    assert_eq!((say(&agent.key), to_phone(app.state(), &agent.key, Step::Type)), (Err(json!("notHere")), Err("notHere")));
+    assert_eq!(agent.cwd, row.cwd, "both are in one project");
+    assert_eq!((say(&agent.key), to_phone(app.state(), &agent.key, Step::Type)), (Err(json!("inShell")), Err("inShell")));
     assert_eq!(file("keys"), "");
     stop(&agent.key).unwrap();
     until("the shell is there again", || hub.session(&key));
@@ -1290,6 +1291,85 @@ fn a_plain_terminal_is_the_users_shell_in_a_folder() {
     until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
     until("and it is off the board", || hub.session(&key).is_none().then_some(()));
     assert!(!folder.join("sent").exists());
+}
+
+/// The user can put an agent aside at any moment, and then the shell or another agent has the keys. So its
+/// questions are answered in the terminal only. And what one agent has said is not the word of the next one.
+#[test]
+fn nobody_answers_for_the_user_in_a_plain_terminal() {
+    let place = place(CLAUDE_STAND_IN);
+    let base = &place.base;
+    fs::write(base.join("bin/gemini"), "#!/bin/sh\nsleep 60\n").unwrap();
+    std::process::Command::new("/bin/chmod").arg("+x").arg(base.join("bin/gemini")).status().unwrap();
+    fs::write(base.join("hooks.json"), "PreToolUse").unwrap();
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    let id = call(&window, "open_here", json!({ "what": { "shell": { "folder": base } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap().as_u64().unwrap() as u32;
+    let press = |keys: &str| call(&window, "terminal_type", json!({ "id": id, "text": keys })).unwrap();
+    let stop = |key: &str| call(&window, "stop", json!({ "key": key, "remove": false, "force": false, "window": false })).unwrap();
+    let read = |name: &str| fs::read_to_string(base.join(name)).unwrap_or_default();
+
+    press(&format!("CLAUDE_CONFIG_DIR='{0}/config' '{0}/claude' --settings '{0}/hooks.json'\n", base.display()));
+    let claude = until("Claude asks", || hub.session_in(id).filter(|s| s.ask.as_ref().is_some_and(|ask| ask.id == "t1" && ask.simple)));
+    until("it reads its keys", || base.join("config/key").exists().then_some(()));
+    assert_eq!(call(&window, "answer", json!({ "key": claude.key, "ask": "t1", "choice": 2 })), Err(json!("inShell")));
+    press("1");
+    assert_eq!(until("the key arrives", || Some(read("config/key")).filter(|key| !key.is_empty())), "1", "the user's own is the first");
+    stop(&claude.key);
+    until("the shell is there again", || hub.session(&format!("shell:{id}")));
+
+    press(&format!("CODEX_HOME='{}/codex' codex\n", base.display()));
+    let asks = until("Codex asks", || hub.session_in(id).filter(|s| s.tool == CODEX && s.lamp() == Lamp::Waiting));
+    let number = asks.says.unwrap().number;
+    assert_eq!(call(&window, "pick", json!({ "key": asks.key, "number": number, "choice": 1 })), Err(json!("inShell")));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(read("codex/key"), "");
+
+    // It is stopped in the middle of its question.
+    stop(&asks.key);
+    until("the shell is there again", || hub.session(&format!("shell:{id}")));
+    let next = until("the next one is on the board", || {
+        press("gemini\n"); // again, as what the stand-in has left behind takes a key
+        hub.session_in(id).filter(|s| s.tool == "gemini")
+    });
+    assert_eq!((next.lamp(), next.says), (Lamp::Open, None), "it has asked nothing");
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// A shell rings for each key that it has no use for, such as one that is held down.
+#[test]
+fn bells_in_a_shell_do_not_hurry_the_board() {
+    const COUNTS: Duration = Duration::from_secs(4);
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let (send, looks) = channel();
+    app.listen_any("beat", move |_| {
+        let _ = send.send(());
+    });
+    let id = call(&window, "open_here", json!({ "what": { "shell": { "folder": place.base } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap().as_u64().unwrap() as u32;
+    let press = |keys: &str| call(&window, "terminal_type", json!({ "id": id, "text": keys })).unwrap();
+    let calls = || lock(&lock(&hub.terminals).open[&id].terminal.listening).says().map(|says| says.number);
+    until("it is on the board", || hub.session_in(id));
+    press("while read -r key; do printf '\\a'; done\n");
+    let first = until("it rings", || {
+        press("\n");
+        std::thread::sleep(Duration::from_millis(50)); // the key has taken the last call back
+        calls()
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    looks.try_iter().for_each(drop);
+    let began = Instant::now();
+    while began.elapsed() < COUNTS {
+        press("\n");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let (looks, time) = (looks.try_iter().count(), began.elapsed());
+    let last = until("the last bell", calls);
+    assert!(last > first + 50, "it rang only {} times", last - first);
+    assert!(looks as u64 <= time.as_secs() + 4, "{looks} looks in {time:?}");
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// It is tried after each look of the board. A try that asked for another look would go on without a rest.

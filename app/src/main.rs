@@ -9,7 +9,7 @@ use bellboard_core::history::{History, Past};
 use bellboard_core::launch::open_in_terminal;
 use bellboard_core::monitor::{Monitor, Terminal};
 use bellboard_core::others::{stamp, OtherTools, Stamp};
-use bellboard_core::procs::{running, AgentScanner};
+use bellboard_core::procs::{as_reported, running, AgentScanner};
 use bellboard_core::pty::{Pty, Start};
 use bellboard_core::queries::{self, Queries};
 use bellboard_core::screen::{self, Screen};
@@ -153,8 +153,6 @@ impl Written {
 struct Open {
     pty: Pty,
     terminal: Terminal,
-    /// What its program has said about itself.
-    listening: Arc<Mutex<Listener>>,
     written: Arc<Mutex<Written>>,
     size: (u16, u16),
     tool: String,
@@ -206,10 +204,15 @@ impl Open {
     }
 
     /// Whether it was opened for the user's shell. An agent that was started in it can end, or be put aside,
-    /// at any moment, and then the shell has the keys: the app never types a text here by itself, as with
-    /// Enter it would be a command.
+    /// at any moment, and then the shell or another agent has the keys: see `for_typing`.
     fn is_plain(&self) -> bool {
         self.terminal.plain.is_some()
+    }
+
+    /// In a plain terminal the app types nothing by itself, no message and no answer: with Enter it would be a
+    /// command, and one key can already be the answer to another question.
+    fn for_typing(&self) -> Result<&Self, &'static str> {
+        if self.is_plain() { Err("inShell") } else { Ok(self) }
     }
 
     /// The rows that it shows now.
@@ -320,7 +323,7 @@ impl Hub {
 
     /// What is held while the app types on the input line of this terminal. There is none in a plain one.
     fn saying(&self, id: u32) -> Result<Arc<Mutex<Option<Instant>>>, &'static str> {
-        self.with_terminal(id, |open| if open.is_plain() { Err("notHere") } else { Ok(open.saying.clone()) })?
+        self.with_terminal(id, |open| Ok(open.for_typing()?.saying.clone()))?
     }
 
     /// Whether the agent in a terminal asks something now, for the moment in which the terminal is locked.
@@ -331,7 +334,7 @@ impl Hub {
         let account = s.as_ref().and_then(|s| self.account(s.tool, &s.account).ok());
         move |open| match (&s, &account) {
             (Some(s), Some(account)) if s.tool == CLAUDE => waits_now(&account.folder, s),
-            (Some(s), _) if s.tool != CLAUDE => lock(&open.listening).says().is_some_and(|says| says.state == Said::Blocked),
+            (Some(s), _) if s.tool != CLAUDE => lock(&open.terminal.listening).says().is_some_and(|says| says.state == Said::Blocked),
             _ => true,
         }
     }
@@ -455,7 +458,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             (tool, program, folder, args, None, None, ours, Some(account))
         }
         What::Shell { folder } => {
-            let folder = hub.folder(&folder)?;
+            let folder = as_reported(&hub.folder(&folder)?);
             let (program, args) = lock(&hub.programs).shell().ok_or("notInstalled")?;
             (SHELL.to_string(), program, folder, args, None, None, false, None)
         }
@@ -519,12 +522,20 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let on_output = Box::new(move |bytes: &[u8]| {
         let mut listener = lock(&listener);
         let before = listener.says();
-        let mut answer = listener.hear(bytes);
+        let mut answer = listener.hear(bytes, now_ms());
         let changed = listener.says() != before;
+        // A shell can ring with each key. While no agent runs there the board has nothing to show of it, but
+        // one may just have been started.
+        let shown = !plain || listener.has_agent();
         drop(listener);
         answer.extend(lock(&writes).take(bytes));
         if changed {
-            handle.state::<Hub>().refresh_now();
+            let hub = handle.state::<Hub>();
+            if shown {
+                hub.refresh_now();
+            } else {
+                hub.stirred.store(true, Ordering::SeqCst);
+            }
         }
         answer
     });
@@ -543,9 +554,9 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         hub.refresh_now();
     });
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
-    let terminal = Terminal { id, pid: pty.pid, account: account.as_ref().map(|account| account.name.clone()), key, says: None, plain: plain.then(|| folder.clone()) };
+    let terminal = Terminal { id, pid: pty.pid, account: account.as_ref().map(|account| account.name.clone()), key, listening, plain: plain.then(|| folder.clone()) };
     let first = first.map(|text| First { text, since: Instant::now() });
-    let open = Open { pty, terminal, listening, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None };
+    let open = Open { pty, terminal, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None };
     let view = open.view();
     terminals.last = id;
     terminals.open.insert(id, open);
@@ -612,7 +623,7 @@ fn terminal_detach(hub: State<Hub>, id: u32) -> u32 {
 fn terminal_type(hub: State<Hub>, id: u32, text: &str) {
     if let Some(open) = lock(&hub.terminals).open.get(&id) {
         let _ = open.pty.write(text.as_bytes());
-        lock(&open.listening).typed(text);
+        lock(&open.terminal.listening).typed(text);
     }
 }
 
@@ -728,7 +739,7 @@ fn to_phone(hub: State<Hub>, key: &str, step: Step) -> Result<(), &'static str> 
     let saying = hub.saying(id)?;
     let mut stands = lock(&saying);
     // The board can be some seconds old; what the program reports itself is not.
-    let (s, says) = (find()?, hub.with_terminal(id, |open| lock(&open.listening).says())?);
+    let (s, says) = (find()?, hub.with_terminal(id, |open| lock(&open.terminal.listening).says())?);
     let busy = s.lamp() != Lamp::Idle || says.is_some_and(|says| !matches!(says.state, Said::Idle | Said::Done));
     // The page took too long: a message may have been typed behind it since.
     let late = stands.is_none_or(|since| since.elapsed() >= PHONE_DECIDES);
@@ -760,7 +771,7 @@ fn answer(hub: State<Hub>, key: &str, ask: &str, choice: u8) -> Result<(), &'sta
         _ => return Err("gone"),
     };
     let terminals = lock(&hub.terminals);
-    let open = s.terminal.and_then(|id| terminals.open.get(&id)).ok_or("gone")?;
+    let open = s.terminal.and_then(|id| terminals.open.get(&id)).ok_or("gone")?.for_typing()?;
     hub.answer_once(ask.to_string())?;
     open.pty.write(keys.as_bytes()).map_err(|_| "failed")?;
     hub.refresh_now();
@@ -774,13 +785,14 @@ fn pick(hub: State<Hub>, key: &str, number: u64, choice: u8) -> Result<(), &'sta
     let s = hub.session(key).filter(|s| s.tool == CODEX && (1..=9).contains(&choice)).ok_or("gone")?;
     let terminals = lock(&hub.terminals);
     let (id, open) = s.terminal.and_then(|id| Some((id, terminals.open.get(&id)?))).ok_or("gone")?;
-    if !lock(&open.listening).says().is_some_and(|says| says.state == Said::Blocked && says.number == number) {
+    open.for_typing()?;
+    if !lock(&open.terminal.listening).says().is_some_and(|says| says.state == Said::Blocked && says.number == number) {
         return Err("gone");
     }
     hub.answer_once(format!("{id}:{number}"))?;
     let key = choice.to_string();
     open.pty.write(key.as_bytes()).map_err(|_| "failed")?;
-    lock(&open.listening).typed(&key);
+    lock(&open.terminal.listening).typed(&key);
     hub.refresh_now();
     Ok(())
 }
@@ -883,14 +895,14 @@ fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static s
         if asks(open) {
             return Err("asking");
         }
-        let works = works || lock(&open.listening).says().is_some_and(|says| says.state == Said::Working);
+        let works = works || lock(&open.terminal.listening).says().is_some_and(|says| says.state == Said::Working);
         let (look, before) = (Instant::now(), open.shows());
         // Also when the same text stands there. Typed once more it would be there twice, and until the
         // tool has drawn that, its screen would look right.
         if let Some(why) = screen::refuses(&before, &text) {
             return Err(why);
         }
-        let keys = screen::keys(&text, lock(&open.listening).pastes())?;
+        let keys = screen::keys(&text, lock(&open.terminal.listening).pastes())?;
         open.pty.write(&keys).map_err(|_| "gone")?;
         Ok((look, (!works && !drawn).then_some(before)))
     })??;
@@ -1201,10 +1213,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
         let settings = lock(&hub.settings).get();
         let changed = {
             let tools = lock(&hub.tools).clone();
-            let mut terminals: Vec<Terminal> = {
-                let terminals = lock(&hub.terminals);
-                terminals.open.values().map(|open| Terminal { says: lock(&open.listening).says(), ..open.terminal.clone() }).collect()
-            };
+            let mut terminals: Vec<Terminal> = lock(&hub.terminals).open.values().map(|open| open.terminal.clone()).collect();
             terminals.sort_by_key(|t| t.id);
             monitor.folder = hub.account(CLAUDE, "").map(|a| a.folder.to_string_lossy().into_owned()).unwrap_or_default();
             monitor.refresh(now_ms(), settings, &tools, hub.account_info(), &terminals)

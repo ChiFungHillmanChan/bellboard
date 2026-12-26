@@ -48,7 +48,7 @@ export function drawCompose(session, name, t, reason) {
     fill(id === null ? "" : of(id).draft);
   }
   // It has its room from the start, so that a new terminal gets the size that it keeps.
-  const closed = isPlain() || (id === null && !current.starting) ? reason("notHere") : !session || id === null ? t("starting") : lamp === "waiting" ? reason("asking") : null;
+  const closed = isPlain() ? reason("inShell") : id === null && !current.starting ? reason("notHere") : !session || id === null ? t("starting") : lamp === "waiting" ? reason("asking") : null;
   key = closed === null ? session.key : null;
   if (box.disabled !== Boolean(closed)) {
     if (closed) held = document.activeElement === box ? id : null;

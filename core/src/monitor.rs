@@ -2,7 +2,7 @@
 
 use crate::procs::{ancestors, Vitals};
 use crate::project::{find_project_root, project_name};
-use crate::signals::Says;
+use crate::signals::{Listener, Says};
 use crate::status::State;
 use crate::tools::{CLAUDE, SHELL};
 use crate::attention::{Attention, Event, SETTLE_MS};
@@ -10,6 +10,7 @@ use crate::usage::Limit;
 use crate::types::{AccountInfo, Beat, Counts, Lamp, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// Nobody is looking at the window, but a question should still be heard soon.
@@ -36,7 +37,7 @@ pub trait AgentAdapter: Send {
 }
 
 /// A terminal inside this app.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Terminal {
     pub id: u32,
     pub pid: u32,
@@ -44,8 +45,8 @@ pub struct Terminal {
     pub account: Option<String>,
     /// The session it was opened to go on with.
     pub key: Option<String>,
-    /// What its program says about itself.
-    pub says: Option<Says>,
+    /// Hears what its program says about itself.
+    pub listening: Arc<Mutex<Listener>>,
     /// The folder of a plain terminal, which was opened for the user's shell and not for an agent.
     pub plain: Option<PathBuf>,
 }
@@ -109,9 +110,13 @@ pub fn count_states(sessions: &[Session]) -> Counts {
     counts
 }
 
-/// The order never depends on status, so rows do not jump around while you read.
-pub fn group_by_project(mut sessions: Vec<Session>, home: &Path, mut root_of: impl FnMut(&str) -> String) -> Vec<ProjectGroup> {
-    sessions.sort_by(|a, b| (a.started_at.unwrap_or(i64::MAX), &a.key).cmp(&(b.started_at.unwrap_or(i64::MAX), &b.key)));
+/// The order never depends on status, so rows do not jump around while you read. `opened`: when each plain
+/// terminal was. It keeps that place whatever begins or ends in it.
+pub fn group_by_project(mut sessions: Vec<Session>, opened: &HashMap<u32, i64>, home: &Path, mut root_of: impl FnMut(&str) -> String) -> Vec<ProjectGroup> {
+    sessions.sort_by_cached_key(|s| match s.terminal.and_then(|id| Some((*opened.get(&id)?, id))) {
+        Some((at, id)) => (at, id, String::new()),
+        None => (s.started_at.unwrap_or(i64::MAX), 0, s.key.clone()),
+    });
     let mut groups: Vec<ProjectGroup> = vec![];
     for session in sessions {
         let root = root_of(&session.cwd);
@@ -158,7 +163,7 @@ impl Monitor {
         Monitor { adapters, home, folder, roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], opened: HashMap::new(), vitals: Vitals::default(), attention: Attention::default(), news: vec![], snapshot: None }
     }
 
-    fn find_terminals(&mut self, sessions: &mut [Session], terminals: &[Terminal]) {
+    fn find_terminals(&mut self, now: i64, sessions: &mut [Session], terminals: &[Terminal]) {
         let place = |t: &Terminal| (t.id, t.pid);
         if !self.terminals.iter().map(place).eq(terminals.iter().map(place)) {
             self.terminals = terminals.to_vec();
@@ -179,14 +184,20 @@ impl Monitor {
                 nearest.insert(id, (depth, i));
             }
         }
-        for (id, (_, i)) in &nearest {
-            sessions[*i].terminal = Some(*id);
-            let Some(terminal) = terminals.iter().find(|t| t.id == *id) else { continue };
-            if let Some(account) = &terminal.account {
-                sessions[*i].account.clone_from(account);
+        for terminal in terminals {
+            let agent = nearest.get(&terminal.id).map(|(_, i)| &mut sessions[*i]);
+            let mut listening = terminal.listening.lock().unwrap_or_else(|e| e.into_inner());
+            if terminal.plain.is_some() {
+                // First this: what is left of the agent before must not be shown for one moment.
+                listening.runs(now, agent.as_ref().and_then(|s| Some((s.pid?, s.started_at.unwrap_or(0)))));
             }
-            if let Some(says) = &terminal.says {
-                believe(&mut sessions[*i], says);
+            let Some(agent) = agent else { continue };
+            agent.terminal = Some(terminal.id);
+            if let Some(account) = &terminal.account {
+                agent.account.clone_from(account);
+            }
+            if let Some(says) = listening.says() {
+                believe(agent, &says);
             }
         }
         // `claude attach` shows a background session, whose program runs somewhere else.
@@ -214,7 +225,7 @@ impl Monitor {
         self.adapters.iter_mut().for_each(|a| a.see_terminals(terminals));
         let mut sessions: Vec<Session> = self.adapters.iter_mut().flat_map(|a| a.list_sessions(now)).collect();
         make_keys_unique(&mut sessions);
-        self.find_terminals(&mut sessions, terminals);
+        self.find_terminals(now, &mut sessions, terminals);
         self.news = self.attention.observe(now, &mut sessions);
         // Only now: nobody waits in a plain terminal, and that one was closed is no news either.
         self.add_plain(now, &mut sessions, terminals);
@@ -233,7 +244,7 @@ impl Monitor {
             home: self.home.to_string_lossy().into_owned(),
             folder: self.folder.clone(),
             counts: count_states(&sessions),
-            groups: group_by_project(sessions, &self.home, &mut root_of),
+            groups: group_by_project(sessions, &self.opened, &self.home, &mut root_of),
             settings,
             tools: tools.to_vec(),
             accounts: self.newest_limits(accounts, now),
@@ -277,7 +288,6 @@ mod tests {
     use super::*;
     use crate::sessions::session_from;
     use serde_json::json;
-    use std::sync::{Arc, Mutex};
 
     fn s(id: &str, cwd: &str, status: &str, pid: Option<u32>, started: Option<i64>) -> Session {
         session_from(&json!({ "sessionId": id, "cwd": cwd, "pid": pid, "startedAt": started }), status, Source::Files)
@@ -313,7 +323,7 @@ mod tests {
             s("1", &at("Alpha/src"), "idle", Some(1), Some(9)),
             s("0", &at("Alpha"), "busy", Some(1), Some(3)),
         ];
-        let groups = group_by_project(list, tmp.path(), |cwd| find_project_root(cwd, tmp.path()));
+        let groups = group_by_project(list, &HashMap::new(), tmp.path(), |cwd| find_project_root(cwd, tmp.path()));
         let seen: Vec<(&str, Vec<&str>)> = groups
             .iter()
             .map(|g| (g.project.as_str(), g.sessions.iter().map(|s| s.session_id.as_deref().unwrap()).collect()))
@@ -348,7 +358,7 @@ mod tests {
         job.job = Some("ab12".into());
         let list = vec![s("inner", "/a", "busy", Some(inner), Some(1)), s("outer", "/a", "busy", Some(outer.id()), Some(2)), s("moved", "/a", "idle", Some(1), Some(3)), job];
         let terminals = [(1, outer.id(), "claude:x"), (2, 99_999_998, "claude:moved"), (3, 99_999_999, "claude:job")];
-        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, account: None, key: Some(key.into()), says: None, plain: None });
+        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, account: None, key: Some(key.into()), listening: Arc::default(), plain: None });
         let mut m = Monitor::new(vec![Box::new(Fake(Arc::new(Mutex::new(list)), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
         let seen = m.refresh(1, Settings::default(), &[], vec![], &terminals).unwrap();
         crate::control::end(inner, None, true);
@@ -359,13 +369,13 @@ mod tests {
 
     /// The number, the pid and the folder of a plain terminal, or one that was opened for an agent.
     fn terminal(id: u32, pid: u32, plain: Option<&str>) -> Terminal {
-        Terminal { id, pid, account: None, key: None, says: None, plain: plain.map(PathBuf::from) }
+        Terminal { id, pid, account: None, key: None, listening: Arc::default(), plain: plain.map(PathBuf::from) }
     }
 
     #[test]
     fn a_plain_terminal_is_open_and_never_news() {
         let mut m = Monitor::new(vec![], "/h".into(), Path::new("/h/.claude"));
-        let mut terminals = vec![terminal(4, 99_999_998, Some("/w/shop")), terminal(5, 99_999_999, None)];
+        let terminals = vec![terminal(4, 99_999_998, Some("/w/shop")), terminal(5, 99_999_999, None)];
         let mut refresh = |now, terminals: &[Terminal]| {
             let seen = m.refresh(now, Settings::default(), &[], vec![], terminals);
             assert_eq!(m.news, [], "nobody waits in one");
@@ -377,7 +387,7 @@ mod tests {
         let row = &seen.groups[0].sessions[0];
         assert_eq!((row.tool, row.key.as_str(), row.name.as_str(), row.cwd.as_str()), (SHELL, "shell:4", "shop", "/w/shop"));
         assert_eq!((row.status, row.terminal, row.pid, row.started_at), (Status::Open, Some(4), Some(99_999_998), Some(1_000)));
-        terminals[0].says = Some(Says { state: State::Blocked, need: None, text: String::new(), number: 1 });
+        terminals[0].listening.lock().unwrap().hear(b"\x07", 59_000);
         assert!(refresh(60_000, &terminals).is_none(), "a bell in it changes nothing, and neither does the time");
         let gone = refresh(61_000, &[]).unwrap();
         assert!(gone.groups.is_empty() && gone.events.is_empty());
@@ -399,6 +409,66 @@ mod tests {
         assert_eq!(refresh(3), [("claude:1".to_string(), Some(4), Some(2))], "one terminal is one row");
         list.lock().unwrap().clear();
         assert_eq!(refresh(5), [("shell:4".to_string(), Some(4), Some(1))], "and it is there again, in its old place");
+    }
+
+    /// The strip follows this order, and the shortcuts count along it.
+    #[test]
+    fn a_plain_terminal_keeps_its_place_whatever_runs_in_it() {
+        let me = std::process::id();
+        let list = Arc::new(Mutex::new(vec![]));
+        let mut m = Monitor::new(vec![Box::new(Fake(list.clone(), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
+        let terminals = [(7, me), (8, 99_999_997), (9, 99_999_998), (10, 99_999_999)].map(|(id, pid)| terminal(id, pid, Some("/w/shop")));
+        let mut order = |now, open: usize| {
+            let seen = m.refresh(now, Settings::default(), &[], vec![], &terminals[..open]).unwrap();
+            seen.groups.into_iter().flat_map(|g| g.sessions).map(|s| (s.terminal.unwrap(), s.started_at.unwrap())).collect::<Vec<_>>()
+        };
+        assert_eq!(order(1, 1), [(7, 1)]);
+        assert_eq!(order(2, 2), [(7, 1), (8, 2)]);
+        list.lock().unwrap().push(s("1", "/w/shop", "busy", Some(me), Some(3)));
+        assert_eq!(order(4, 2), [(7, 3), (8, 2)], "an agent begins in the first one, and its own time is shown");
+        list.lock().unwrap().clear();
+        assert_eq!(order(5, 2), [(7, 1), (8, 2)], "and ends");
+        assert_eq!(order(6, 4), [(7, 1), (8, 2), (9, 6), (10, 6)], "two that were opened between two looks");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_one_agent_said_in_a_plain_terminal_does_not_count_for_the_next() {
+        let me = std::process::id();
+        let mut other = std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let list = Arc::new(Mutex::new(vec![]));
+        let mut m = Monitor::new(vec![Box::new(Fake(list.clone(), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
+        let terminals = [terminal(4, me, Some("/w/shop"))];
+        let hear = |text: &str, now| drop(terminals[0].listening.lock().unwrap().hear(text.as_bytes(), now));
+        let agent = |tool, pid, began| Session { tool, status: Status::Open, ..s(tool, "/w/shop", "idle", Some(pid), Some(began)) };
+        let mut look = |now, agent: Option<Session>| {
+            *list.lock().unwrap() = agent.into_iter().collect();
+            m.refresh(now, Settings::default(), &[], vec![], &terminals);
+            let row = m.snapshot.as_ref().unwrap().groups[0].sessions[0].clone();
+            let questions = m.news.iter().filter(|event| event.kind == crate::attention::EventKind::Waiting);
+            (row.status, row.says.map(|says| says.number), questions.count())
+        };
+        let codex = |began| Some(agent("codex", other.id(), began));
+        let gemini = |began| Some(agent("gemini", me, began));
+
+        // It is stopped in the middle of its question, and the next one asks nothing.
+        hear("\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\", 5_000);
+        let (status, first, _) = look(6_000, codex(2_000));
+        assert_eq!(status, Status::Waiting);
+        look(7_000, None);
+        assert_eq!(look(9_000, gemini(8_000)), (Status::Open, None, 0));
+        assert_eq!(look(60_000, gemini(8_000)), (Status::Open, None, 0), "and no news of a question");
+
+        // This one takes back all that it has reported, and the next one only rings its bell.
+        hear("\x1b]7501;state=working:app=codex\x1b\\", 63_000);
+        assert_eq!(look(64_000, codex(62_000)).0, Status::Busy);
+        hear("\x1b]7501;state=clear\x1b\\", 65_000);
+        look(66_000, None);
+        hear("\x07", 69_000);
+        let (status, next, _) = look(70_000, gemini(68_000));
+        let _ = (other.kill(), other.wait());
+        assert_eq!(status, Status::Waiting);
+        assert!(next > first, "another question has another number");
     }
 
     #[test]

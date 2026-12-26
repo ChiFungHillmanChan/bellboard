@@ -120,7 +120,7 @@ mod system {
         command
     }
 
-    fn command(start: &Start, programs: &Programs, shell: PathBuf) -> Command {
+    pub fn command(start: &Start, programs: &Programs, shell: PathBuf) -> Command {
         let mut command = if start.shell { Command::new(start.program) } else { through_shell(start, programs, shell) };
         command.args(start.args).current_dir(start.folder);
         command.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
@@ -187,7 +187,10 @@ mod system {
 
         pub fn close(&self, pid: u32) {
             let ended = self.ended.clone();
-            // The agent leads its own group, with everything it started in the foreground.
+            // An agent leads its own group, with everything it started in the foreground. A shell that somebody
+            // types in gives each command a group of its own, so these signals reach only the shell. Ordinary
+            // programs end with it, as they lose their terminal; one that needs some seconds to save has them,
+            // and one that ignores SIGHUP goes on without a terminal, as in other terminal apps.
             let send = move |signal| {
                 if !ended.load(Ordering::SeqCst) {
                     // SAFETY: the child has not been waited for yet, so the pid is still its own.
@@ -459,7 +462,7 @@ mod tests {
         let start = Start { program: &program, shell: false, files: &[("--settings", &file)], args, variable: Some(("BELLBOARD_TEST", Some(dir))), folder: &folder, cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b| {
             drop(send.send(Some(b.to_vec())));
-            listener.hear(b)
+            listener.hear(b, 1)
         }), Box::new(move || drop(last.send(None))))?;
         Ok((pty, Seen(receive, String::new()), folder))
     }
@@ -500,7 +503,7 @@ mod tests {
         let (send, said) = channel();
         let mut listener = crate::signals::Listener::default();
         let on_output = Box::new(move |b: &[u8]| {
-            let answer = listener.hear(b);
+            let answer = listener.hear(b, 1);
             if let Some(says) = listener.says() {
                 let _ = send.send(says);
             }
@@ -536,6 +539,21 @@ mod tests {
         assert_eq!(std::fs::read_to_string(folder.join("here.txt")).unwrap(), format!("-il|{}|{path}", folder.display()));
         pty.close();
         assert!(seen.ended());
+    }
+
+    /// This app can itself have been started from another terminal or by an agent, and a tool that is started in
+    /// the shell would take itself for a part of that one.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_gets_the_environment_of_a_new_terminal() {
+        let start = Start { program: Path::new("/bin/zsh"), shell: true, files: &[], args: &["-il".into()], variable: None, folder: Path::new("/"), cols: 90, rows: 25 };
+        let command = system::command(&start, &Programs::from_dirs(vec!["/nowhere".into()]), "/bin/zsh".into());
+        let changes = |name: &str| command.get_envs().find(|(changed, _)| *changed == name).map(|(_, value)| value.and_then(|value| value.to_str()));
+        assert_eq!((changes("TERM"), changes("COLORTERM")), (Some(Some("xterm-256color")), Some(Some("truecolor"))));
+        for name in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "NO_COLOR"] {
+            assert_eq!(changes(name), Some(None), "{name} is taken away");
+        }
+        assert_eq!((changes("PATH"), changes("CLAUDE_CONFIG_DIR"), changes("CODEX_HOME")), (None, None, None), "the user's own");
     }
 
     #[test]
