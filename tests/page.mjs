@@ -507,16 +507,21 @@ try {
 
   await scene("an agent that begins to wait rings three times, and nothing moves for ever", async () => {
     const moves = () => run(`await wait(50); return document.getAnimations().map(({ animationName, effect }) => [animationName, effect.pseudoElement, effect.getComputedTiming().iterations, effect.getComputedTiming().duration])`);
+    // Whatever this computer is set to: a build machine may ask for less motion.
+    const motion = (value) => send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
+    await motion("no-preference");
     await run(`push({ id: "A", job: "a" })`);
     assert.deepEqual(await moves(), []);
     await run(`push({ id: "A", job: "a", status: "waiting" })`);
-    assert.deepEqual(await moves(), [["ring", "::after", 3, 1200]]);
+    const rings = await moves();
+    const saw = await run(`return "the row is " + $$(".row")[0]?.dataset.state + ", less motion is " + matchMedia("(prefers-reduced-motion: reduce)").matches`);
+    assert.deepEqual(rings, [["ring", "::after", 3, 1200]], `${saw}, and what moves is ${JSON.stringify(rings)}`);
     await run(`document.getAnimations().forEach((a) => a.finish()); push({ id: "A", job: "a", status: "waiting", since: 1 })`);
     assert.deepEqual(await moves(), [], "it still waits, and is still");
-    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await motion("reduce");
     await run(`push({ id: "A", job: "a" }); await wait(50); push({ id: "A", job: "a", status: "waiting" })`);
     assert.deepEqual(await moves(), [], "not for someone who wants less motion");
-    await send("Emulation.setEmulatedMedia", { features: [] });
+    await motion("no-preference");
     // Programs can ask for a cursor that blinks, in two ways.
     await run(`push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus(); show(0, "\\u001b[?12h\\u001b[1 qhello")`);
     assert.equal(await run(`await wait(150); return $$(".xterm-cursor").length`), 1);
