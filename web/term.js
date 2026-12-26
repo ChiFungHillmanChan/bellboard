@@ -67,9 +67,27 @@ export function fit() {
   // A picture on its way was made for the old size.
   const next = (entry?.live || entry?.ended) && size(entry);
   if (!next || (next.cols === entry.term.cols && next.rows === entry.term.rows)) return;
+  const { baseY, viewportY } = entry.term.buffer.active;
+  if (baseY === viewportY) toEnd(entry);
   entry.term.resize(next.cols, next.rows);
   if (!entry.ended) invoke("terminal_size", { id: shown, ...next });
 }
+
+/** Keeps a terminal at its end once it is drawn. One that comes on the screen learns its new height only
+ *  then, and its scroll bar not even then. Until it does, it stands some lines above its end, as if the
+ *  user had scrolled, and does not follow its tool any more. */
+function toEnd(entry) {
+  entry.ending ??= entry.term.onRender(() => {
+    entry.ending.dispose();
+    entry.ending = null;
+    setTimeout(() => {
+      if (!entry.box.isConnected) return;
+      entry.term._core?._viewport?._sync?.();
+      entry.term.scrollToBottom();
+    });
+  });
+}
+
 // In a narrow window Settings covers the terminal, and then it has no size.
 new ResizeObserver(() => { attend(); fit(); }).observe($("terms"));
 
@@ -109,6 +127,7 @@ function drawn(id, entry) {
   entry.live = true;
   fit();
   if (entry.up) entry.term.scrollLines(-entry.up);
+  else toEnd(entry);
   tell(id, entry, id === seen() && document.hasFocus() && document.activeElement === entry.term.textarea);
 }
 

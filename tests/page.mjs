@@ -788,6 +788,23 @@ try {
     await until(async () => assert.deepEqual(await sayBox(), ["", true, hint]));
   };
 
+  await scene("a terminal that nobody scrolled stays at its end, also when it gets smaller", async () => {
+    const ends = (id) => run(`const { baseY, viewportY } = (await import("/term.js")).terminals.get(${id}).term.buffer.active; return [baseY > 200, baseY - viewportY]`);
+    const lines = `Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("") + "end"`;
+    const far = [];
+    for (let id = 1; id <= 12; id++) { // it depends on when it is drawn: without its care, one of three was wrong
+      // It was in a bigger window before.
+      await run(`on["terminal-opened"]({ payload: { id: ${id}, key: null, tool: "claude", folder: "/w/shop", cols: 100, rows: ${29 + id} } }); show(${id - 1}, ${lines}); push({ id: "P${id}", terminal: ${id} }); await wait(${id * 3}); $$(".row .name")[0].click(); await wait(200)`);
+      const [, first] = await ends(id);
+      await run(`for (let i = 0; i < 5; i++) { show(${id - 1}, "\\nmore"); await wait(5); }`);
+      far.push([first, (await ends(id))[1]]);
+    }
+    assert.deepEqual(far, far.map(() => [0, 0]), "how far each one is from its end, at first and later");
+    // While its tool writes, the message box grows and gets smaller.
+    await run(`const box = $$("#say-text")[0]; for (let i = 0; i < 40; i++) { box.value = "a\\n".repeat(i % 6); box.dispatchEvent(new Event("input", { bubbles: true })); show(11, "\\nmore " + i); await wait(i % 9); }`);
+    await until(async () => assert.deepEqual(await ends(12), [true, 0]));
+  });
+
   await scene("a message goes to the agent on the screen, as it was typed", async () => {
     await inTerminals("A", "B");
     await click("#say-text");
