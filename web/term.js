@@ -246,8 +246,8 @@ function detach(id, entry) {
   entry.output = null;
   entry.live = false;
   entry.settle(); // nothing more comes to wait for
-  if (!entry.ended) entry.left = entry.left.then(() => leave(id, entry, output));
-  else if (entry.old) output.take = () => {}; // it is asked for its last words again
+  if (entry.old) output.take = () => {}; // it is asked for its last words again
+  entry.left = entry.left.then(() => leave(id, entry, output));
 }
 
 /** The page was too slow for this terminal: the app does not wait for it any more, or xterm takes nothing more. It
@@ -264,7 +264,7 @@ export function behind(id) {
   output.heard = Infinity; // nobody waits for the rest
   entry.output = entry.told = null;
   entry.live = false;
-  if (!entry.ended) entry.left = entry.left.then(() => leave(id, entry, output));
+  entry.left = entry.left.then(() => leave(id, entry, output));
   attend();
   if (entry.output) entry.drawn.then(settle); // whoever reads it waits for the new picture
   else settle();

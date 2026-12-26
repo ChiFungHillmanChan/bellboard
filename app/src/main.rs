@@ -144,13 +144,15 @@ struct Written {
     /// It is being closed. Its reader waits for no page any more: a program has to get rid of its output before
     /// it can end.
     closing: bool,
+    /// The page was behind while it was being closed, and has not got what came after that.
+    missed: bool,
     /// Tells the reader that it does not have to wait any more.
     go: Arc<Condvar>,
 }
 
 impl Written {
     fn new(screen: Screen, page: Option<Page>) -> Self {
-        Written { scroll: Scroll::default(), screen, queries: Queries::default(), page, sized: None, closing: false, go: Arc::default() }
+        Written { scroll: Scroll::default(), screen, queries: Queries::default(), page, sized: None, closing: false, missed: false, go: Arc::default() }
     }
 
     /// From now on this page shows it, and first gets all that is kept.
@@ -205,19 +207,30 @@ impl Written {
 }
 
 /// Waits while the page has too much to draw. The program that writes is held back then by its own terminal, as
-/// nobody reads it. Returns the page when it says nothing for too long: it does not show this terminal any
-/// more, and no program waits longer than that for it. The lock is free all the time.
-fn wait_for_page(written: &Mutex<Written>) -> Option<Page> {
+/// nobody reads it. Answers whether the page was given up, as it has said nothing for too long: it does not show
+/// this terminal any more, and no program waits longer than that for it. The lock is free all the time.
+///
+/// What the app knows of the terminal waits too: its own picture, and what its listener hears for the board, end
+/// with the piece that was read last. So what the board shows of a question can be older than the terminal, and with
+/// it an answer from the board or the phone: for `BEHIND_LONGEST` at most with a page that says nothing, and longer
+/// with one that draws slowly. `say_to` presses Enter only when it sees its text on the input line, so the worst
+/// there is that a message is not sent.
+fn wait_for_page(written: &Mutex<Written>) -> bool {
     let mut written = lock(written);
     while let Some(since) = written.page.as_ref().and_then(|page| page.behind) {
+        // Not told now: it would come back, and be behind again, for as long as the program does not end.
+        if written.closing {
+            written.missed = written.leave().is_some();
+            return false;
+        }
         let left = BEHIND_LONGEST.saturating_sub(since.elapsed());
-        if left.is_zero() || written.closing {
-            return written.leave();
+        if left.is_zero() {
+            return written.leave().is_some();
         }
         let go = written.go.clone();
         written = go.wait_timeout(written, left).unwrap_or_else(|e| e.into_inner()).0;
     }
-    None
+    false
 }
 
 /// One terminal of this app. It goes on when the page does not show it, or is loaded again.
@@ -629,7 +642,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
                 hub.stirred.store(true, Ordering::SeqCst);
             }
         }
-        if behind && wait_for_page(&writes).is_some() {
+        if behind && wait_for_page(&writes) {
             let _ = handle.emit("terminal-behind", id);
         }
     });
@@ -637,13 +650,18 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let on_end = Box::new(move || {
         let hub = handle.state::<Hub>();
         let mut terminals = lock(&hub.terminals);
+        let mut missed = false;
         if let Some(open) = terminals.open.remove(&id) {
+            missed = lock(&open.written).missed;
             terminals.ended.push_back((id, open.written));
             if terminals.ended.len() > LAST_WORDS {
                 terminals.ended.pop_front();
             }
         }
         drop(terminals);
+        if missed {
+            let _ = handle.emit("terminal-behind", id); // now it gets the last words, and nothing comes after them
+        }
         let _ = handle.emit("terminal-ended", id);
         hub.refresh_now();
     });
@@ -700,10 +718,10 @@ fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, outp
 
 /// The page does not show this terminal any more: from now on the app answers it. Returns how many pieces
 /// have gone to the page. A long one takes a longer way than this answer, and the page still answers what
-/// is asked in it.
+/// is asked in it. Also of one that has ended: its reader may still have something to read, and waits for the page.
 #[tauri::command]
 fn terminal_detach(hub: State<Hub>, id: u32) -> u32 {
-    let page = lock(&hub.terminals).open.get(&id).and_then(|open| lock(&open.written).leave());
+    let page = lock(&hub.terminals).written(id).and_then(|written| lock(written).leave());
     page.map_or(0, |page| page.sent)
 }
 

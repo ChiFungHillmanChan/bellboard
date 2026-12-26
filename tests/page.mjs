@@ -769,7 +769,7 @@ try {
     await run(`on["terminal-ended"]({ payload: 1 }); push({ id: "B", terminal: 2 })`);
     await moved(["attach 1"]);
     await run(`look = { visible: false, front: false }; beat(); look = {}; beat()`);
-    await moved([], "it was attached when it ended, so there is nothing more to get");
+    await moved(["detach 1"], "it was attached when it ended, so there is nothing more to get");
     await onScreen("bye");
     await run(`replies.terminal_attach = () => Promise.reject("gone")`);
     await choose(0);
@@ -792,7 +792,7 @@ try {
     await moved(["attach 1", "detach 2"]);
     await onScreen("a1-bye", "all of it, and nothing twice");
     await run(`beat(); look = { visible: false, front: false }; beat(); look = {}; beat()`);
-    await moved([], "only once, and it is not left either: it is gone");
+    await moved(["detach 1"], "only once, and the app hears that the page has left: its reader may still wait for it");
     await onScreen("a1-bye");
     // This one was never on the screen. What it wrote is right only in the 100 columns that it had: with
     // fewer, whatever the font, the "b" and the "y" are both in the last one, and the "y" covers the "b".
@@ -1325,8 +1325,9 @@ try {
     for (const [id, news] of [[1, behind(1) + ended(1)], [2, ended(2) + behind(2)]]) {
       await choose(id - 1);
       await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(${id})`)));
-      await run(`delete pages[${id}]; show(${id - 1}, "bye"); ${news}`);
+      await run(`calls.length = 0; delete pages[${id}]; show(${id - 1}, "bye"); ${news}`);
       await onScreen("one-bye", `${id}`);
+      await moved([`attach ${id}`, `detach ${id}`]);
     }
     // The user has gone to another one by then. It is attached once they come back.
     await choose(2);
@@ -2093,7 +2094,7 @@ try {
     assert.deepEqual(await called("terminal_close"), [{ id: 1 }], "the app forgets it too");
     await isTabs([["B", "idle", true], ["C", "idle", false]], "the next one is shown");
     assert.deepEqual(await run(`return $$("#side-tabs [role=tab]").map((n) => n.title.split("\\n").at(-1))`), [nth(1), nth(2)], "and each has the number of its place");
-    await moved(["attach 2"]);
+    await moved(["attach 2", "detach 1"]);
     await until(async () => assert.equal(await focused(), "terminal", "and one can type there"));
     await strike("Tab", 9);
     await strike("Tab", 9, SHIFT);

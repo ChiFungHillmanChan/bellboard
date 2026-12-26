@@ -768,6 +768,7 @@ fn the_last_words_of_a_terminal_are_kept() {
     assert_eq!(words(first).as_deref(), Ok("last words of last-0"));
     assert_eq!(words(first).as_deref(), Ok("last words of last-0"), "a page that is loaded again gets them too");
     assert_eq!(call(&window, "terminals", json!({})), Ok(json!([])), "it is no terminal any more");
+    assert_eq!(call(&window, "terminal_detach", json!({ "id": first })), Ok(json!(1)), "the page can leave it");
     assert_eq!(call(&window, "terminal_detach", json!({ "id": first })), Ok(json!(0)));
     call(&window, "terminal_close", json!({ "id": first })).unwrap();
     assert_eq!(words(first), Err("gone"), "nobody wants them any more");
@@ -1047,6 +1048,33 @@ fn the_last_word_comes_also_when_the_page_was_behind_at_the_end() {
     // Its reader may still have something to read, on a system that lets a program end before that.
     flood.drawn(5);
     assert_eq!(lock(&flood.written()).page.as_ref().map(|page| page.drawn), Some(5), "the page is heard also now");
+    assert_eq!(call(&window, "terminal_detach", json!({ "id": flood.id })), Ok(json!(1)), "and when it leaves");
+    assert!(lock(&flood.written()).page.is_none());
+}
+
+/// The reader does not wait for a page while its terminal is being closed, and sends it nothing more. Each word about
+/// that would bring the page back, for as long as the program does not end. So it hears of it once, when there is
+/// nothing left to come: what it shows then ends with the last words.
+#[test]
+fn a_page_hears_only_at_the_end_what_it_has_missed_of_a_terminal_that_is_closed() {
+    let place = place(COUNTING_STAND_IN);
+    let (app, window) = started();
+    let (send, heard) = channel();
+    let handle = app.handle().clone();
+    app.listen_any("terminal-behind", move |_| send.send(lock(&handle.state::<Hub>().terminals).open.len()).unwrap());
+    let flood = Flood::new(&window, &place, FLOOD, false);
+    flood.is_held();
+    flood.close();
+    assert_eq!(heard.recv_timeout(Duration::from_secs(5)), Ok(0), "once it has ended");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(heard.try_recv().is_err(), "it was told once");
+
+    // One that has missed nothing hears nothing.
+    let flood = Flood::new(&window, &place, 10, false);
+    flood.runs_on();
+    flood.close();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(heard.try_recv().is_err());
 }
 
 /// How a message ended, and what the terminal showed at that moment: a test that fails names both.
