@@ -21,7 +21,7 @@ use bellboard_core::status::State as Said;
 use bellboard_core::status_line;
 use bellboard_core::subagents::record_of;
 use bellboard_core::talk::{read_sub_talk, read_talk, Turn};
-use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, TOOLS};
+use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, SHELL, TOOLS};
 use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo};
 use bellboard_core::usage::Usage;
 use serde::{Deserialize, Serialize};
@@ -119,8 +119,8 @@ struct Written {
 }
 
 impl Written {
-    fn new(cols: u16, rows: u16, page: Option<Page>) -> Self {
-        Written { scroll: Scroll::default(), screen: Screen::new(cols, rows), queries: Queries::default(), page, sized: None }
+    fn new(screen: Screen, page: Option<Page>) -> Self {
+        Written { scroll: Scroll::default(), screen, queries: Queries::default(), page, sized: None }
     }
 
     /// Takes in a piece of the output. Returns what the app answers to it: nothing while a page is there,
@@ -203,6 +203,13 @@ impl Open {
     fn view(&self) -> TerminalView {
         let ((cols, rows), folder) = (self.size, self.folder.to_string_lossy().into_owned());
         TerminalView { id: self.terminal.id, key: self.terminal.key.clone(), tool: self.tool.clone(), folder, cols, rows }
+    }
+
+    /// Whether it was opened for the user's shell. An agent that was started in it can end, or be put aside,
+    /// at any moment, and then the shell has the keys: the app never types a text here by itself, as with
+    /// Enter it would be a command.
+    fn is_plain(&self) -> bool {
+        self.terminal.plain.is_some()
     }
 
     /// The rows that it shows now.
@@ -311,6 +318,11 @@ impl Hub {
         lock(&self.terminals).open.get(&id).map(look).ok_or("gone")
     }
 
+    /// What is held while the app types on the input line of this terminal. There is none in a plain one.
+    fn saying(&self, id: u32) -> Result<Arc<Mutex<Option<Instant>>>, &'static str> {
+        self.with_terminal(id, |open| if open.is_plain() { Err("notHere") } else { Ok(open.saying.clone()) })?
+    }
+
     /// Whether the agent in a terminal asks something now, for the moment in which the terminal is locked.
     /// The board can be some seconds behind, so this looks where the tool itself tells of it. One that
     /// nothing is known about may ask something.
@@ -416,6 +428,8 @@ enum What {
     /// ended there first: two programs must not write one conversation. `account`: with another
     /// account of the same tool.
     Continue { key: String, account: Option<String> },
+    /// A plain terminal: the user's own shell in this folder.
+    Shell { folder: String },
 }
 
 /// Opens a terminal inside the window and returns its number.
@@ -438,7 +452,12 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             let args = if phone && HAS_PHONE.contains(&tool.as_str()) { vec!["--remote-control".to_string()] } else { vec![] };
             let (program, folder, account) = (find(&tool)?, hub.folder(&folder)?, hub.account_for(&tool, account.as_deref())?);
             let ours = tool == CLAUDE;
-            (tool, program, folder, args, None, None, ours, account)
+            (tool, program, folder, args, None, None, ours, Some(account))
+        }
+        What::Shell { folder } => {
+            let folder = hub.folder(&folder)?;
+            let (program, args) = lock(&hub.programs).shell().ok_or("notInstalled")?;
+            (SHELL.to_string(), program, folder, args, None, None, false, None)
         }
         What::Continue { key, account } => {
             let s = hub.session_or_past(&key).ok_or("gone")?;
@@ -477,7 +496,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
                 _ => return Err("cannotContinue"),
             };
             let ours = s.tool == CLAUDE && words.first().is_none_or(|word| word != "attach");
-            (s.tool.to_string(), program, folder, words, record, Some(key), ours, account)
+            (s.tool.to_string(), program, folder, words, record, Some(key), ours, Some(account))
         }
     };
     let programs = lock(&hub.programs).clone();
@@ -486,13 +505,16 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     if hub.leaving.load(Ordering::SeqCst) {
         return Err("updating");
     }
-    let id = terminals.last+ 1;
-    let settings = ours.then(|| hub.claude_settings(&account, &folder)).flatten();
+    let id = terminals.last + 1;
+    let plain = tool == SHELL;
+    let settings = account.as_ref().filter(|_| ours).and_then(|account| hub.claude_settings(account, &folder));
     let files: Vec<(&str, &Path)> = [("--settings", &settings), ("--resume", &record)].into_iter().filter_map(|(word, file)| Some((word, file.as_deref()?))).collect();
-    let start = Start { program: &program, files: &files, args: &args, variable: account.variable(), folder: &folder, cols, rows };
+    let variable = account.as_ref().and_then(|account| account.variable());
+    let start = Start { program: &program, shell: plain, files: &files, args: &args, variable, folder: &folder, cols, rows };
     let by_itself = output.is_none();
     let listening = Arc::new(Mutex::new(Listener::default()));
-    let written = Arc::new(Mutex::new(Written::new(cols, rows, output.map(Page::new))));
+    let screen = if plain { Screen::none(cols, rows) } else { Screen::new(cols, rows) };
+    let written = Arc::new(Mutex::new(Written::new(screen, output.map(Page::new))));
     let (listener, writes, handle) = (listening.clone(), written.clone(), app.clone());
     let on_output = Box::new(move |bytes: &[u8]| {
         let mut listener = lock(&listener);
@@ -521,7 +543,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         hub.refresh_now();
     });
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
-    let terminal = Terminal { id, pid: pty.pid, account: Some(account.name.clone()), key, says: None };
+    let terminal = Terminal { id, pid: pty.pid, account: account.as_ref().map(|account| account.name.clone()), key, says: None, plain: plain.then(|| folder.clone()) };
     let first = first.map(|text| First { text, since: Instant::now() });
     let open = Open { pty, terminal, listening, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None };
     let view = open.view();
@@ -531,7 +553,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         let _ = app.emit("terminal-opened", view);
     }
     drop(terminals);
-    if let Some(conversation) = conversation {
+    if let (Some(conversation), Some(account)) = (conversation, account) {
         lock(&hub.accounts).moved(&conversation, record.as_ref().map(|_| account.name.as_str()));
     }
     hub.refresh_now();
@@ -614,7 +636,8 @@ fn terminal_close(hub: State<Hub>, id: u32) {
 }
 
 /// Ends a session, or takes one that ended long ago off Claude's list: `remove`, which is what
-/// the user agreed to. `window`: close the terminal window that it leaves empty as well.
+/// the user agreed to. `window`: close the terminal window that it leaves empty as well. A plain terminal
+/// is closed, but an agent that was started in one leaves the user's shell there.
 #[tauri::command(async)]
 fn stop(hub: State<Hub>, key: &str, remove: bool, force: bool, window: bool) -> Result<(), String> {
     let Some(s) = hub.session(key) else { return Ok(()) };
@@ -627,10 +650,11 @@ fn stop(hub: State<Hub>, key: &str, remove: bool, force: bool, window: bool) -> 
         let account = hub.account(s.tool, &s.account)?;
         background(if remove { Background::Remove } else { Background::Stop }, &claude, &programs, &hub.home, &account, job)?;
         hub.clis.of(&account).refresh();
-    } else if let Some(id) = s.terminal {
+    } else if let Some(id) = s.terminal.filter(|id| s.tool == SHELL || !hub.with_terminal(*id, Open::is_plain).unwrap_or(false)) {
         terminal_close(hub.clone(), id);
     } else if let Some(pid) = s.pid {
-        let place = place_of(pid).filter(|_| window);
+        // The plain terminal that it runs in is the user's, and stays.
+        let place = place_of(pid).filter(|_| window && s.terminal.is_none());
         if !end(pid, s.started_at, force) {
             return Err("stillRunning".into());
         }
@@ -701,7 +725,7 @@ fn to_phone(hub: State<Hub>, key: &str, step: Step) -> Result<(), &'static str> 
     const COMMAND: &str = "/remote-control";
     let find = || hub.session(key).filter(|s| HAS_PHONE.contains(&s.tool)).ok_or("gone");
     let id = find()?.terminal.ok_or("gone")?;
-    let saying = hub.with_terminal(id, |open| open.saying.clone())?;
+    let saying = hub.saying(id)?;
     let mut stands = lock(&saying);
     // The board can be some seconds old; what the program reports itself is not.
     let (s, says) = (find()?, hub.with_terminal(id, |open| lock(&open.listening).says())?);
@@ -838,7 +862,7 @@ fn until_seen_twice(mut look: impl FnMut() -> bool) {
 /// so it need not do it again.
 fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static str> {
     let text = message(text)?;
-    let saying = hub.with_terminal(id, |open| open.saying.clone())?;
+    let saying = hub.saying(id)?;
     let phone = lock(&saying);
     if phone.is_some_and(|since| since.elapsed() < PHONE_DECIDES) {
         return Err("taken");
@@ -1080,8 +1104,11 @@ fn tell<R: Runtime>(app: &AppHandle<R>, news: &[Event], snapshot: &Snapshot, set
     });
 }
 
+/// What can be opened here: every tool, and a plain terminal as the last one. The page has its own words
+/// for that.
 fn installed(hub: &Hub) -> Vec<ToolInfo> {
-    TOOLS.iter().map(|t| ToolInfo { id: t.id, name: t.name, installed: hub.program(t.id).is_some() }).collect()
+    let tools = TOOLS.iter().map(|t| ToolInfo { id: t.id, name: t.name, installed: hub.program(t.id).is_some() });
+    tools.chain([ToolInfo { id: SHELL, name: "Terminal", installed: true }]).collect()
 }
 
 /// `BELLBOARD_OPEN=<file>`: agents to open at the start, without a click. `tests/cost.mjs` measures the

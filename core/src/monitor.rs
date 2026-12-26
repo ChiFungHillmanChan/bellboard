@@ -4,7 +4,7 @@ use crate::procs::{ancestors, Vitals};
 use crate::project::{find_project_root, project_name};
 use crate::signals::Says;
 use crate::status::State;
-use crate::tools::CLAUDE;
+use crate::tools::{CLAUDE, SHELL};
 use crate::attention::{Attention, Event, SETTLE_MS};
 use crate::usage::Limit;
 use crate::types::{AccountInfo, Beat, Counts, Lamp, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
@@ -46,6 +46,38 @@ pub struct Terminal {
     pub key: Option<String>,
     /// What its program says about itself.
     pub says: Option<Says>,
+    /// The folder of a plain terminal, which was opened for the user's shell and not for an agent.
+    pub plain: Option<PathBuf>,
+}
+
+/// The row of a plain terminal. A shell says nothing about itself, so all that is known is that it is open.
+fn plain_row(terminal: &Terminal, folder: &Path, opened: i64) -> Session {
+    let cwd = folder.to_string_lossy().into_owned();
+    Session {
+        tool: SHELL,
+        account: String::new(),
+        key: format!("{SHELL}:{}", terminal.id),
+        pid: Some(terminal.pid),
+        session_id: None,
+        name: folder.file_name().map_or_else(|| cwd.clone(), |name| name.to_string_lossy().into_owned()),
+        cwd,
+        kind: "interactive".into(),
+        status: Status::Open,
+        waiting_for: None,
+        started_at: Some(opened),
+        since: None,
+        doing: None,
+        subagents: vec![],
+        subagent_total: 0,
+        subagent_running: 0,
+        source: Source::Files,
+        job: None,
+        ask: None,
+        says: None,
+        meter: None,
+        terminal: Some(terminal.id),
+        record: None,
+    }
 }
 
 /// Claude Code writes down what it is doing, and asks. For the others, their own word counts
@@ -111,6 +143,8 @@ pub struct Monitor {
     /// The terminal that a process runs in, and how far below it. Looked up once.
     owners: HashMap<u32, Option<(u32, usize)>>,
     terminals: Vec<Terminal>,
+    /// When each plain terminal was first seen.
+    opened: HashMap<u32, i64>,
     vitals: Vitals,
     attention: Attention,
     /// What the last refresh found out, for notifications.
@@ -121,7 +155,7 @@ pub struct Monitor {
 impl Monitor {
     pub fn new(adapters: Vec<Box<dyn AgentAdapter>>, home: PathBuf, folder: &Path) -> Self {
         let folder = folder.to_string_lossy().into_owned();
-        Monitor { adapters, home, folder, roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], vitals: Vitals::default(), attention: Attention::default(), news: vec![], snapshot: None }
+        Monitor { adapters, home, folder, roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], opened: HashMap::new(), vitals: Vitals::default(), attention: Attention::default(), news: vec![], snapshot: None }
     }
 
     fn find_terminals(&mut self, sessions: &mut [Session], terminals: &[Terminal]) {
@@ -163,6 +197,18 @@ impl Monitor {
         }
     }
 
+    /// One terminal is one row: while an agent runs in a plain one, the row of the agent stands for it.
+    fn add_plain(&mut self, now: i64, sessions: &mut Vec<Session>, terminals: &[Terminal]) {
+        self.opened.retain(|id, _| terminals.iter().any(|t| t.id == *id));
+        for t in terminals {
+            let Some(folder) = &t.plain else { continue };
+            let opened = *self.opened.entry(t.id).or_insert(now);
+            if sessions.iter().all(|s| s.terminal != Some(t.id)) {
+                sessions.push(plain_row(t, folder, opened));
+            }
+        }
+    }
+
     /// Returns the new snapshot only when something visible changed.
     pub fn refresh(&mut self, now: i64, settings: Settings, tools: &[ToolInfo], accounts: Vec<AccountInfo>, terminals: &[Terminal]) -> Option<Snapshot> {
         self.adapters.iter_mut().for_each(|a| a.see_terminals(terminals));
@@ -170,6 +216,8 @@ impl Monitor {
         make_keys_unique(&mut sessions);
         self.find_terminals(&mut sessions, terminals);
         self.news = self.attention.observe(now, &mut sessions);
+        // Only now: nobody waits in a plain terminal, and that one was closed is no news either.
+        self.add_plain(now, &mut sessions, terminals);
         let (home, roots) = (&self.home, &mut self.roots);
         roots.retain(|cwd, (_, at)| (now - *at).abs() < ROOT_MS && sessions.iter().any(|s| s.cwd == *cwd));
         let mut root_of = |cwd: &str| match roots.get(cwd) {
@@ -300,13 +348,57 @@ mod tests {
         job.job = Some("ab12".into());
         let list = vec![s("inner", "/a", "busy", Some(inner), Some(1)), s("outer", "/a", "busy", Some(outer.id()), Some(2)), s("moved", "/a", "idle", Some(1), Some(3)), job];
         let terminals = [(1, outer.id(), "claude:x"), (2, 99_999_998, "claude:moved"), (3, 99_999_999, "claude:job")];
-        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, account: None, key: Some(key.into()), says: None });
+        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, account: None, key: Some(key.into()), says: None, plain: None });
         let mut m = Monitor::new(vec![Box::new(Fake(Arc::new(Mutex::new(list)), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
         let seen = m.refresh(1, Settings::default(), &[], vec![], &terminals).unwrap();
         crate::control::end(inner, None, true);
         let _ = (outer.kill(), outer.wait());
         let seen: Vec<_> = seen.groups[0].sessions.iter().map(|s| (s.session_id.as_deref().unwrap(), s.terminal)).collect();
         assert_eq!(seen, [("inner", None), ("outer", Some(1)), ("moved", None), ("job", Some(3))]);
+    }
+
+    /// The number, the pid and the folder of a plain terminal, or one that was opened for an agent.
+    fn terminal(id: u32, pid: u32, plain: Option<&str>) -> Terminal {
+        Terminal { id, pid, account: None, key: None, says: None, plain: plain.map(PathBuf::from) }
+    }
+
+    #[test]
+    fn a_plain_terminal_is_open_and_never_news() {
+        let mut m = Monitor::new(vec![], "/h".into(), Path::new("/h/.claude"));
+        let mut terminals = vec![terminal(4, 99_999_998, Some("/w/shop")), terminal(5, 99_999_999, None)];
+        let mut refresh = |now, terminals: &[Terminal]| {
+            let seen = m.refresh(now, Settings::default(), &[], vec![], terminals);
+            assert_eq!(m.news, [], "nobody waits in one");
+            seen
+        };
+        let seen = refresh(1_000, &terminals).unwrap();
+        assert_eq!(seen.counts, Counts { open: 1, ..Counts::default() }, "one that was opened for an agent gets no row");
+        assert_eq!(seen.groups.iter().map(|g| (g.project.as_str(), g.sessions.len())).collect::<Vec<_>>(), [("shop", 1)]);
+        let row = &seen.groups[0].sessions[0];
+        assert_eq!((row.tool, row.key.as_str(), row.name.as_str(), row.cwd.as_str()), (SHELL, "shell:4", "shop", "/w/shop"));
+        assert_eq!((row.status, row.terminal, row.pid, row.started_at), (Status::Open, Some(4), Some(99_999_998), Some(1_000)));
+        terminals[0].says = Some(Says { state: State::Blocked, need: None, text: String::new(), number: 1 });
+        assert!(refresh(60_000, &terminals).is_none(), "a bell in it changes nothing, and neither does the time");
+        let gone = refresh(61_000, &[]).unwrap();
+        assert!(gone.groups.is_empty() && gone.events.is_empty());
+    }
+
+    /// The user types `claude` in it.
+    #[test]
+    fn an_agent_in_a_plain_terminal_stands_for_it() {
+        let me = std::process::id();
+        let list = Arc::new(Mutex::new(vec![]));
+        let mut m = Monitor::new(vec![Box::new(Fake(list.clone(), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
+        let terminals = [terminal(4, me, Some("/w/shop"))];
+        let mut refresh = |now| {
+            let seen = m.refresh(now, Settings::default(), &[], vec![], &terminals).unwrap();
+            seen.groups.into_iter().flat_map(|g| g.sessions).map(|s| (s.key, s.terminal, s.started_at)).collect::<Vec<_>>()
+        };
+        assert_eq!(refresh(1), [("shell:4".to_string(), Some(4), Some(1))]);
+        list.lock().unwrap().push(s("1", "/w/shop", "busy", Some(me), Some(2)));
+        assert_eq!(refresh(3), [("claude:1".to_string(), Some(4), Some(2))], "one terminal is one row");
+        list.lock().unwrap().clear();
+        assert_eq!(refresh(5), [("shell:4".to_string(), Some(4), Some(1))], "and it is there again, in its old place");
     }
 
     #[test]

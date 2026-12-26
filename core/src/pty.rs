@@ -8,6 +8,9 @@ use std::sync::mpsc::{channel, Sender};
 
 pub struct Start<'a> {
     pub program: &'a Path,
+    /// It is the user's own shell, for a plain terminal. It is started as it is, as it makes the PATH and
+    /// everything else by itself, and it needs neither `files` nor `variable`.
+    pub shell: bool,
     /// Files that the tool should read, each after the tool's word for it.
     pub files: &'a [(&'static str, &'a Path)],
     /// Only the tool's own words for "go on with this session", such as `--resume <id>`.
@@ -92,7 +95,7 @@ mod system {
 
     /// Through the user's own login shell, so the agent gets the same settings as in their
     /// terminal. The shell is replaced by the agent, so its pid is the agent's.
-    fn command(start: &Start, programs: &Programs, shell: PathBuf) -> Command {
+    fn through_shell(start: &Start, programs: &Programs, shell: PathBuf) -> Command {
         const RUN: &str = r#"PATH="$PATH:$0"; export PATH; exec "$@""#;
         let known = shell.file_name().and_then(|n| n.to_str()).is_some_and(|n| ["zsh", "bash"].contains(&n));
         let mut command = Command::new(if known { shell } else { "/bin/sh".into() });
@@ -113,8 +116,13 @@ mod system {
         for (word, file) in start.files {
             command.arg(word).arg(file);
         }
-        command.args(start.args);
-        command.current_dir(start.folder).env("PATH", programs.path_for(start.program));
+        command.env("PATH", programs.path_for(start.program));
+        command
+    }
+
+    fn command(start: &Start, programs: &Programs, shell: PathBuf) -> Command {
+        let mut command = if start.shell { Command::new(start.program) } else { through_shell(start, programs, shell) };
+        command.args(start.args).current_dir(start.folder);
         command.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
         // Left over when this app was itself started from another terminal or agent.
         for name in ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "NO_COLOR"] {
@@ -245,13 +253,16 @@ mod system {
         format!("\"{program}\"{args}")
     }
 
-    fn environment(path: OsString, variable: Option<(&'static str, Option<&std::path::Path>)>) -> Vec<u16> {
-        let ours = ["PATH", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "NO_COLOR"];
-        let mut all: Vec<(OsString, OsString)> = std::env::vars_os().filter(|(k, _)| !ours.iter().any(|o| k.eq_ignore_ascii_case(o))).collect();
-        all.push(("PATH".into(), path));
-        // npm's start files call plain `node`: it must not come from the chosen folder.
-        all.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
-        if let Some((name, folder)) = variable {
+    fn environment(start: &Start, programs: &Programs) -> Vec<u16> {
+        let left = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "NO_COLOR"];
+        let mut all: Vec<(OsString, OsString)> = std::env::vars_os().filter(|(k, _)| !left.iter().any(|o| k.eq_ignore_ascii_case(o))).collect();
+        if !start.shell {
+            all.retain(|(k, _)| !k.eq_ignore_ascii_case("PATH"));
+            all.push(("PATH".into(), programs.path_for(start.program)));
+            // npm's start files call plain `node`: it must not come from the chosen folder.
+            all.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+        }
+        if let Some((name, folder)) = start.variable {
             all.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
             all.extend(folder.map(|folder| (name.into(), folder.into())));
         }
@@ -333,7 +344,7 @@ mod system {
     fn spawn(start: &Start, programs: &Programs, console: HPCON) -> io::Result<PROCESS_INFORMATION> {
         let mut line = wide(command_line(start));
         let folder = wide(start.folder);
-        let environment = environment(programs.path_for(start.program), start.variable);
+        let environment = environment(start, programs);
         // SAFETY: every pointer is to a value that lives until the end of this function.
         unsafe {
             let mut bytes = 0;
@@ -445,7 +456,7 @@ mod tests {
         let last = send.clone();
         let mut listener = crate::signals::Listener::default();
         let file = dir.join("my & file.json");
-        let start = Start { program: &program, files: &[("--settings", &file)], args, variable: Some(("BELLBOARD_TEST", Some(dir))), folder: &folder, cols: 90, rows: 25 };
+        let start = Start { program: &program, shell: false, files: &[("--settings", &file)], args, variable: Some(("BELLBOARD_TEST", Some(dir))), folder: &folder, cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b| {
             drop(send.send(Some(b.to_vec())));
             listener.hear(b)
@@ -495,11 +506,36 @@ mod tests {
             }
             answer
         });
-        let start = Start { program: &program, files: &[], args: &[], variable: Some(("BELLBOARD_TEST", None)), folder: dir.path(), cols: 90, rows: 25 };
+        let start = Start { program: &program, shell: false, files: &[], args: &[], variable: Some(("BELLBOARD_TEST", None)), folder: dir.path(), cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![]), on_output, Box::new(|| {})).unwrap();
         let says = said.recv_timeout(Duration::from_secs(30)).expect("the report arrives");
         pty.close();
         assert_eq!((says.state, says.need), (crate::status::State::Blocked, Some(crate::status::Need::Permission)));
+    }
+
+    /// Its start-up files make the PATH, and they run only once.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_is_started_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let program = folder.join("my-shell");
+        std::fs::write(&program, "#!/bin/sh\nprintf '%s|%s|%s' \"$*\" \"$PWD\" \"$PATH\" > here.txt\necho ready\nread word\n").unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
+        let (send, receive) = channel();
+        let last = send.clone();
+        let start = Start { program: &program, shell: true, files: &[], args: &["-il".into()], variable: None, folder: &folder, cols: 90, rows: 25 };
+        let on_output = Box::new(move |b: &[u8]| {
+            drop(send.send(Some(b.to_vec())));
+            vec![]
+        });
+        let pty = Pty::open(&start, &Programs::from_dirs(vec!["/nowhere".into()]), on_output, Box::new(move || drop(last.send(None)))).unwrap();
+        let mut seen = Seen(receive, String::new());
+        assert!(seen.until("ready"), "{}", seen.1);
+        let path = std::env::var("PATH").unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("here.txt")).unwrap(), format!("-il|{}|{path}", folder.display()));
+        pty.close();
+        assert!(seen.ended());
     }
 
     #[test]

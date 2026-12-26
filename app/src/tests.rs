@@ -177,8 +177,10 @@ fn place(claude: &str) -> Place {
         fs::create_dir_all(base.join(folder)).unwrap();
     }
     let path = format!("{}:/usr/bin:/bin", base.join("bin").display());
-    // Its start-up files name other folders than this app was told. Those must not win.
-    let shell = format!("#!/bin/sh\nexport PATH='{path}' CLAUDE_CONFIG_DIR='{0}' CODEX_HOME='{0}'\nshift\nexec /bin/sh -c \"$@\"\n", base.join("wrong").display());
+    // Its start-up files name other folders than this app was told. Those must not win. In a plain terminal
+    // it runs the lines that are typed.
+    let prompt = "while printf '$ ' && read -r line; do eval \"$line\"; done";
+    let shell = format!("#!/bin/sh\nexport PATH='{path}' CLAUDE_CONFIG_DIR='{0}' CODEX_HOME='{0}'\n[ \"$*\" = -il ] && {{ {prompt}; exit; }}\nshift\nexec /bin/sh -c \"$@\"\n", base.join("wrong").display());
     for (name, text) in [("claude", claude), ("bin/codex", CODEX_STAND_IN), ("bin/zsh", &shell)] {
         fs::write(base.join(name), text).unwrap();
         std::process::Command::new("/bin/chmod").arg("+x").arg(base.join(name)).status().unwrap();
@@ -1196,7 +1198,7 @@ fn one_look_in_the_middle_of_a_drawing_is_not_believed() {
 #[test]
 fn rows_are_compared_only_while_the_terminal_keeps_its_size() {
     let look = Instant::now() + Duration::from_secs(60);
-    let compares = |sized| Written { sized, ..Written::new(100, 30, None) }.compares_with(look);
+    let compares = |sized| Written { sized, ..Written::new(Screen::new(100, 30), None) }.compares_with(look);
     let ms = Duration::from_millis;
     assert!(compares(None) && compares(Some(look - ms(500))));
     assert!(!compares(Some(look - ms(499))) && !compares(Some(look + ms(1))), "its tool may still draw, and after the look too");
@@ -1243,6 +1245,51 @@ fn a_message_and_the_command_for_the_phone_do_not_mix() {
     assert_eq!(agent.keys(), format!("{undone}/remote-control"));
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// The shell is a stand-in here too: see `place`.
+#[test]
+fn a_plain_terminal_is_the_users_shell_in_a_folder() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let folder = place.base.join("work/shop");
+    fs::create_dir_all(&folder).unwrap();
+    let file = |name: &str| fs::read_to_string(folder.join(name)).unwrap_or_default();
+    assert_eq!(installed(&hub).last().map(|t| (t.id, t.name, t.installed)), Some(("shell", "Terminal", true)));
+    let open = |folder: &Path| call(&window, "open_here", json!({ "what": { "shell": { "folder": folder } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    assert_eq!(open(&place.base.join("nowhere")), Err(json!("noFolder")));
+    let id = open(&folder).unwrap().as_u64().unwrap() as u32;
+    let key = format!("shell:{id}");
+    let row = until("it is on the board", || hub.session(&key));
+    assert_eq!((row.tool, row.name.as_str(), row.cwd.as_str(), row.lamp(), row.terminal), ("shell", "shop", folder.to_str().unwrap(), Lamp::Open, Some(id)));
+    assert_eq!(call(&window, "terminals", json!({})), Ok(json!([{ "id": id, "key": null, "tool": "shell", "folder": folder, "cols": 90, "rows": 30 }])));
+    let enter = |line: &str| call(&window, "terminal_type", json!({ "id": id, "text": format!("{line}\n") })).unwrap();
+    enter("pwd > here");
+    until("it runs what is typed", || (file("here") == format!("{}\n", folder.display())).then_some(()));
+    assert!(shows(&hub, id).iter().all(String::is_empty), "nobody needs a picture of it, and any file can be shown in it");
+
+    // What the page hides, the command does not do either: a message would be run as a command.
+    let say = |key: &str| call(&window, "say", json!({ "key": key, "text": "touch sent" }));
+    let stop = |key: &str| call(&window, "stop", json!({ "key": key, "remove": false, "force": false, "window": true }));
+    assert_eq!(say(&key), Err(json!("notHere")));
+    // Not to an agent that was started in it either: it can end or be put aside at any moment, and then the
+    // shell has the keys.
+    enter(&format!("CLAUDE_CONFIG_DIR='{0}/config' '{0}/claude'", place.base.display()));
+    let agent = until("the agent stands for its terminal", || hub.session_in(id).filter(|s| s.tool == CLAUDE && s.lamp() == Lamp::Idle));
+    assert!(hub.session(&key).is_none(), "one terminal is one row");
+    assert_eq!((say(&agent.key), to_phone(app.state(), &agent.key, Step::Type)), (Err(json!("notHere")), Err("notHere")));
+    assert_eq!(file("keys"), "");
+    stop(&agent.key).unwrap();
+    until("the shell is there again", || hub.session(&key));
+    until("it goes on", || {
+        enter("echo yes > again"); // the first one goes to a program that the stand-in has left behind
+        (file("again") == "yes\n").then_some(())
+    });
+
+    stop(&key).unwrap();
+    until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+    until("and it is off the board", || hub.session(&key).is_none().then_some(()));
+    assert!(!folder.join("sent").exists());
 }
 
 /// It is tried after each look of the board. A try that asked for another look would go on without a rest.

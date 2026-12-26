@@ -18,6 +18,9 @@ const fn tool(id: &'static str, name: &'static str, program: &'static str) -> To
 pub const CLAUDE: &str = "claude";
 pub const CODEX: &str = "codex";
 pub const ANTIGRAVITY: &str = "antigravity";
+/// A plain terminal of this app: the user's own shell in a folder, and no agent. It is not one of `TOOLS`,
+/// so nobody looks for shells on this computer.
+pub const SHELL: &str = "shell";
 
 pub const TOOLS: &[Tool] = &[
     tool(CLAUDE, "Claude Code", "claude"),
@@ -146,6 +149,16 @@ impl Programs {
         self.dirs.iter().flat_map(|dir| endings.iter().map(move |end| dir.join(format!("{program}{end}")))).find(|p| p.is_file())
     }
 
+    /// The user's own shell, and the arguments with which it reads their settings as in any other terminal.
+    /// This is all that differs between the systems.
+    pub fn shell(&self) -> Option<(PathBuf, Vec<String>)> {
+        if cfg!(windows) {
+            return Some((self.find("pwsh").or_else(|| self.find("powershell"))?, vec![]));
+        }
+        let own = std::env::var_os("SHELL").map(PathBuf::from).filter(|shell| shell.is_absolute() && shell.is_file());
+        Some((own.unwrap_or_else(|| "/bin/zsh".into()), vec!["-il".into()]))
+    }
+
     /// The PATH for starting `program`: the user's own order, and the program's folder last,
     /// because an npm install is a script that needs the `node` beside it.
     pub fn path_for(&self, program: &Path) -> std::ffi::OsString {
@@ -198,6 +211,24 @@ mod tests {
         assert_eq!(which("node", "node|/x/node_modules/@google/other/index.js"), None);
         assert_eq!(which("node", "node"), None);
         assert_eq!(which("", ""), None);
+    }
+
+    #[test]
+    fn the_shell_of_a_plain_terminal() {
+        assert_eq!(by_id(SHELL), None, "nobody looks for shells");
+        let dir = tempfile::tempdir().unwrap();
+        let programs = Programs::from_dirs(vec![dir.path().into()]);
+        if cfg!(windows) {
+            assert_eq!(programs.shell(), None);
+            for name in ["powershell.exe", "pwsh.exe"] {
+                std::fs::write(dir.path().join(name), "").unwrap();
+                assert_eq!(programs.shell(), Some((dir.path().join(name), vec![])), "the newer one when there are both");
+            }
+        } else {
+            let (program, args) = programs.shell().unwrap();
+            assert!(program.is_file(), "{}", program.display());
+            assert_eq!(args, ["-il"]);
+        }
     }
 
     #[test]

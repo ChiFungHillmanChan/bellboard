@@ -50,16 +50,38 @@ pub struct Screen {
     /// `vt100` can panic at rare output. The terminal goes on, and nobody may take what is left here for
     /// its screen.
     lost: bool,
+    /// There is a picture. See `none`.
+    kept: bool,
     /// How many bytes of `WIDE` stood at the end of the last piece.
     held: usize,
 }
 
 impl Screen {
     pub fn new(cols: u16, rows: u16) -> Self {
-        Screen { terminal: vt100::Parser::new(size(rows), size(cols), 0), lost: false, held: 0 }
+        Screen { terminal: vt100::Parser::new(size(rows), size(cols), 0), lost: false, kept: true, held: 0 }
+    }
+
+    /// For a plain terminal: no picture at any time. Nothing is ever typed there by the app, so nobody reads
+    /// its rows. A user can show any file in it, and a few bytes can take a picture so long that the window
+    /// stands still.
+    pub fn none(cols: u16, rows: u16) -> Self {
+        let mut screen = Screen { kept: false, ..Screen::new(cols, rows) };
+        screen.lose();
+        screen.guess_cursor();
+        screen
+    }
+
+    /// Without a picture nobody knows where the cursor is, but a program may ask. That of a shell in use is
+    /// mostly in the last row.
+    fn guess_cursor(&mut self) {
+        let (rows, _) = self.terminal.screen().size();
+        self.terminal.process(format!("\x1b[{rows};1H").as_bytes());
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
+        if !self.kept {
+            return;
+        }
         // An emoji that becomes wide in the last column, and is written over later, is all that is known
         // to stop `vt100`.
         let bytes = self.without_wide(bytes);
@@ -98,7 +120,10 @@ impl Screen {
         if old == new {
             return;
         }
-        if self.lost {
+        if !self.kept {
+            self.terminal = vt100::Parser::new(new.0, new.1, 0);
+            self.guess_cursor();
+        } else if self.lost {
             // It begins again when the number of columns changes: then the tool draws everything again.
             // Of a change of rows only that is not known.
             let (row, col) = self.cursor();
@@ -966,6 +991,20 @@ mod tests {
         assert!(!screen.is_lost() && typed_alone(&screen.rows(), "hello"));
         screen.resize(20, 5);
         assert!(typed_alone(&screen.rows(), "hello"), "a picture that is not lost stays");
+    }
+
+    /// Any file can be shown in a plain terminal, and this sequence repeats a character: a picture would take
+    /// minutes for these 100 kB, and the window waits for it.
+    #[test]
+    fn without_a_picture_no_output_takes_long() {
+        let mut screen = Screen::none(20, 5);
+        let began = std::time::Instant::now();
+        screen.feed("x\x1b[65535b".repeat(10_000).as_bytes());
+        assert!(began.elapsed().as_secs() < 5);
+        assert_eq!((screen.cursor(), screen.is_lost()), ((5, 1), true), "a shell that is in use has its cursor in the last row");
+        screen.resize(30, 8);
+        screen.feed(b"\x1b[H> hello");
+        assert_eq!((screen.cursor(), screen.rows()), ((8, 1), vec![String::new(); 8]), "also after its columns have changed");
     }
 
     #[test]
