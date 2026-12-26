@@ -22,8 +22,10 @@ pub struct Start<'a> {
     pub rows: u16,
 }
 
-/// Gets what the program writes, and returns what the terminal itself has to answer.
-pub type OnOutput = Box<dyn FnMut(&[u8]) -> Vec<u8> + Send>;
+/// Gets what the program writes, and with it the way back for what the terminal itself has to answer. The next
+/// piece is read only when this returns. Until then the program is held back by its own terminal, as soon as
+/// that is full; what is typed still reaches it.
+pub type OnOutput = Box<dyn FnMut(&[u8], &dyn Fn(Vec<u8>)) + Send>;
 type Listen = Box<dyn FnMut(&[u8]) + Send>;
 pub type OnEnd = Box<dyn FnOnce() + Send>;
 
@@ -48,10 +50,11 @@ impl Pty {
         let (keys, typed) = channel::<Vec<u8>>();
         let back = keys.clone();
         let listen = Box::new(move |bytes: &[u8]| {
-            let answer = on_output(bytes);
-            if !answer.is_empty() {
-                let _ = back.send(answer);
-            }
+            on_output(bytes, &|answer| {
+                if !answer.is_empty() {
+                    let _ = back.send(answer);
+                }
+            });
         });
         let (pid, system, mut input) = system::open(start, programs, listen, on_end)?;
         std::thread::spawn(move || while typed.recv().is_ok_and(|bytes| input.write_all(&bytes).is_ok()) {});
@@ -460,9 +463,9 @@ mod tests {
         let mut listener = crate::signals::Listener::default();
         let file = dir.join("my & file.json");
         let start = Start { program: &program, shell: false, files: &[("--settings", &file)], args, variable: Some(("BELLBOARD_TEST", Some(dir))), folder: &folder, cols: 90, rows: 25 };
-        let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b| {
+        let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b, answer| {
             drop(send.send(Some(b.to_vec())));
-            listener.hear(b, 1)
+            answer(listener.hear(b, 1));
         }), Box::new(move || drop(last.send(None))))?;
         Ok((pty, Seen(receive, String::new()), folder))
     }
@@ -506,12 +509,11 @@ mod tests {
         std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
         let (send, said) = channel();
         let mut listener = crate::signals::Listener::default();
-        let on_output = Box::new(move |b: &[u8]| {
-            let answer = listener.hear(b, 1);
+        let on_output = Box::new(move |b: &[u8], answer: &dyn Fn(Vec<u8>)| {
+            answer(listener.hear(b, 1));
             if let Some(says) = listener.says() {
                 let _ = send.send(says);
             }
-            answer
         });
         let start = Start { program: &program, shell: false, files: &[], args: &[], variable: Some(("BELLBOARD_TEST", None)), folder: dir.path(), cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![]), on_output, Box::new(|| {})).unwrap();
@@ -532,15 +534,53 @@ mod tests {
         let (send, receive) = channel();
         let last = send.clone();
         let start = Start { program: &program, shell: true, files: &[], args: &["-il".into()], variable: None, folder: &folder, cols: 90, rows: 25 };
-        let on_output = Box::new(move |b: &[u8]| {
-            drop(send.send(Some(b.to_vec())));
-            vec![]
-        });
+        let on_output = Box::new(move |b: &[u8], _: &dyn Fn(Vec<u8>)| drop(send.send(Some(b.to_vec()))));
         let pty = Pty::open(&start, &Programs::from_dirs(vec!["/nowhere".into()]), on_output, Box::new(move || drop(last.send(None)))).unwrap();
         let mut seen = Seen(receive, String::new());
         assert!(seen.until("ready"), "{}", seen.1);
         let path = std::env::var("PATH").unwrap();
         assert_eq!(std::fs::read_to_string(folder.join("here.txt")).unwrap(), format!("-il|{}|{path}", folder.display()));
+        pty.close();
+        assert!(seen.ended());
+    }
+
+    /// Only its output is held back: the answer to a piece, and a key such as Ctrl+C, reach the program.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_writes_no_faster_than_its_output_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let program = folder.join("floods");
+        let script = "#!/bin/sh\nstty -icanon -echo\ntrap 'echo yes > stopped' INT\nprintf ask\ndd bs=1 count=2 of=answer 2>/dev/null\nyes | head -c 300000\necho yes > written\nprintf 'the end'\nread word\n";
+        std::fs::write(&program, script).unwrap();
+        std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
+        let start = Start { program: &program, shell: true, files: &[], args: &[], variable: None, folder: &folder, cols: 90, rows: 25 };
+        let (send, receive) = channel();
+        let last = send.clone();
+        let (go, held) = channel::<()>();
+        let on_output = Box::new(move |b: &[u8], answer: &dyn Fn(Vec<u8>)| {
+            drop(send.send(Some(b.to_vec())));
+            answer(b"42".to_vec());
+            let _ = held.recv(); // comes back at once when `go` is gone
+        });
+        let pty = Pty::open(&start, &Programs::from_dirs(vec![]), on_output, Box::new(move || drop(last.send(None)))).unwrap();
+        let mut seen = Seen(receive, String::new());
+        let has = |name: &str, text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while std::fs::read_to_string(folder.join(name)).unwrap_or_default() != text {
+                assert!(Instant::now() < deadline, "{name}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        assert!(seen.until("ask"), "{}", seen.1);
+        has("answer", "42");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!folder.join("written").exists(), "nobody has taken more than the first piece");
+        pty.write(b"\x03").unwrap();
+        has("stopped", "yes\n");
+        assert!(seen.0.try_recv().is_err(), "still only the first piece");
+        drop(go);
+        assert!(seen.until("the end"), "it goes on where it was");
         pty.close();
         assert!(seen.ended());
     }

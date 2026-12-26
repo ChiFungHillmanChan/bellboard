@@ -90,19 +90,44 @@ const FIRST_WAITS: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 90
 /// How many of the terminals that have ended keep their last words: those that ended last.
 const LAST_WORDS: usize = 8;
 
+/// A terminal is read no faster than the page draws it. The reader waits when the page has got more bytes than
+/// this and has not drawn them yet, and goes on at `AHEAD_GO` or less.
+const AHEAD_MOST: usize = 1 << 20;
+const AHEAD_GO: usize = 256 << 10;
+/// For the page to say that it has drawn something, while the reader waits for it. A test looks after one
+/// second whether the reader waits, on a machine that may be slow.
+const BEHIND_LONGEST: Duration = Duration::from_millis(if cfg!(test) { 2500 } else { 3000 });
+
 /// A page that shows a terminal, and how many pieces of the output have gone to it.
 struct Page {
     output: Channel<InvokeResponseBody>,
     sent: u32,
+    /// How many bytes that was, and how many of them it has drawn, as it says.
+    bytes: u64,
+    drawn: u64,
+    /// While the reader waits for it: since when, or when it last said that it has drawn something.
+    behind: Option<Instant>,
 }
 
 impl Page {
     fn new(output: Channel<InvokeResponseBody>) -> Self {
-        Page { output, sent: 0 }
+        Page { output, sent: 0, bytes: 0, drawn: 0, behind: None }
     }
 
     fn send(&mut self, bytes: Vec<u8>) {
-        self.sent += u32::from(self.output.send(InvokeResponseBody::Raw(bytes)).is_ok());
+        let more = bytes.len() as u64;
+        if self.output.send(InvokeResponseBody::Raw(bytes)).is_ok() {
+            self.sent += 1;
+            self.bytes += more;
+        }
+        if self.ahead() > AHEAD_MOST {
+            self.behind = Some(Instant::now());
+        }
+    }
+
+    /// How many bytes it has still to draw.
+    fn ahead(&self) -> usize {
+        (self.bytes - self.drawn) as usize
     }
 }
 
@@ -116,11 +141,41 @@ struct Written {
     page: Option<Page>,
     /// When the terminal last got another size. The tool draws its screen again then.
     sized: Option<Instant>,
+    /// It is being closed. Its reader waits for no page any more: a program has to get rid of its output before
+    /// it can end.
+    closing: bool,
+    /// Tells the reader that it does not have to wait any more.
+    go: Arc<Condvar>,
 }
 
 impl Written {
     fn new(screen: Screen, page: Option<Page>) -> Self {
-        Written { scroll: Scroll::default(), screen, queries: Queries::default(), page, sized: None }
+        Written { scroll: Scroll::default(), screen, queries: Queries::default(), page, sized: None, closing: false, go: Arc::default() }
+    }
+
+    /// From now on this page shows it, and first gets all that is kept.
+    fn show(&mut self, mut page: Page) {
+        page.send(self.scroll.copy());
+        self.page = Some(page);
+        self.go.notify_all();
+    }
+
+    /// No page shows it any more. Returns the one that did.
+    fn leave(&mut self) -> Option<Page> {
+        self.go.notify_all();
+        self.page.take()
+    }
+
+    /// The page has drawn so many bytes of all that it has got. What cannot be true changes nothing.
+    fn drawn(&mut self, bytes: u64) {
+        let Some(page) = self.page.as_mut().filter(|page| (page.drawn..=page.bytes).contains(&bytes)) else { return };
+        page.drawn = bytes;
+        if page.behind.is_some() {
+            page.behind = (page.ahead() > AHEAD_GO).then(Instant::now);
+            if page.behind.is_none() {
+                self.go.notify_all();
+            }
+        }
     }
 
     /// Takes in a piece of the output. Returns what the app answers to it: nothing while a page is there,
@@ -147,6 +202,22 @@ impl Written {
     fn compares_with(&self, look: Instant) -> bool {
         self.sized.is_none_or(|at| at + DRAWS_FOR_SIZE <= look)
     }
+}
+
+/// Waits while the page has too much to draw. The program that writes is held back then by its own terminal, as
+/// nobody reads it. Returns the page when it says nothing for too long: it does not show this terminal any
+/// more, and no program waits longer than that for it. The lock is free all the time.
+fn wait_for_page(written: &Mutex<Written>) -> Option<Page> {
+    let mut written = lock(written);
+    while let Some(since) = written.page.as_ref().and_then(|page| page.behind) {
+        let left = BEHIND_LONGEST.saturating_sub(since.elapsed());
+        if left.is_zero() || written.closing {
+            return written.leave();
+        }
+        let go = written.go.clone();
+        written = go.wait_timeout(written, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    None
 }
 
 /// One terminal of this app. It goes on when the page does not show it, or is loaded again.
@@ -197,7 +268,24 @@ struct TerminalView {
     rows: u16,
 }
 
+impl Terminals {
+    /// What a terminal has written, also of one that has ended.
+    fn written(&self, id: u32) -> Option<&Arc<Mutex<Written>>> {
+        let ended = || self.ended.iter().find(|(ended, _)| *ended == id).map(|(_, written)| written);
+        self.open.get(&id).map(|open| &open.written).or_else(ended)
+    }
+}
+
 impl Open {
+    /// Ends what runs in it.
+    fn close(&self) {
+        let mut written = lock(&self.written);
+        written.closing = true;
+        written.go.notify_all();
+        drop(written);
+        self.pty.close();
+    }
+
     fn view(&self) -> TerminalView {
         let ((cols, rows), folder) = (self.size, self.folder.to_string_lossy().into_owned());
         TerminalView { id: self.terminal.id, key: self.terminal.key.clone(), tool: self.tool.clone(), folder, cols, rows }
@@ -519,7 +607,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let screen = if plain { Screen::none(cols, rows) } else { Screen::new(cols, rows) };
     let written = Arc::new(Mutex::new(Written::new(screen, output.map(Page::new))));
     let (listener, writes, handle) = (listening.clone(), written.clone(), app.clone());
-    let on_output = Box::new(move |bytes: &[u8]| {
+    let on_output = Box::new(move |bytes: &[u8], reply: &dyn Fn(Vec<u8>)| {
         let mut listener = lock(&listener);
         let before = listener.says();
         let mut answer = listener.hear(bytes, now_ms());
@@ -528,7 +616,11 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         // one may just have been started.
         let shown = !plain || listener.has_agent();
         drop(listener);
-        answer.extend(lock(&writes).take(bytes));
+        let mut written = lock(&writes);
+        answer.extend(written.take(bytes));
+        let behind = written.page.as_ref().is_some_and(|page| page.behind.is_some());
+        drop(written);
+        reply(answer);
         if changed {
             let hub = handle.state::<Hub>();
             if shown {
@@ -537,7 +629,9 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
                 hub.stirred.store(true, Ordering::SeqCst);
             }
         }
-        answer
+        if behind && wait_for_page(&writes).is_some() {
+            let _ = handle.emit("terminal-behind", id);
+        }
     });
     let handle = app.clone();
     let on_end = Box::new(move || {
@@ -581,22 +675,16 @@ fn terminals(hub: State<Hub>) -> Vec<TerminalView> {
 
 /// The page shows this terminal from now on: it gets all that is kept of what was written, as one
 /// piece, and then what comes. This and `terminal_detach` run in the order in which they are asked for.
-/// Of a terminal that has ended it gets the last words, and nothing comes after them.
+/// Of a terminal that has ended it gets the last words, and nothing comes after them but what its reader may
+/// still have to read.
 #[tauri::command]
 fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, output: Channel<InvokeResponseBody>) -> Result<(), &'static str> {
     let terminals = lock(&hub.terminals);
-    let mut page = Page::new(output);
-    let Some(open) = terminals.open.get(&id) else {
-        let (_, written) = terminals.ended.iter().find(|(ended, _)| *ended == id).ok_or("gone")?;
-        page.send(lock(written).scroll.copy());
-        return Ok(());
-    };
-    let mut written = lock(&open.written);
-    page.send(written.scroll.copy());
-    written.page = Some(page);
+    let mut written = lock(terminals.written(id).ok_or("gone")?);
+    written.show(Page::new(output));
     let dropped = written.scroll.dropped();
     drop(written);
-    if dropped {
+    if let Some(open) = terminals.open.get(&id).filter(|_| dropped) {
         // The beginning is lost, so the tool has to draw its screen again. It does when its size changes.
         open.resize(open.size.0.saturating_sub(1), open.size.1);
         std::thread::spawn(move || {
@@ -615,8 +703,18 @@ fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, outp
 /// is asked in it.
 #[tauri::command]
 fn terminal_detach(hub: State<Hub>, id: u32) -> u32 {
-    let page = lock(&hub.terminals).open.get(&id).and_then(|open| lock(&open.written).page.take());
+    let page = lock(&hub.terminals).open.get(&id).and_then(|open| lock(&open.written).leave());
     page.map_or(0, |page| page.sent)
+}
+
+/// The page has drawn so many bytes of what came since its last `terminal_attach`, what that sent included. It
+/// says so again and again, as the terminal is read no faster than that. This runs in the order in which it is
+/// asked for too, so it is never about an older one.
+#[tauri::command]
+fn terminal_drawn(hub: State<Hub>, id: u32, bytes: u64) {
+    if let Some(written) = lock(&hub.terminals).written(id) {
+        lock(written).drawn(bytes);
+    }
 }
 
 #[tauri::command]
@@ -641,7 +739,7 @@ fn terminal_size(hub: State<Hub>, id: u32, cols: u16, rows: u16) {
 fn terminal_close(hub: State<Hub>, id: u32) {
     let mut terminals = lock(&hub.terminals);
     match terminals.open.get(&id) {
-        Some(open) => open.pty.close(),
+        Some(open) => open.close(),
         None => terminals.ended.retain(|(ended, _)| *ended != id),
     }
 }
@@ -1019,7 +1117,7 @@ fn bring_up<R: Runtime>(app: &AppHandle<R>, key: Option<&str>) {
 
 fn end_terminals<R: Runtime>(app: &AppHandle<R>) {
     let hub = app.state::<Hub>();
-    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    lock(&hub.terminals).open.values().for_each(Open::close);
     for _ in 0..30 {
         if lock(&hub.terminals).open.is_empty() {
             break;
@@ -1053,7 +1151,7 @@ fn ask_page<R: Runtime>(app: &AppHandle<R>, event: &str, about: impl serde::Seri
         if hub.heard.load(Ordering::SeqCst) < number {
             *lock(&hub.page) = None;
             // The new page asks for the terminal that it shows, and nobody reads what goes to the old one.
-            lock(&hub.terminals).open.values().for_each(|open| lock(&open.written).page = None);
+            lock(&hub.terminals).open.values().for_each(|open| drop(lock(&open.written).leave()));
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.reload();
             }
@@ -1382,6 +1480,7 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             terminals,
             terminal_attach,
             terminal_detach,
+            terminal_drawn,
             terminal_type,
             terminal_size,
             terminal_close,
