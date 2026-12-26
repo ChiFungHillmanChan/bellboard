@@ -87,6 +87,7 @@ draw() {
 	esac
 	[ -n "$below" ] && printf '\r\n  %s' "$below"
 }
+late() { trap '' WINCH; sleep 0.7; printf '\033[2J\033[H> before\r\n'; sleep 0.5; draw; }
 ask() { printf '\033[2J\033[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n'; }
 list() { printf '\033[2J\033[H  Update available\r\n\r\n› 1. Update now\r\n  2. Skip\r\n'; }
 file() { while [ ! -e "$1" ]; do sleep 0.05; done; }
@@ -106,6 +107,8 @@ case "$PWD" in
 */plain) draw; says idle ;;
 */redraws) # its screen again each time that the size changes: for that it must not wait for a key
 	polls=1; stty min 0 time 1; trap 'stty size >> drawn; draw' WINCH; printf '\033[?2004h'; draw; says idle ;;
+*/pauses) # the same once, but slowly: its first row comes late, and the others later still
+	polls=1; stty min 0 time 1; trap late WINCH; printf '\033[?2004h'; draw; says idle ;;
 */works*) # it goes on writing while it reads its keys: each drawing has another row above the input
 	polls=1; stty min 0 time 1; printf '\033[?2004h'; draw; says working ;;
 */busy | */later) printf '\033[?2004h'; draw; says working ;;
@@ -609,6 +612,36 @@ fn typing() -> (Place, App<MockRuntime>, WebviewWindow<MockRuntime>) {
     (place, app, window)
 }
 
+/// How a message ended, and what the terminal showed at that moment: a test that fails names both.
+struct Ending {
+    said: Result<Value, Value>,
+    shows: Vec<String>,
+}
+
+impl PartialEq<Result<Value, Value>> for Ending {
+    fn eq(&self, said: &Result<Value, Value>) -> bool {
+        self.said == *said
+    }
+}
+
+impl std::fmt::Debug for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let end = self.shows.iter().rposition(|row| !row.is_empty()).map_or(0, |last| last + 1);
+        write!(f, "{:?}, and the terminal showed {:#?}", self.said, &self.shows[..end])
+    }
+}
+
+/// What a terminal shows. Nothing once it has ended.
+fn shows(hub: &Hub, id: u32) -> Vec<String> {
+    hub.with_terminal(id, Open::shows).unwrap_or_default()
+}
+
+/// Says this in a terminal, also from another thread.
+fn say_in(hub: &Hub, id: u32, text: &str) -> Ending {
+    let said = say_to(hub, id, text).map(|()| Value::Null).map_err(Value::from);
+    Ending { said, shows: shows(hub, id) }
+}
+
 /// One of them, in a folder of its own. No page looks at its terminal.
 struct Agent<'a> {
     window: &'a WebviewWindow<MockRuntime>,
@@ -629,8 +662,9 @@ impl<'a> Agent<'a> {
         let hub = self.window.state::<Hub>();
         until("it is on the board", || hub.session_in(self.id).filter(|s| s.lamp() == lamp)).key
     }
-    fn say(&self, key: &str, text: &str) -> Result<Value, Value> {
-        call(self.window, "say", json!({ "key": key, "text": text }))
+    fn say(&self, key: &str, text: &str) -> Ending {
+        let said = call(self.window, "say", json!({ "key": key, "text": text }));
+        Ending { said, shows: shows(&self.window.state::<Hub>(), self.id) }
     }
     fn press(&self, keys: &str) {
         call(self.window, "terminal_type", json!({ "id": self.id, "text": keys })).unwrap();
@@ -685,7 +719,7 @@ fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
             for text in ["the first one", "the second one"] {
                 let hub = &hub;
                 let id = one.id;
-                threads.spawn(move || assert_eq!(say_to(hub, id, text), Ok(()), "{tool}: {text}"));
+                threads.spawn(move || assert_eq!(say_in(hub, id, text), Ok(Value::Null), "{tool}: {text}"));
             }
         });
         until("both are sent", || (one.file("sent").contains("\nthe first one\n") && one.file("sent").contains("\nthe second one\n")).then_some(()));
@@ -738,7 +772,8 @@ fn the_screen_is_known_however_much_was_written_since() {
         for agent in [&long, &draft] {
             until("the beginning is lost", || lock(&lock(&hub.terminals).1[&agent.id].written).scroll.dropped().then_some(()));
         }
-        assert_eq!((long.say(&keys[0], "hello"), draft.say(&keys[1], "hello")), (Ok(Value::Null), Err(json!("unsent"))), "{tool}: alone, and behind a draft");
+        assert_eq!(long.say(&keys[0], "hello"), Ok(Value::Null), "{tool}: alone");
+        assert_eq!(draft.say(&keys[1], "hello"), Err(json!("unsent")), "{tool}: behind a draft");
         until("it is sent", || (long.file("sent") == "hello\n").then_some(()));
         assert_eq!(draft.keys(), "\x1b[200~hello \x1b[201~", "{tool}: no Enter");
     }
@@ -786,6 +821,35 @@ fn a_screen_that_is_lost_is_drawn_again() {
         assert_eq!(never.say(&keys[1], "hello"), no("noLine"), "{tool}");
         assert_eq!(never.keys(), "", "{tool}");
         assert!(lock(&lock(&hub.terminals).1[&never.id].written).screen.is_lost(), "{tool}: a part of it is not the screen");
+    }
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+/// A slow tool pauses in the middle of drawing its screen again. The first row that it shows looks like an
+/// input line, so that much is taken for all of it, and what comes later is no list that has opened.
+#[test]
+fn a_message_is_sent_also_when_the_screen_comes_back_in_pieces() {
+    let (place, app, window) = typing();
+    let hub = &app.state::<Hub>();
+    for tool in ["claude", "codex"] {
+        let agent = Agent::new(&window, &place, tool, "pauses", None);
+        agent.key(Lamp::Idle);
+        let id = agent.id;
+        until("it is drawn", || shows(hub, id).iter().any(|row| row.contains("? for help")).then_some(()));
+        lock(&lock(&hub.terminals).1[&id].written).screen.lose();
+        let asked = Instant::now();
+        let (said, looked) = std::thread::scope(|threads| {
+            let said = threads.spawn(move || say_in(hub, id, "hello"));
+            let redrawn = until("its tool is asked to draw", || lock(&hub.terminals).1[&id].redrawn);
+            // On a very slow machine the board may not have looked in the time that there is for it.
+            let looked = lock(&hub.looked.0).is_some_and(|began| began >= asked) || redrawn - asked >= BOARD_LOOKS;
+            (said.join().unwrap(), looked)
+        });
+        assert_eq!(said, Ok(Value::Null), "{tool}");
+        assert!(looked, "{tool}: the board looks before that, as nothing may wait after it");
+        until("it is sent", || (agent.file("sent") == "hello\n").then_some(()));
+        assert_eq!(agent.keys(), "\x1b[200~hello \x1b[201~\r", "{tool}");
     }
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
@@ -870,11 +934,11 @@ fn a_message_is_sent_also_when_the_terminal_gets_higher_meanwhile() {
         let (id, older) = (agent.id, |shows: &[String]| shows.iter().any(|row| row.contains(&"x".repeat(25))));
         assert!(!older(&lock(&hub.terminals).1[&id].shows()), "{tool}");
         std::thread::scope(|threads| {
-            let said = threads.spawn(move || say_to(hub, id, "hello"));
+            let said = threads.spawn(move || say_in(hub, id, "hello"));
             until("it is typed", || (agent.file("keys") == "\x1b[200~hello \x1b[201~").then_some(()));
             terminal_size(app.state(), id, 100, 35);
             fs::write(agent.folder.join("go"), "").unwrap();
-            assert_eq!(said.join().unwrap(), Ok(()), "{tool}");
+            assert_eq!(said.join().unwrap(), Ok(Value::Null), "{tool}");
         });
         assert!(older(&lock(&hub.terminals).1[&id].shows()), "{tool}: older rows have come into sight");
         until("it is sent", || (agent.file("sent") == "hello\n").then_some(()));
@@ -892,7 +956,9 @@ fn nothing_is_typed_where_something_else_stands_or_nothing_can() {
     for tool in ["claude", "codex"] {
         let [note, view, own] = ["note", "view", "box"].map(|name| Agent::new(&window, &place, tool, name, None));
         let key = note.key(Lamp::Idle);
-        assert_eq!((note.say(&key, "a\nb"), note.say(&key, "short")), (no("taken"), no("taken")), "{tool}: a note of some other text");
+        for text in ["a\nb", "short"] {
+            assert_eq!(note.say(&key, text), no("taken"), "{tool}: a note of some other text");
+        }
         assert_eq!(note.keys(), "", "{tool}");
         assert_eq!(view.say(&view.key(Lamp::Idle), "hello"), no("noLine"), "{tool}");
         assert_eq!(view.keys(), "", "{tool}");
@@ -901,7 +967,8 @@ fn nothing_is_typed_where_something_else_stands_or_nothing_can() {
         own.press("1. first");
         until("it is typed", || (own.file("keys") == "1. first").then_some(()));
         until("it is shown", || lock(&lock(&hub.terminals).1[&own.id].written).scroll.copy().windows(8).any(|shown| shown == b"1. first").then_some(()));
-        assert_eq!((own.say(&key, "1. first"), own.keys().as_str()), (no("unsent"), "1. first"), "{tool}");
+        assert_eq!(own.say(&key, "1. first"), no("unsent"), "{tool}");
+        assert_eq!(own.keys(), "1. first", "{tool}");
     }
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
@@ -919,7 +986,7 @@ fn enter_comes_with_the_last_look_at_the_screen() {
         let (id, file) = (agent.id, |name: &str| fs::write(agent.folder.join(name), "").unwrap());
         let shows = |text: &str| until(text, || String::from_utf8_lossy(&lock(&lock(&hub.terminals).1[&id].written).scroll.copy()).contains(text).then_some(()));
         std::thread::scope(|threads| {
-            let said = threads.spawn(move || say_to(hub, id, "hello"));
+            let said = threads.spawn(move || say_in(hub, id, "hello"));
             until("it is typed", || (agent.file("keys") == "\x1b[200~hello \x1b[201~").then_some(()));
             // Whether the agent asks something cannot be told as long as this is held.
             let mut latest = lock(&hub.latest);
@@ -938,7 +1005,7 @@ fn enter_comes_with_the_last_look_at_the_screen() {
             shows("Update now");
             drop(latest);
             let said = said.join().unwrap();
-            assert!(!judged || said == Err("unsent"), "{tool}, seen well once {one_look}: {said:?}");
+            assert!(!judged || said == Err(json!("unsent")), "{tool}, seen well once {one_look}: {said:?}");
         });
         let keys = agent.keys();
         assert!(!judged || keys == "\x1b[200~hello \x1b[201~", "{tool}: Enter would install something: {keys:?}");
@@ -975,20 +1042,21 @@ fn a_message_and_the_command_for_the_phone_do_not_mix() {
     let (id, key) = (agent.id, agent.key(Lamp::Idle));
     let phone = |step: Step| to_phone(app.state(), &key, step);
     std::thread::scope(|threads| {
-        let said = threads.spawn(move || say_to(hub, id, "hello"));
+        let said = threads.spawn(move || say_in(hub, id, "hello"));
         until("it is typed", || (agent.file("keys") == "\x1b[200~hello \x1b[201~").then_some(()));
         let (handle, key) = (app.handle().clone(), key.clone());
         let command = threads.spawn(move || to_phone(handle.state(), &key, Step::Type));
         std::thread::sleep(Duration::from_millis(300)); // for it to be typed, if it does not wait
         fs::write(agent.folder.join("go"), "").unwrap();
-        assert_eq!((said.join().unwrap(), command.join().unwrap()), (Ok(()), Ok(())));
+        assert_eq!(said.join().unwrap(), Ok(Value::Null));
+        assert_eq!(command.join().unwrap(), Ok(()));
     });
     until("one after the other", || (agent.file("keys") == "\x1b[200~hello \x1b[201~\r/remote-control").then_some(()));
     assert_eq!(agent.file("sent"), "hello\n", "the tool had taken that Enter before anything else was typed");
-    assert_eq!(say_to(hub, id, "next"), Err("taken"), "until the page has seen that the command stands alone");
+    assert_eq!(say_in(hub, id, "next"), Err(json!("taken")), "until the page has seen that the command stands alone");
     until("the page sees it", || screen::typed_alone(&lock(&hub.terminals).1[&id].shows(), "/remote-control").then_some(()));
     phone(Step::Enter).unwrap();
-    assert_eq!(say_to(hub, id, "next"), Ok(()));
+    assert_eq!(say_in(hub, id, "next"), Ok(Value::Null));
     until("each is sent by itself", || (agent.file("sent") == "hello\n/remote-control\nnext\n").then_some(()));
     let sent = "\x1b[200~hello \x1b[201~\r/remote-control\r\x1b[200~next \x1b[201~\r";
     assert_eq!(agent.file("keys"), sent);

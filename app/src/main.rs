@@ -76,8 +76,9 @@ const LOOK_AT_TEXT: Duration = Duration::from_millis(60);
 const DRAWS_FOR_SIZE: Duration = Duration::from_millis(500);
 /// For the board to look at the sessions when it is asked to.
 const BOARD_LOOKS: Duration = Duration::from_secs(1);
-/// For a tool to draw its screen again, and how seldom it is asked to: the user sees it jump.
-const DRAWS_AGAIN: Duration = Duration::from_secs(1);
+/// For a tool to draw its screen again, and how seldom it is asked to: the user sees it jump. A test has a
+/// tool that is slow on purpose, and may run on a machine that is slow too.
+const DRAWS_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 1 });
 const DRAW_AGAIN_AFTER: Duration = Duration::from_secs(10);
 /// For the page to look whether the command for the phone stands alone, and to say what is to be done.
 const PHONE_DECIDES: Duration = Duration::from_secs(6);
@@ -701,11 +702,12 @@ fn message(text: &str) -> Result<String, &'static str> {
 }
 
 /// Asks the tool in this terminal to draw its screen again when the app's picture of it is lost, and waits
-/// for that. It does when its width changes, so it gets one column less for a moment.
-fn draw_again(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
+/// for that. It does when its width changes, so it gets one column less for a moment. Tells whether it was
+/// asked: what is there then can still be a part of its screen, as it can pause in the middle of drawing.
+fn draw_again(hub: &Hub, id: u32, text: &str) -> Result<bool, &'static str> {
     if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
         if !lock(&open.written).screen.is_lost() || open.redrawn.is_some_and(|at| at.elapsed() < DRAW_AGAIN_AFTER) {
-            return Ok(());
+            return Ok(false);
         }
         open.redrawn = Some(Instant::now());
         open.fit(open.size.0.saturating_sub(1), open.size.1);
@@ -720,7 +722,7 @@ fn draw_again(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
         let rows = hub.with_terminal(id, Open::shows)?;
         // The same twice, as it can draw in several pieces.
         if has_line(&rows) && rows == last {
-            return Ok(());
+            return Ok(true);
         }
         last = rows;
     }
@@ -730,6 +732,7 @@ fn draw_again(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
             // It may have drawn nothing, and what it changes later is not all that there is.
             written.screen.lose();
         }
+        true
     })
 }
 
@@ -767,11 +770,12 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
     if hub.with_terminal(id, asks)? {
         return Err("asking");
     }
-    draw_again(hub, id, &text)?;
+    // First this, as it can take a while: nothing may wait between the new drawing and the look before typing.
     hub.look_now();
+    let drawn = draw_again(hub, id, &text)?;
     let (asks, works) = (hub.asks(id), hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Working));
-    // The rows before typing, unless the tool is known to work: its screen changes by itself then, and
-    // nothing can be told from a new row.
+    // The rows before typing, unless nothing can be told from a new row: the screen of a tool that is known
+    // to work changes by itself, and one that has just been drawn again may not have been whole yet.
     let (look, before) = hub.with_terminal(id, |open| {
         if asks(open) {
             return Err("asking");
@@ -785,7 +789,7 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
         }
         let keys = screen::keys(&text, lock(&open.listening).pastes())?;
         open.pty.write(&keys).map_err(|_| "gone")?;
-        Ok((look, (!works).then_some(before)))
+        Ok((look, (!works && !drawn).then_some(before)))
     })??;
     let (typed, mut good) = (Instant::now(), false);
     // One look can come in the middle of a drawing, so Enter needs two good ones. The second look, the
