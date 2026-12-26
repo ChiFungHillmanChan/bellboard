@@ -280,8 +280,9 @@ mod tests {
             // What a program says that runs there.
             let said = std::process::Command::new("/bin/pwd").current_dir(&link).env_remove("PWD").output().unwrap();
             assert_eq!(String::from_utf8_lossy(&said.stdout).trim_end(), name.to_string_lossy());
+            // Windows puts the drive in front of it.
+            assert_eq!(as_reported(Path::new("/not/there")), Path::new("/not/there"), "it is what was typed when nobody can tell");
         }
-        assert_eq!(as_reported(Path::new("/not/there")), Path::new("/not/there"), "it is what was typed when nobody can tell");
     }
 
     #[cfg(target_os = "macos")]
