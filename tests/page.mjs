@@ -357,9 +357,9 @@ try {
     const picked = () => run(`await wait(50); return $$("#settings-body .pref").map((r) => r.querySelector("[aria-pressed=true]").textContent)`);
     assert.deepEqual(await picked(), ["English", "1 s", "Needs me", "Ask me"]);
     assert.ok(await run(`return $$("#settings-body .pref").every((r) => r.querySelector(".small").textContent.length > 10 && r.querySelector("[role=group]").getAttribute("aria-label") === r.querySelector("b").textContent)`), "each has a sentence, and a name for who cannot see it");
-    await strike("Enter", 13);
-    await run(`document.activeElement.click()`);
-    assert.deepEqual((await called("set_settings")).at(-1), { patch: { lang: "zh" } });
+    assert.deepEqual(await run(`return $$("#settings-body [lang]").map((n) => [n.lang, n.textContent])`), [["zh-Hant", "中文"], ["en", "English"]], "each is read with its own voice");
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+    assert.deepEqual(await called("set_settings"), [{ patch: { lang: "zh" } }]);
     assert.deepEqual(await run(`return [document.documentElement.lang, $$("#settings-h")[0].textContent, document.activeElement.textContent]`), ["zh-Hant-HK", "設定", "中文"], "the focus is where it was");
     await run(`$$("#settings-body button").find((b) => b.textContent === "5 秒").click(); $$("#settings-body button").find((b) => b.textContent === "結束程式").click()`);
     assert.deepEqual((await called("set_settings")).slice(-2), [{ patch: { refreshMs: 5000 } }, { patch: { onClose: "quit" } }]);
@@ -369,15 +369,56 @@ try {
     assert.deepEqual(await picked(), ["中文", "5 秒", "等我時", "結束程式"]);
   });
 
-  await scene("what Bellboard may call has a switch and one sentence each", async () => {
+  await scene("what Bellboard may call has one sentence each, and a switch if it can be turned off", async () => {
     await run(`push(); on["settings-asked"]({ payload: "calls" })`);
-    const rows = await run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("[role=switch]").getAttribute("aria-label") === r.querySelector("b").textContent, r.querySelector("[role=switch]").getAttribute("aria-checked"), r.querySelector(".small").textContent])`);
-    assert.deepEqual(rows.map(([named, on]) => [named, on]), [[true, "true"], [true, "true"], ...(process.platform === "darwin" ? [[true, "false"]] : [])]);
-    assert.match(rows[0][2], /github\.com/);
-    for (const word of ["claude auth status", "codex app-server", "agy usage", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][2].includes(word), word);
+    const rows = await run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("[role=switch]")?.getAttribute("aria-label") ?? null, r.querySelector("[role=switch]")?.getAttribute("aria-checked"), r.querySelector("b").textContent, r.querySelector(".small").textContent])`);
+    const mac = process.platform === "darwin";
+    assert.deepEqual(rows.map(([, on]) => on ?? "always"), ["true", "true", ...(mac ? ["false"] : []), "always", ...(mac ? ["always"] : [])]);
+    for (const [label, on, name] of rows) assert.equal(label, on ? name : null, "a switch has the name of its row");
+    assert.match(rows[0][3], /github\.com/);
+    for (const word of ["“claude auth status”", "“codex app-server”", "“agy usage”", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][3].includes(word), word);
+    assert.match(rows.at(mac ? -2 : -1)[3], /30 seconds.*“claude agents --json”.*no switch/);
+    if (mac) assert.match(rows.at(-1)[3], /shell.*no switch/);
+    // A command is one thing to read, so it stays on one line.
+    for (const lang of ["zh", "en"]) for (let width = 560; width < 1300; width += 45) {
+      await resize(width);
+      const lines = await run(`settings.lang = "${lang}"; push(); await wait(20); return $$("#settings-body .command").map((n) => n.getClientRects().length)`);
+      assert.deepEqual(lines, [1, 1, 1, 1], `${lang}, ${width}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
     await click("#settings-body [role=switch]");
     assert.deepEqual(await called("set_settings"), [{ patch: { updates: false } }]);
     assert.equal(await run(`return $$("#settings-body [role=switch]")[0].getAttribute("aria-checked")`), "false");
+  });
+
+  await scene("Settings keeps its lines, with room for every section there can be", async () => {
+    await run(`${accounts} madeAccounts[2].limits = [{ ...limit(10080, 3), models: "Claude and GPT" }, limit(10080, 0)]; push({ id: "A" }); on["settings-asked"]({ payload: "accounts" })`);
+    for (const lang of ["en", "zh"]) for (const width of [560, 760, 1280]) {
+      await resize(width, 480);
+      const at = await run(`settings.lang = "${lang}"; push(); await wait(50);
+        const box = (what) => $$(what).map((n) => n.getBoundingClientRect());
+        const right = (id) => { $$("#settings-nav [data-key=" + id + "]")[0].click(); return Math.round(box("#settings-body .rows")[0].right); };
+        const names = box(".account-limits .line > .small"), bars = box(".account-limits .meter");
+        return { high: new Set(names.map((r) => r.height)).size, over: names.filter((r, i) => r.right > bars[i].left && r.bottom > bars[i].top).length, right: [Math.round(box("#settings-done")[0].right), right("general"), right("accounts")] }`);
+      assert.deepEqual([at.high, at.over], [1, 0], `${lang}, ${width}: the name of a limit is one line`);
+      assert.equal(new Set(at.right).size, 1, `${lang}, ${width}: Done and all cards end at the same place: ${at.right}`);
+    }
+    await run(`const { addSection } = await import("/settings.js"); settings.lang = "en";
+      for (const id of ["agents", "automation", "phone"]) addSection({ id, title: "sections.accounts", draw() {}, mark: () => (id === "phone" ? "Look here" : "") }); push()`);
+    const pills = () => run(`await wait(50); const nav = $$("#settings-nav")[0], all = [...nav.children], box = nav.getBoundingClientRect();
+      const seen = all.filter((n) => { const r = n.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; }).map((n) => n.dataset.key);
+      return { count: all.length, lines: new Set(all.map((n) => n.offsetTop)).size, slides: nav.scrollWidth > nav.clientWidth, seen, titled: $$("#settings-body h3")[0].checkVisibility() }`);
+    assert.deepEqual(await run(`return $$("#settings-nav .marked").map((n) => [n.dataset.key, n.title])`), [["phone", "Look here"]], "a mark says what it is for");
+    const wide = await pills();
+    assert.deepEqual([wide.count, wide.lines, wide.slides, wide.titled], [7, 7, false, true]);
+    await resize(560, 480);
+    for (const id of ["about", "general", "phone"]) {
+      await run(`$$("#settings-done")[0].click(); on["settings-asked"]({ payload: "${id}" })`);
+      const narrow = await pills();
+      assert.deepEqual([narrow.lines, narrow.slides, narrow.titled], [1, true, false], "one line that slides, and it is the title");
+      assert.ok(narrow.seen.includes(id), `${id} is in sight: ${narrow.seen}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("about says how fresh the board is and what it costs", async () => {
@@ -421,7 +462,7 @@ try {
   });
 
   await scene("a terminal that opens does not take the keys from Settings", async () => {
-    await run(`push({ id: "T", job: "t" }); replies.open_here = () => new Promise((done) => { window.finish = () => done(1); }); await bring(0); on["settings-asked"]({ payload: null }); await wait(50); finish(); await wait(200)`);
+    await run(`push({ id: "T", job: "t" }); replies.open_here = () => new Promise((done) => { window.finish = () => done(1); }); await bring(0); on["settings-asked"]({ payload: null }); await wait(50); document.activeElement.blur(); finish(); await wait(200)`); // on a Mac a click on a button leaves the focus nowhere
     await strike("Escape", 27);
     assert.deepEqual([await called("terminal_type"), await run(`return $$("#settings")[0].hidden`)], [[], true]);
   });
@@ -433,7 +474,7 @@ try {
     await run(`await wait(200); push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus()`);
     await strike(",", 188, 2);
     assert.deepEqual([await settingsAt(), await called("terminal_type")], [[true, "general"], []]);
-    assert.equal(await run(`$$("#settings-nav [data-key=calls]")[0].click(); await wait(50); return $$("#settings-body .pref").length`), 2, "there is no menu bar");
+    assert.equal(await run(`$$("#settings-nav [data-key=calls]")[0].click(); await wait(50); return $$("#settings-body .pref").length`), 3, "there is no menu bar, and no shell to ask");
     await send("Emulation.setUserAgentOverride", { userAgent: "" });
   });
 
@@ -521,6 +562,9 @@ try {
     await motion("reduce");
     await run(`push({ id: "A", job: "a" }); await wait(50); push({ id: "A", job: "a", status: "waiting" })`);
     assert.deepEqual(await moves(), [], "not for someone who wants less motion");
+    await run(`push({ id: "A", job: "a", subagentTotal: 1 }); on["settings-asked"]({ payload: "calls" }); await wait(50)`);
+    const turns = () => run(`return [getComputedStyle($$(".switch i")[0]).transitionDuration, ($$("#settings-done")[0].click(), getComputedStyle($$(".subs-toggle")[0], "::before").transitionDuration)]`);
+    assert.deepEqual(await turns(), ["0s", "0s"], "nor do a switch and an arrow turn slowly");
     await motion("no-preference");
     // Programs can ask for a cursor that blinks, in two ways.
     await run(`push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus(); show(0, "\\u001b[?12h\\u001b[1 qhello")`);

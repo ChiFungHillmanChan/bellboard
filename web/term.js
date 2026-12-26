@@ -2,6 +2,7 @@
 // on the Rust side; here are only its picture and its keys.
 import { $, el } from "./dom.js";
 import { menuOf, promptHas, screenHas } from "./format.js";
+import { settingsOpen } from "./settings.js";
 
 const { invoke, Channel } = window.__TAURI__.core;
 const mac = navigator.userAgent.includes("Macintosh");
@@ -75,7 +76,7 @@ export function showTerminal(id) {
   if (id !== null) requestAnimationFrame(() => {
     fit();
     // What is being typed in a search must not go to an agent, nor a key that is meant for Settings.
-    if (shown === id && !document.activeElement?.matches("input, select, #settings *")) terminals.get(id)?.term.focus();
+    if (shown === id && !settingsOpen() && !document.activeElement?.matches("input, select")) terminals.get(id)?.term.focus();
   });
 }
 

@@ -13,8 +13,8 @@ let ctx = null; // as the page was last drawn
 /** `title`: a key of i18n.js. `draw(root, ctx)`: called when the section is shown and each time the
  *  page is drawn while it is. `root` is always the same node, empty at first; what is in it has to be
  *  updated in place, or a button would be replaced under the mouse. `ctx` is made in app.js.
- *  `mark(ctx)`: whether something in it wants to be seen. */
-export function addSection({ id, title, draw, mark = () => false }) {
+ *  `mark(ctx)`: what in it wants to be seen, in a few words, or an empty string. */
+export function addSection({ id, title, draw, mark = () => "" }) {
   const [heading, root] = [el("h3"), el("div", "section")];
   sections.push({ id, title, draw, mark, heading, root, node: el("section", "", heading, root) });
   sections.sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
@@ -34,6 +34,7 @@ export function openSettings(id) {
   chosen = sections.find((s) => s.id === id) ?? chosen ?? sections[0];
   show(true);
   drawSettings(ctx);
+  reveal();
   $("settings-h").focus();
 }
 
@@ -43,16 +44,19 @@ export function closeSettings() {
   $("open-settings").focus();
 }
 
+/** In a narrow window the list is one line that slides. In its middle the chosen one has its neighbours beside it. */
+const reveal = () => $("settings-nav").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "center" });
+
 export function drawSettings(next) {
   ctx = next;
   if (!settingsOpen() || !ctx?.state) return;
-  const create = (s) => button("", () => { chosen = s; drawSettings(ctx); });
+  const create = (s) => button("", () => { chosen = s; drawSettings(ctx); reveal(); });
   sync($("settings-nav"), sections, (s) => s.id, create, (node, s) => {
     put(node, ctx.t(s.title));
     if (s === chosen) node.setAttribute("aria-current", "true");
     else node.removeAttribute("aria-current");
-    node.classList.toggle("marked", s.mark(ctx));
-    node.title = s.mark(ctx) ? $("open-settings").title : "";
+    node.title = s.mark(ctx);
+    node.classList.toggle("marked", Boolean(node.title));
   });
   if ($("settings-body").firstChild !== chosen.node) {
     $("settings-body").replaceChildren(chosen.node);
@@ -65,13 +69,19 @@ export function drawSettings(next) {
 // ---- what a section is made of. Each of these gives a node with an `update`, which takes the same
 // things again, any of them, and changes only what is different.
 
-/** One setting: its name and one plain sentence on the left, its control on the right. */
+/** A sentence in which each command, which is what stands in quotation marks, stays on one line. */
+function say(node, text) {
+  if (node.textContent === text) return;
+  node.replaceChildren(...text.split(/(“.+?”|「.+?」)/).map((part, i) => (i % 2 ? el("span", "command", part) : part)));
+}
+
+/** One setting: its name and one plain sentence on the left, its control, if it has one, on the right. */
 export function row(props) {
   const [name, sentence, place] = [el("b"), el("p", "small"), el("div", "control")];
   const node = el("div", "pref", el("div", "", name, sentence), place);
   node.update = ({ label, hint, control }) => {
     if (label !== undefined) put(name, label);
-    if (hint !== undefined) put(sentence, hint);
+    if (hint !== undefined) say(sentence, hint);
     if (control && control !== node.control) place.replaceChildren(node.control = control);
     // For who cannot see that they stand side by side.
     if (node.control?.getAttribute("role") === "group") node.control.setAttribute("aria-label", name.textContent);
@@ -80,15 +90,16 @@ export function row(props) {
   return node;
 }
 
-/** One of a few. `options`: pairs of a value and its words. */
+/** One of a few. `options`: for each its value, its words, and their language if that is always the same. */
 export function choice(props) {
   const node = el("div", "seg");
   node.setAttribute("role", "group");
   let now = { options: [] };
   node.update = (props) => {
     now = { ...now, ...props };
-    sync(node, now.options, ([value]) => String(value), ([value]) => button("", () => now.onPick(value)), (one, [value, label]) => {
+    sync(node, now.options, ([value]) => String(value), ([value]) => button("", () => now.onPick(value)), (one, [value, label, lang]) => {
       put(one, label);
+      if (lang) one.lang = lang;
       one.setAttribute("aria-pressed", String(value === now.value));
     });
   };
@@ -121,7 +132,7 @@ function parts(root, make) {
 
 /** What there is to choose from. A setting that is not here is on or off. */
 const OPTIONS = {
-  lang: () => [["zh", "中文"], ["en", "English"]],
+  lang: () => [["zh", "中文", "zh-Hant"], ["en", "English", "en"]],
   refreshMs: (t) => [1000, 5000].map((ms) => [ms, t("seconds", ms / 1000)]),
   notify: (t) => ["off", "waiting", "all"].map((value) => [value, t(`notify.${value}`)]),
   onClose: (t) => ["ask", "stay", "quit"].map((value) => [value, t(`close.${value}`)]),
@@ -149,21 +160,27 @@ addSection({
   },
 });
 
+/** Everything that the app asks of other programs or of the internet by itself. What is new there has
+ *  to be here too. */
 addSection({
   id: "calls",
   title: "sections.calls",
   draw(root, ctx) {
-    const [about, rows] = parts(root, () => [el("p", "small"), el("div", "rows")]);
-    const mac = document.documentElement.classList.contains("mac"); // only there a menu bar can show it
+    const [about, rows, needed] = parts(root, () => [el("p", "small"), el("div", "rows"), el("div", "rows")]);
+    const mac = document.documentElement.classList.contains("mac"); // only there a menu bar can show it, and a shell is asked
     put(about, ctx.t("local"));
     drawOwn(rows, ["updates", "usage", ...(mac ? ["barUsage"] : [])], ctx);
+    // The board does not work without these, so they have no switch.
+    sync(needed, ["agents", ...(mac ? ["shell"] : [])], (id) => id, () => row({}), (node, id) => {
+      node.update({ label: ctx.t(`needed.${id}.name`), hint: ctx.t(`needed.${id}.hint`) });
+    });
   },
 });
 
 addSection({
   id: "about",
   title: "sections.about",
-  mark: ({ newer }) => Boolean(newer),
+  mark: ({ newer, t }) => (newer ? t("update.to", newer.version) : ""),
   draw(root, { t, span, beat, version, newer, update }) {
     const [rows] = parts(root, () => {
       const list = el("div", "rows", row({ control: button("btn go", () => ctx.update()) }), row({}), row({}));
