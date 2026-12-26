@@ -1,10 +1,11 @@
 // Measures what the app costs while nothing happens: the CPU time and the memory of its own process
 // and of the WebKit processes that draw its page, on the demo home. macOS only.
 //   cargo build --release --locked -p bellboard
-//   node tests/cost.mjs [--app <binary>] [--case front|hidden|busy|busy-shown|flood] [--seconds 30] [--check]
+//   node tests/cost.mjs [--app <binary>] [--case front|hidden|busy|busy-shown|flood|flood-lines] [--seconds 30] [--check]
 // The two busy cases open six agents in the window that write 100 lines a second each: with none of
-// them on the screen, and with one. `flood` measures something else: a plain terminal on the screen in which
-// a program writes 80 MB as fast as it can.
+// them on the screen, and with one. The floods measure something else: a plain terminal on the screen in which
+// a program writes as fast as it can, 80 MB of long lines or 2 MB of short ones. A terminal gives short lines to the
+// app in very small pieces, and each piece costs the page something.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -18,14 +19,15 @@ if (process.platform !== "darwin") {
 }
 
 /** The most that `--check` allows, in percent of one core of an Apple-silicon laptop. What agents write
- *  costs the app something, as it has to read it. The page pays only for what is on the screen. For the flood it
+ *  costs the app something, as it has to read it. The page pays only for what is on the screen. For a flood it
  *  is the most memory of the page in MB, and how many seconds after the last byte the page has drawn it.
- *  PROVISIONAL: the two numbers of the flood are guesses, not measured. They are to be about 1.5 times the worst of
- *  three runs on a quiet computer. */
-const BUDGETS = { front: { app: 1.5, page: 1.5, GPU: 1 }, hidden: { total: 1 }, busy: { page: 1.5, GPU: 1 }, "busy-shown": {}, flood: { memory: 600, drawn: 5 } };
+ *  PROVISIONAL: the numbers of both floods are guesses, not measured. They are to be about 1.5 times the worst of
+ *  three runs on a quiet computer, each of its own case. */
+const BUDGETS = { front: { app: 1.5, page: 1.5, GPU: 1 }, hidden: { total: 1 }, busy: { page: 1.5, GPU: 1 }, "busy-shown": {}, flood: { memory: 600, drawn: 5 }, "flood-lines": { memory: 600, drawn: 5 } };
 const POURING = 6;
-/** What the user's shell is in the case `flood`. It writes 80 MB of lines and asks where the cursor is: the page
- *  answers once it has drawn them. Then a program writes without an end until Ctrl+C, and it asks again. */
+/** What the user's shell is in a flood, whose case it gets as its argument. It has a program write all that and asks
+ *  where the cursor is: the page answers once it has drawn it. Then a program writes without an end until Ctrl+C,
+ *  and it asks again. */
 const FLOOD = `import { spawn, spawnSync } from "node:child_process";
 import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,8 +46,10 @@ const asks = async (since) => {
   return Promise.race([answer, wait(30_000).then(() => null)]);
 };
 while (!existsSync(file("go"))) await wait(100);
-const said = { size: process.stdout.getWindowSize() }, began = performance.now(), line = "0123456789".repeat(7);
-await runs("yes " + line + " | head -c 80000000");
+const long = "yes " + "0123456789".repeat(7);
+const [writes, writesOn] = process.argv[2] === "flood-lines" ? ["seq 1 300000", "seq 1 900000000"] : [long + " | head -c 80000000", long];
+const said = { size: process.stdout.getWindowSize() }, began = performance.now();
+await runs(writes);
 said.wrote = (performance.now() - began) / 1000;
 said.drawn = await asks(performance.now());
 // The key as the terminal gets it from the app.
@@ -53,7 +57,7 @@ setTimeout(() => {
   stopped = performance.now();
   spawnSync("perl", ["-e", 'my $key = "\\\\x03"; ioctl(STDIN, 0x80017472, $key) or die $!'], inherit);
 }, 2000);
-await runs("exec yes " + line);
+await runs("exec " + writesOn);
 said.stopped = await asks(stopped);
 said.byApp = byApp;
 writeFileSync(file("said.new"), JSON.stringify(said));
@@ -109,12 +113,13 @@ if (busy) {
   Object.assign(env, { DEMO_POUR: "100", BELLBOARD_OPEN: join(data, "open.json") });
   writeFileSync(env.BELLBOARD_OPEN, JSON.stringify(list));
 }
-if (options.case === "flood") {
+const floods = options.case.startsWith("flood");
+if (floods) {
   Object.assign(env, { SHELL: join(data, "zsh"), BELLBOARD_OPEN: join(data, "open.json") });
   writeFileSync(env.BELLBOARD_OPEN, JSON.stringify([{ what: { shell: { folder: join(demo, "work", "shop") } }, show: true }]));
   writeFileSync(join(data, "flood.mjs"), FLOOD);
   // The app also asks the shell for the PATH.
-  writeFileSync(env.SHELL, `#!/bin/sh\n[ "$*" = -il ] && exec "${process.execPath}" "${join(data, "flood.mjs")}"\nshift\nexec /bin/sh -c "$@"\n`, { mode: 0o755 });
+  writeFileSync(env.SHELL, `#!/bin/sh\n[ "$*" = -il ] && exec "${process.execPath}" "${join(data, "flood.mjs")}" ${options.case}\nshift\nexec /bin/sh -c "$@"\n`, { mode: 0o755 });
 }
 const allPour = () => assert.equal(ps("-axo", "command=").filter((line) => line.includes(join(demo, "pour.mjs"))).length, busy ? POURING : 0, "agents that write");
 const before = new Set(webkit().map((p) => p.pid));
@@ -160,16 +165,19 @@ async function flood() {
   const { size, wrote, drawn, stopped, byApp } = JSON.parse(readFileSync(join(data, "said.json"), "utf8"));
   const after = (seconds) => (seconds === null ? "no answer in 30 s" : `${seconds.toFixed(2)} s`);
   assert.notDeepEqual(size, [100, 30], "the terminal never was on the screen");
-  assert.ok(!byApp, "nobody saw the window for a while, so the page did not draw all of it: measure again");
-  console.log(`flood, 80 MB in a terminal of ${size.join(" x ")}`);
+  // It cannot be told from here which of the two it was.
+  assert.ok(!byApp, "the app has answered, as no page showed the terminal. Either nobody saw the window for a while: then measure again. Or the page was given up, as it was too slow and said nothing for 3 s: then this has failed");
+  console.log(`${options.case}, ${options.case === "flood" ? "80 MB of long lines" : "2 MB of short lines"} in a terminal of ${size.join(" x ")}`);
   parts.forEach(({ name }, i) => console.log(`  ${name.padEnd(9)}${String(before[i]).padStart(6)} MB before, ${most[i]} MB at the most`));
   console.log(`  written in ${wrote.toFixed(2)} s, and all of it drawn after that: ${after(drawn)}`);
   console.log(`  all drawn after Ctrl+C: ${after(stopped)}`);
   console.log(`  provisional limits, not measured yet: page ${budget.memory} MB, drawn after ${budget.drawn} s`);
-  return { memory: most[parts.findIndex(({ name }) => name === "page")], drawn: drawn ?? Infinity };
+  // Whatever the limits are: a terminal that does not answer is dead, or as good as that.
+  assert.ok(drawn !== null && stopped !== null, `no answer ${drawn === null ? "when all was written" : "after Ctrl+C"}`);
+  return { memory: most[parts.findIndex(({ name }) => name === "page")], drawn };
 }
 
-const used = options.case === "flood" ? await flood() : await costs();
+const used = floods ? await flood() : await costs();
 const over = Object.keys(budget).filter((name) => used[name] > budget[name]);
 for (const name of over) console.log(`over the budget: ${name} ${used[name].toFixed(2)}, and ${budget[name]} is the most`);
 if (unseen) console.log("the screen is locked, so the page and the GPU had nothing to draw: this proves nothing about a window in front");
