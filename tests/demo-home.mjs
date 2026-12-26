@@ -2,6 +2,7 @@
 //   node tests/demo-home.mjs            prints the folder
 //   CLAUDE_CONFIG_DIR=<folder> BELLBOARD_CLAUDE=<folder>/fake-claude BELLBOARD_DATA_DIR=<folder>/data cargo run -p bellboard
 //   On Windows the program is <folder>\\fake-claude.cmd.
+//   DEMO_POUR=100 on top of that (not on Windows): an agent that is opened in the window writes 100 lines a second.
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,7 +59,21 @@ const background = [{ id: "bg", sessionId: "bg-1", state: "blocked", kind: "back
 writeFileSync(join(base, "background.json"), JSON.stringify(background));
 if (process.platform === "win32") writeFileSync(join(base, "fake-claude.cmd"), '@type "%~dp0background.json"\r\n');
 else {
-  writeFileSync(join(base, "fake-claude"), '#!/bin/sh\ncat "$(dirname "$0")/background.json"\n');
+  // Opened as an agent it has no word of its own first, only settings for the session, or nothing.
+  writeFileSync(join(base, "fake-claude"), `#!/bin/sh
+here="$(dirname "$0")"
+case "$DEMO_POUR:$1" in [1-9]*:--* | [1-9]*:) exec "${process.execPath}" "$here/pour.mjs" ;; esac
+cat "$here/background.json"
+`);
   chmodSync(join(base, "fake-claude"), 0o755);
+  writeFileSync(join(base, "pour.mjs"), `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+const { pid } = process, now = Date.now();
+writeFileSync(join(import.meta.dirname, "sessions", pid + ".json"), JSON.stringify({ pid, sessionId: "demo-pour-" + pid, name: "a long build", cwd: process.cwd(), kind: "interactive", status: "busy", startedAt: now, updatedAt: now }));
+let line = 0;
+setInterval(() => {
+  for (const due = ((Date.now() - now) * process.env.DEMO_POUR) / 1000; line < due; line++) console.log(line + " \\x1b[32mok\\x1b[0m src/part-" + (line % 97) + ".ts is built");
+}, 1000 / process.env.DEMO_POUR);
+`);
 }
 console.log(base);

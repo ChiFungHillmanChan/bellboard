@@ -1,7 +1,9 @@
 // Measures what the app costs while nothing happens: the CPU time and the memory of its own process
 // and of the WebKit processes that draw its page, on the demo home. macOS only.
 //   cargo build --release --locked -p bellboard
-//   node tests/cost.mjs [--app <binary>] [--case front|hidden] [--seconds 30] [--check]
+//   node tests/cost.mjs [--app <binary>] [--case front|hidden|busy|busy-shown] [--seconds 30] [--check]
+// The two busy cases open six agents in the window that write 100 lines a second each: with none of
+// them on the screen, and with one.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -14,8 +16,10 @@ if (process.platform !== "darwin") {
   process.exit(0);
 }
 
-/** The most that `--check` allows, in percent of one core of an Apple-silicon laptop. */
-const BUDGETS = { front: { app: 1.5, page: 1.5, GPU: 1 }, hidden: { total: 1 } };
+/** The most that `--check` allows, in percent of one core of an Apple-silicon laptop. What agents write
+ *  costs the app something, as it has to read it. The page pays only for what is on the screen. */
+const BUDGETS = { front: { app: 1.5, page: 1.5, GPU: 1 }, hidden: { total: 1 }, busy: { page: 1.5, GPU: 1 }, "busy-shown": {} };
+const POURING = 6;
 const { values: options } = parseArgs({
   options: {
     app: { type: "string", default: join(import.meta.dirname, "..", "target", "release", "bellboard") },
@@ -58,11 +62,20 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => p
 writeFileSync(join(data, "settings.json"), '{"notify":"off","updates":false,"usage":false,"onClose":"quit"}');
 const env = { ...process.env, HOME: demo, CLAUDE_CONFIG_DIR: demo, CODEX_HOME: join(demo, "codex-none"), BELLBOARD_CLAUDE: join(demo, "fake-claude"), BELLBOARD_DATA_DIR: data };
 if (options.case === "hidden") env.BELLBOARD_HIDDEN = "1";
+const busy = options.case.startsWith("busy");
+if (busy) {
+  const what = { new: { tool: "claude", folder: join(demo, "work", "shop") } };
+  const list = Array.from({ length: POURING }, (_, i) => ({ what, show: i === 0 && options.case === "busy-shown" }));
+  Object.assign(env, { DEMO_POUR: "100", BELLBOARD_OPEN: join(data, "open.json") });
+  writeFileSync(env.BELLBOARD_OPEN, JSON.stringify(list));
+}
+const allPour = () => assert.equal(ps("-axo", "command=").filter((line) => line.includes(join(demo, "pour.mjs"))).length, busy ? POURING : 0, "agents that write");
 const before = new Set(webkit().map((p) => p.pid));
 app = spawn(options.app, { env, stdio: "ignore" });
 await new Promise((done, fail) => app.once("spawn", done).once("error", fail));
 await wait(15_000);
 assert.ok(app.exitCode === null && app.signalCode === null, "the app did not stay open");
+allPour();
 
 const names = { WebContent: "page", Networking: "network" };
 const parts = [{ pid: app.pid, name: "app" }, ...webkit().filter((p) => !before.has(p.pid)).map((p) => ({ ...p, name: names[p.name] ?? p.name }))];
@@ -72,6 +85,7 @@ const from = performance.now();
 await wait(seconds * 1000);
 const second = parts.map(read);
 const passed = (performance.now() - from) / 1000;
+allPour();
 
 const used = { total: 0 };
 console.log(`${options.case}, ${seconds} s, percent of one core`);
