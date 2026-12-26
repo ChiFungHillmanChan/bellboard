@@ -624,7 +624,8 @@ try {
   });
 
   await scene("a terminal of the app gets the size of the window once it is seen, and is found again by a new page", async () => {
-    await run(`openedByApp(1); push({ id: "A", terminal: 1 })`);
+    // An older WebKit has no such canvas, and cannot measure a character that is out of sight.
+    await run(`delete window.OffscreenCanvas; openedByApp(1); push({ id: "A", terminal: 1 })`);
     assert.deepEqual(await called("terminal_size"), []);
     await choose(0);
     const { id, cols, rows } = await until(async () => { const [size] = await called("terminal_size"); assert.ok(size); return size; });
