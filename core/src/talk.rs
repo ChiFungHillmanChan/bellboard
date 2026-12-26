@@ -27,24 +27,25 @@ pub struct Turn {
 }
 
 pub fn read_talk(tool: &str, path: &Path) -> Vec<Turn> {
-    read_turns(tool, path, |entry| entry["isSidechain"] != true)
+    read_turns(tool, path, false)
 }
 
-/// The same for the own file of a subagent. Claude Code marks every line in it as beside the session, which
-/// in the file of a session means that somebody else said it.
+/// The same for the own file of a subagent.
 pub fn read_sub_talk(tool: &str, path: &Path) -> Vec<Turn> {
-    read_turns(tool, path, |_| true)
+    read_turns(tool, path, true)
 }
 
-fn read_turns(tool: &str, path: &Path, belongs: fn(&Value) -> bool) -> Vec<Turn> {
-    let read = match tool {
-        CLAUDE => claude,
+fn read_turns(tool: &str, path: &Path, of_sub: bool) -> Vec<Turn> {
+    let read: fn(&Value) -> Vec<(Who, String)> = match tool {
+        // Every line in the file of a subagent has this mark. In that of a session somebody else said it.
+        CLAUDE if of_sub => |entry| claude(entry, told),
+        CLAUDE => |entry| if entry["isSidechain"] == true { vec![] } else { claude(entry, typed) },
         CODEX => codex,
         ANTIGRAVITY => antigravity,
         _ => return vec![],
     };
     let mut turns: Vec<Turn> = vec![];
-    for entry in last_entries(path, SPAN).into_iter().filter(belongs) {
+    for entry in last_entries(path, SPAN) {
         let at = time_ms(&entry["timestamp"]).or(time_ms(&entry["created_at"]));
         for (who, text) in read(&entry) {
             let text: String = text.trim().chars().take(MAX_TEXT).collect();
@@ -57,19 +58,47 @@ fn read_turns(tool: &str, path: &Path, belongs: fn(&Value) -> bool) -> Vec<Turn>
     turns.split_off(turns.len().saturating_sub(MAX_TURNS))
 }
 
-fn claude(entry: &Value) -> Vec<(Who, String)> {
+/// Text in angle brackets was put there by Claude Code, not typed.
+fn typed(text: &str) -> Vec<&str> {
+    if text.trim_start().starts_with('<') { vec![] } else { vec![text] }
+}
+
+/// What a subagent was told. A message to one that has a name stands in a wrapper, and several can stand in one
+/// text. What is inside was written for the agent, whatever it begins with. The wrapper says who sent it; that
+/// is not part of what was said.
+fn told(text: &str) -> Vec<&str> {
+    let (mut said, mut rest) = (vec![], text);
+    while let Some((before, inside, after)) = unwrapped(rest) {
+        said.extend(typed(before));
+        said.push(inside);
+        rest = after;
+    }
+    said.extend(typed(rest));
+    said
+}
+
+/// The first wrapper in a text: what stands before it, inside, and after it.
+fn unwrapped(text: &str) -> Option<(&str, &str, &str)> {
+    let (before, rest) = text.split_once("<teammate-message teammate_id=")?;
+    let (whole, after) = rest.split_once("</teammate-message>")?;
+    // The tag has a line of its own, and its attributes can hold ">" and quotes.
+    let line = whole.lines().next()?;
+    let end = if line.ends_with("\">") { line.len() } else { line.find("\">")? + 2 };
+    Some((before, &whole[end..], after))
+}
+
+/// `said`: what of a text to the agent belongs to the conversation.
+fn claude(entry: &Value, said: fn(&str) -> Vec<&str>) -> Vec<(Who, String)> {
     let content = &entry["message"]["content"];
     if entry["isMeta"] == true || entry["isCompactSummary"] == true {
         return vec![];
     }
     let blocks = content.as_array().into_iter().flatten();
-    let text = |b: &Value| b["text"].as_str().unwrap_or("").to_string();
     match entry["type"].as_str() {
-        // Text in angle brackets was put there by Claude Code, not typed.
-        Some("user") => content.as_str().map(str::to_string).into_iter().chain(blocks.map(text)).filter(|t| !t.trim_start().starts_with('<')).map(|t| (Who::You, t)).collect(),
+        Some("user") => content.as_str().into_iter().chain(blocks.filter_map(|b| b["text"].as_str())).flat_map(said).map(|t| (Who::You, t.to_string())).collect(),
         Some("assistant") => blocks
             .filter_map(|b| match b["type"].as_str()? {
-                "text" => Some((Who::Agent, text(b))),
+                "text" => Some((Who::Agent, b["text"].as_str().unwrap_or("").to_string())),
                 "tool_use" => {
                     let name = b["name"].as_str().unwrap_or("");
                     Some((Who::Tool, format!("{name}  {}", tool_summary(name, &b["input"]))))
@@ -141,6 +170,33 @@ mod tests {
         let turns: Vec<_> = read_sub_talk(CLAUDE, &path).into_iter().map(|t| (t.who, t.text)).collect();
         assert_eq!(turns, [(Who::You, "look for it".into()), (Who::Tool, "Read  /a.ts".into()), (Who::Agent, "Found it.".into())]);
         assert_eq!(read_talk(CLAUDE, &path), [], "in a session's file such a line is a subagent's");
+    }
+
+    #[test]
+    fn what_an_agent_with_a_name_was_asked_is_shown_without_its_wrapper() {
+        let home = FakeHome::new();
+        let t = home.transcript("/w", "s", &[]);
+        let said = |text: &str| {
+            let turns = read_sub_talk(CLAUDE, &home.subagent(&t, "abc", None, &[user_text(text)]));
+            assert!(turns.iter().all(|t| t.who == Who::You), "nobody else has said it: {turns:?}");
+            turns.into_iter().map(|t| t.text).collect::<Vec<_>>()
+        };
+        let wrapped = |more: &str, text: &str| format!("<teammate-message teammate_id=\"boss\"{more}>\n{text}\n</teammate-message>");
+        assert_eq!(said(&wrapped("", "look for it\n\nin a.ts")), ["look for it\n\nin a.ts"]);
+        assert_eq!(said(&wrapped(" color=\"blue\" summary=\"from a -> b\"", "go")), ["go"]);
+        assert_eq!(said(&wrapped(" summary=\"a 5\" > 3\" screen\"", "go")), ["go"], "an odd number of quotes");
+        assert_eq!(said("<teammate-message teammate_id=\"boss\">go</teammate-message>"), ["go"], "on one line");
+        // Several in one text, with words and a reminder around them. What is inside was written for the agent,
+        // whatever it begins with.
+        let many = ["Two of them:", &wrapped("", "one"), "<system-reminder>\nnot this\n</system-reminder>", &wrapped("", "<b>two</b> & more"), &wrapped("", "three"), "That is all."].join("\n");
+        assert_eq!(said(&many), ["Two of them:", "one", "<b>two</b> & more", "three", "That is all."]);
+        assert_eq!(said(&format!("{} {}", wrapped("", "one"), wrapped("", "two"))), ["one", "two"]);
+        // What only looks like it.
+        assert_eq!(said("Take the text out of <teammate-message …> and </teammate-message>."), ["Take the text out of <teammate-message …> and </teammate-message>."]);
+        for other in ["<system-reminder>\nnot this\n</system-reminder>", "<teammate-messages>x</teammate-messages>", "<teammate-message teammate_id=\"boss", "<teammate-message teammate_id=\"boss\">\n\n</teammate-message>"] {
+            assert_eq!(said(other), [""; 0], "{other}");
+        }
+        assert_eq!(seen(CLAUDE, &[user_text(&wrapped("", "go"))]), [], "a session is read as before");
     }
 
     #[test]

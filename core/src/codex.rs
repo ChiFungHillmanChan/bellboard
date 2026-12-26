@@ -538,6 +538,9 @@ mod tests {
         let docs = codex.record("s2", 3, "/w/shop", child("docs"), &[event("task_complete")]);
         let s = &codex.see(&[process(7, 0, "/w/shop")], now())[0];
         assert_eq!(s.subagents[1].record.as_ref(), Some(&docs), "it stands among the records of the sessions");
+        let sent = serde_json::to_value(s).unwrap();
+        assert_eq!((&sent["subagents"][1]["description"], &sent["subagents"][1]["record"], &sent["record"]), (&json!("docs"), &Value::Null, &Value::Null), "the page gets no path of a file");
+        assert!(!sent["subagents"].to_string().contains("jsonl"), "under no other name either: {sent}");
         assert_eq!((s.session_id.as_deref(), s.subagent_total, s.subagent_running), (Some("main"), 2, 1));
         let seen: Vec<_> = s.subagents.iter().map(|a| (a.description.as_str(), a.state)).collect();
         assert_eq!(seen, [("tests", SubagentState::Running), ("docs", SubagentState::Finished)]);
