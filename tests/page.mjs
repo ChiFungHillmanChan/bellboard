@@ -18,12 +18,30 @@ if (shots) mkdirSync(shots, { recursive: true });
 
 // `calls`: what the page asked of the Rust side. `replies`: what that answers.
 const stub = `
-window.calls = []; window.on = {}; window.replies = {}; window.channels = [];
-class Channel { constructor() { channels.push(this); } }
+window.calls = []; window.on = {}; window.replies = {};
+class Channel { onmessage = () => {}; }
 window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }, core: { Channel, invoke: (command, args) => {
   if (command !== "talk") calls.push([command, JSON.parse(JSON.stringify({ ...args, output: undefined }))]);
-  return replies[command] ? replies[command](args) : Promise.resolve(command === "get_state" ? [null, null] : null);
+  const reply = replies[command] ? replies[command](args) : Promise.resolve(command === "get_state" ? [null, null] : null);
+  if (command === "open_here") reply.then((id) => { pages[id] = args.output; }, () => {});
+  return reply;
 } } };
+// The terminals of the app: what each has written, and the channel of the page that shows it.
+const written = {}, pages = {};
+const bytes = (text) => new TextEncoder().encode(text);
+/** The program in the terminal with the number i + 1 writes this. */
+const show = (i, text) => {
+  const more = text.replaceAll("\\n", "\\r\\n");
+  written[i + 1] = (written[i + 1] ?? "") + more;
+  pages[i + 1]?.onmessage(bytes(more));
+};
+replies.terminal_attach = async ({ id, output }) => { pages[id] = output; output.onmessage(bytes(written[id] ?? "")); };
+replies.terminal_detach = async ({ id }) => { delete pages[id]; };
+replies.terminals = async () => JSON.parse(sessionStorage.getItem("terminals")) ?? [];
+/** A terminal that the app opens by itself. */
+const openedByApp = (id) => on["terminal-opened"]({ payload: { id, key: null, tool: "claude", folder: "/w/shop", cols: 100, rows: 30 } });
+/** What the terminal on the screen shows. */
+const screenText = () => $$(".term").find((n) => n.checkVisibility())?.querySelector(".xterm-rows").textContent.trim(); // the cursor is a space
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
 let look = {}; // what the beat says about the window
 let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false };
@@ -37,7 +55,6 @@ const push = (...list) => {
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const $$ = (what) => [...document.querySelectorAll(what)];
-const show = (i, text) => channels[i].onmessage(new TextEncoder().encode(text.replaceAll("\\n", "\\r\\n")));
 let made = 0;
 replies.open_here = async () => ++made;
 /** Shows a session in a terminal of this window. */
@@ -559,6 +576,126 @@ try {
     await until(async () => assert.notEqual((await text())[1], state, "the seconds count again"));
     await run(`on["settings-asked"]({ payload: "about" }); await wait(50); look = { visible: false, front: false }; beat(); await wait(50); changes = 0; push(); await wait(2200)`);
     assert.equal(await run(`return changes`), 0, "Settings stands still as well");
+  });
+
+  const attachings = () => run(`return calls.filter(([c]) => /^terminal_(at|de)tach$/.test(c)).map(([c, { id }]) => c.slice(9) + " " + id).sort()`);
+  /** These terminals, and no others, were attached and detached since the last time. */
+  const moved = async (expected, why) => {
+    if (!expected.length) await run(`await wait(200)`);
+    await until(async () => assert.deepEqual(await attachings(), expected, why));
+    await run(`calls.length = 0`);
+  };
+  const onScreen = (text, why) => until(async () => assert.equal(await run(`return screenText()`), text, why));
+  const choose = (i) => run(`$$(".row .name")[${i}].click()`);
+
+  await scene("only the terminal on the screen is attached, and it shows everything once", async () => {
+    await until(async () => assert.equal((await called("terminals")).length, 1, "the page asks what there is"));
+    await run(`openedByApp(1); openedByApp(2); show(0, "a1-"); show(1, "b1-"); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await moved([], "made, and not attached");
+    assert.equal(await run(`return $$(".term").length`), 2);
+    await choose(0);
+    await moved(["attach 1"]);
+    await run(`show(0, "a2-")`);
+    await onScreen("a1-a2-");
+    await choose(1);
+    await moved(["attach 2", "detach 1"]);
+    await onScreen("b1-");
+    await run(`show(0, "a3-")`);
+    await choose(0);
+    await moved(["attach 1", "detach 2"]);
+    await onScreen("a1-a2-a3-", "also what it wrote while nobody looked, and nothing twice");
+    await run(`look = { visible: false, front: false }; beat()`);
+    await moved(["detach 1"], "nobody sees the window");
+    await run(`show(0, "a4-"); beat()`);
+    await moved([]);
+    await onScreen("a1-a2-a3-");
+    await run(`look = { visible: true, front: false }; beat()`);
+    await moved(["attach 1"]);
+    await onScreen("a1-a2-a3-a4-");
+    await run(`on["settings-asked"]({ payload: null })`);
+    await moved([], "beside Settings it can be seen");
+    await resize(700);
+    await moved(["detach 1"], "in a narrow window Settings covers it");
+    await click("#settings-done");
+    await moved(["attach 1"]);
+    await run(`$$("#side-close")[0].click()`);
+    await moved(["detach 1"]);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("a terminal of the app gets the size of the window once it is seen, and is found again by a new page", async () => {
+    await run(`openedByApp(1); push({ id: "A", terminal: 1 })`);
+    assert.deepEqual(await called("terminal_size"), []);
+    await choose(0);
+    const { id, cols, rows } = await until(async () => { const [size] = await called("terminal_size"); assert.ok(size); return size; });
+    assert.ok(id === 1 && cols !== 100 && rows !== 30, `${cols} x ${rows}`);
+    await run(`sessionStorage.setItem("terminals", JSON.stringify([{ id: 3, key: "claude:A", tool: "claude", folder: "/w/shop", cols: 90, rows: 20 }])); window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`), "the page is there again"));
+    await until(async () => assert.equal(await run(`return $$(".term").length`), 1));
+    await run(`show(2, "still-here"); push({ id: "A", terminal: 3 })`);
+    await choose(0);
+    await onScreen("still-here");
+    await run(`sessionStorage.clear()`);
+  });
+
+  await scene("what a tool asked its terminal before is not answered again, and a key is never lost", async () => {
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const typed = async () => (await called("terminal_type")).map((c) => c.text);
+    await run(`openedByApp(1); show(0, "\\u001b[6n\\u001b[chello"); push({ id: "A", terminal: 1 })`);
+    await choose(0);
+    await onScreen("hello");
+    assert.deepEqual(await typed(), [], "the tool would take a late answer for keys");
+    await run(`show(0, "\\u001b[6n")`);
+    await until(async () => assert.deepEqual(await typed(), ["\u001b[1;6R"], "now it waits for the answer"));
+    // The user types while the picture is still on its way.
+    await run(`openedByApp(2); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 });
+      replies.terminal_attach = async ({ output }) => { window.finish = () => output.onmessage(bytes("\\u001b[?1004h\\u001b[cready")); }; calls.length = 0`);
+    await choose(1);
+    await until(async () => assert.ok(await run(`return document.activeElement === $$(".term")[1].querySelector("textarea")`)));
+    await press("x");
+    await until(async () => assert.deepEqual(await typed(), ["x"]));
+    await run(`finish()`);
+    await onScreen("ready");
+    await until(async () => assert.deepEqual(await typed(), ["x", "\u001b[I"], "it wants to know when it is in front, and it is"));
+    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  });
+
+  await scene("a menu is read and answered from the card also when its terminal is not on the screen", async () => {
+    await run(`openedByApp(1); openedByApp(2); window.both = (number) => push({ id: "C", tool: "codex", terminal: 1, status: "waiting", says: { state: "blocked", need: "permission", text: "", number } }, { id: "A", terminal: 2 }); both(4)`);
+    await choose(1);
+    await run(`await wait(150); show(0, "${menu}")`); // drawn a moment after the report
+    await until(async () => assert.match(await run(`return $$(".ask .request")[0]?.textContent ?? ""`), /rm -rf dist/));
+    const looks = await attachings();
+    assert.ok(looks.includes("attach 2") && !looks.includes("detach 2"), "the one on the screen stays");
+    assert.equal(looks.filter((l) => l === "attach 1").length, looks.filter((l) => l === "detach 1").length, "only for a look");
+    await run(`await wait(2500); calls.length = 0; await wait(1200)`);
+    await moved([], "and not again and again");
+    // The screen has changed, and the card does not know it yet.
+    await run(`${another}`);
+    await click(".ask .choice");
+    await until(async () => assert.match(await run(`return $$("#side-error")[0].textContent`), /no answer was sent/));
+    assert.deepEqual([await called("pick"), await run(`return $$("#side-name")[0].textContent`)], [[], "C"], "its terminal is shown instead");
+    await choose(1);
+    await run(`both(6)`);
+    await until(async () => assert.match(await run(`return $$(".ask .request")[0]?.textContent ?? ""`), /git push --force/));
+    await run(`await wait(700)`);
+    await click(".ask .choice");
+    await until(async () => assert.deepEqual(await called("pick"), [{ key: "claude:C", number: 6, choice: 1 }]));
+  });
+
+  await scene("a terminal that has ended keeps its last picture", async () => {
+    await run(`openedByApp(1); openedByApp(2); show(0, "bye"); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await choose(0);
+    await onScreen("bye");
+    await run(`look = { visible: false, front: false }; beat(); on["terminal-ended"]({ payload: 1 }); look = {}; push({ id: "B", terminal: 2 })`);
+    await moved(["attach 1", "detach 1"], "there is nothing to attach to");
+    await onScreen("bye");
+    await run(`replies.terminal_attach = () => Promise.reject("gone")`);
+    await choose(0);
+    await moved(["attach 2"]);
+    await run(`beat()`);
+    await moved([], "asked once");
   });
 
   await scene("an agent that begins to wait rings three times, and nothing moves for ever", async () => {

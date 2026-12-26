@@ -1,19 +1,23 @@
 // The terminals inside this window. Each one shows a real program that runs in a real terminal
-// on the Rust side; here are only its picture and its keys.
+// on the Rust side; here are only its picture and its keys. The page gets the output of the one that
+// is on the screen, and of no other: a terminal that nobody sees costs the page nothing.
+import { awake } from "./awake.js";
 import { $, el } from "./dom.js";
 import { menuOf, promptHas, screenHas } from "./format.js";
 import { settingsOpen } from "./settings.js";
 
 const { invoke, Channel } = window.__TAURI__.core;
 const mac = navigator.userAgent.includes("Macintosh");
-export const terminals = new Map(); // number -> { term, box, tool, folder, key, ended }
+/** number -> { term, box, tool, folder, key, ended } and how it is attached: `output` (the channel, or
+ *  null), `live` (its picture is up to date), `drawn` (a promise for that), `looks` (who reads it now). */
+export const terminals = new Map();
 let shown = null;
 
 // Always dark: every agent's colours are made for that.
 const theme = { background: "#1c1c1e", foreground: "#f2f2f7", cursor: "#f2f2f7", selectionBackground: "#48607f" };
 const font = 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace';
 
-function create() {
+function create(about) {
   const box = el("div", "term");
   $("terms").append(box);
   const term = new window.Terminal({ theme, fontFamily: font, fontSize: 12.5, scrollback: 8000, cursorBlink: false, allowProposedApi: true });
@@ -24,7 +28,24 @@ function create() {
     const key = event.key.toLowerCase();
     return !(key === "v" || (key === "c" && term.hasSelection()));
   });
-  return { term, box, ended: false };
+  const entry = { term, box, ended: false, output: null, live: false, drawn: Promise.resolve(), looks: 0, ...about };
+  // One that was made out of sight cannot be measured before it is drawn for the first time.
+  const first = term.onRender(() => { if (size(entry)) { first.dispose(); fit(); } });
+  return entry;
+}
+
+function add(id, entry) {
+  terminals.set(id, entry);
+  // A terminal also answers its tool, for example where the cursor is. What was asked before this
+  // picture was made is not answered again: the tool would take it for keys. What the user types counts.
+  let byUser = false;
+  entry.term._core?.coreService?.onUserInput(() => { byUser = true; });
+  const type = (text) => {
+    if (!entry.ended && (entry.live || byUser)) invoke("terminal_type", { id, text });
+    byUser = false;
+  };
+  entry.term.onData(type);
+  entry.term.onBinary(type);
 }
 
 /** The size that fits, from the measured size of one character. */
@@ -36,12 +57,80 @@ function size({ term, box }) {
 
 export function fit() {
   const entry = terminals.get(shown);
-  const next = entry && size(entry);
+  // A picture on its way was made for the old size.
+  const next = (entry?.live || entry?.ended) && size(entry);
   if (!next || (next.cols === entry.term.cols && next.rows === entry.term.rows)) return;
   entry.term.resize(next.cols, next.rows);
   if (!entry.ended) invoke("terminal_size", { id: shown, ...next });
 }
-new ResizeObserver(fit).observe($("terms"));
+// In a narrow window Settings covers the terminal, and then it has no size.
+new ResizeObserver(() => { attend(); fit(); }).observe($("terms"));
+
+/** Attaches the page to the terminal that can be seen now, and to no other. Called whenever that may
+ *  have changed. */
+export function attend() {
+  const seen = awake() && $("terms").clientWidth ? shown : null;
+  for (const [id, entry] of terminals) {
+    const wanted = id === seen || entry.looks > 0;
+    if (wanted && !entry.output && !entry.ended) attach(id, entry);
+    else if (!wanted && entry.output) detach(id, entry);
+  }
+}
+
+function attach(id, entry) {
+  const output = new Channel();
+  entry.output = output;
+  entry.drawn = new Promise((done) => {
+    // First comes all that there is. The old picture stays until then, so nothing flickers.
+    output.onmessage = (all) => {
+      output.onmessage = (bytes) => entry.term.write(new Uint8Array(bytes));
+      entry.term.write("\x1bc"); // `reset()`, but after what still waits to be drawn
+      entry.term.write(new Uint8Array(all), () => {
+        if (entry.output === output) drawn(id, entry);
+        done();
+      });
+    };
+    invoke("terminal_attach", { id, output }).catch(() => { ended(id); done(); });
+  });
+}
+
+function drawn(id, entry) {
+  entry.live = true;
+  fit();
+  // It had the focus before its picture said that the tool wants to hear of that.
+  if (entry.term.modes.sendFocusMode && document.hasFocus() && document.activeElement === entry.term.textarea) invoke("terminal_type", { id, text: "\x1b[I" });
+}
+
+function detach(id, entry) {
+  entry.output.onmessage = () => {}; // what is still on its way comes again with the next picture
+  entry.output = null;
+  entry.live = false;
+  if (!entry.ended) invoke("terminal_detach", { id });
+}
+
+/** Whether what this terminal shows is what its program has drawn, now. */
+export const isLive = (id) => Boolean(terminals.get(id)?.live);
+
+/** Brings the picture of a terminal up to date, so that it can be read. One that is not on the screen
+ *  is attached only for that. */
+export async function look(id) {
+  const entry = terminals.get(id);
+  if (!entry) return;
+  entry.looks++;
+  attend();
+  await entry.drawn;
+  entry.looks--;
+  attend();
+}
+
+/** A terminal that the page did not ask for: the app has opened it, or it was there before the page. */
+export function adopt({ id, cols, rows, ...about }) {
+  if (terminals.has(id)) return;
+  const entry = create(about);
+  entry.box.hidden = true;
+  entry.term.resize(cols, rows);
+  add(id, entry);
+}
 
 /** `what` is { new: { tool, folder } } or { continue: { key } }. Answers the terminal's number.
  *  It stays out of sight until `showTerminal`: the user may be typing in another one. */
@@ -49,18 +138,19 @@ export async function openHere(what, about) {
   const area = $("terms");
   const { hidden } = area;
   area.hidden = false; // only for a moment, to measure
-  const entry = { ...create(), ...about };
+  const entry = create(about);
   const { cols, rows } = size(entry) ?? { cols: 100, rows: 30 };
   entry.term.resize(cols, rows);
   entry.box.hidden = true;
   area.hidden = hidden;
-  const output = new Channel();
-  output.onmessage = (bytes) => entry.term.write(new Uint8Array(bytes));
+  // It is attached from its first word, so there is nothing to bring up to date.
+  entry.output = new Channel();
+  entry.output.onmessage = (bytes) => entry.term.write(new Uint8Array(bytes));
+  entry.live = true;
   try {
-    const id = await invoke("open_here", { what, cols, rows, output });
-    terminals.set(id, entry);
-    entry.term.onData((text) => { if (!entry.ended) invoke("terminal_type", { id, text }); });
-    entry.term.onBinary((text) => { if (!entry.ended) invoke("terminal_type", { id, text }); });
+    const id = await invoke("open_here", { what, cols, rows, output: entry.output });
+    add(id, entry);
+    setTimeout(attend); // the caller shows it now, or the user looks at something else
     return id;
   } catch (error) {
     entry.term.dispose();
@@ -73,6 +163,7 @@ export function showTerminal(id) {
   shown = id;
   $("terms").hidden = id === null;
   for (const [n, { box }] of terminals) box.hidden = n !== id;
+  attend();
   if (id !== null) requestAnimationFrame(() => {
     fit();
     // What is being typed in a search must not go to an agent, nor a key that is meant for Settings.
@@ -94,7 +185,8 @@ export function forget(id) {
   entry.box.remove();
 }
 
-/** Only what can be seen when it is scrolled down: an older question may be further up. */
+/** Only what can be seen when it is scrolled down: an older question may be further up. What is not
+ *  live is what it was at the last `look`. */
 function screen(id) {
   const buffer = terminals.get(id)?.term.buffer.active;
   const rows = [];
@@ -102,7 +194,7 @@ function screen(id) {
   return rows;
 }
 
-/** Whether this text is on the terminal's screen now, so that a key answers what the user reads. */
+/** Whether this text is on the terminal's screen, so that a key answers what the user reads. */
 export const onScreen = (id, text) => screenHas(screen(id).join("\n"), text);
 
 export const menuOn = (id) => menuOf(screen(id));

@@ -5,7 +5,7 @@ import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { closeSettings, drawSettings, openSettings, settingsOpen } from "./settings.js";
 import * as side from "./side.js";
 import { sync } from "./sync.js";
-import { menuOn, onScreen, openHere, typedAlone } from "./term.js";
+import { adopt, attend, isLive, look, menuOn, onScreen, openHere, typedAlone } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -23,6 +23,8 @@ const span = (ms) => {
   const d = duration(ms);
   return t(`dur.${d.unit}`, d.a, d.b);
 };
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 const toolName = (id) => state?.tools.find((tool) => tool.id === id)?.name ?? id;
 const sessions = () => state?.groups.flatMap((g) => g.sessions) ?? [];
@@ -132,11 +134,13 @@ $("side-phone").addEventListener("click", async () => {
   if (!s || !(await confirmed({ title: t("confirm.phoneH", nameOf(s)), text: t(`confirm.phone.${s.tool}`), yes: t("confirm.phoneYes"), calm: true }))) return;
   trouble = null;
   const step = (name) => invoke("to_phone", { key: s.key, step: name });
+  // The user may look at something else by now.
+  const alone = async () => { await look(s.terminal); return typedAlone(s.terminal, "/remote-control"); };
   try {
     await step("type");
     // Enter only when the command stands alone: something half typed must not be sent with it.
-    for (let i = 0; i < 20 && !typedAlone(s.terminal, "/remote-control"); i++) await new Promise((done) => setTimeout(done, 100));
-    if (typedAlone(s.terminal, "/remote-control")) return await step("enter");
+    for (let i = 0; i < 20 && !(await alone()); i++) await pause(100);
+    if (await alone()) return await step("enter");
     await step("undo");
     fail(s.key, "notAlone");
   } catch (error) {
@@ -158,33 +162,50 @@ const askId = (s) => s.ask?.id ?? (s.says ? `${s.terminal}:${s.says.number}` : u
 // The cards have just moved, so a second click could land on another question.
 const settle = { shown: "", until: 0 };
 
-async function answer(s, choice) {
+/** Sends one answer, and only while the terminal's screen shows what the user has just read: `seen`
+ *  says whether it does. The terminal may be one that is not on the page's screen. */
+async function reply(s, seen, command, args) {
+  const id = askId(s);
   trouble = null;
-  // The key must reach the question that the user has just read, so it has to be on the screen.
-  if (!onScreen(s.terminal, s.ask.shown)) {
+  sent.set(id, Date.now()); // before the look: a second click must find nothing to answer
+  render();
+  await look(s.terminal);
+  if (!seen()) {
+    sent.delete(id);
     openSide(s);
     return fail(s.key, "notSeen");
   }
-  sent.set(s.ask.id, Date.now());
-  render();
-  await invoke("answer", { key: s.key, ask: s.ask.id, choice }).catch((error) => { sent.delete(s.ask.id); fail(s.key, error); });
+  await invoke(command, { key: s.key, ...args }).catch((error) => { sent.delete(id); fail(s.key, error); });
 }
+
+const answer = (s, choice) => reply(s, () => onScreen(s.terminal, s.ask.shown), "answer", { ask: s.ask.id, choice });
 
 /** The menu on the screen of an agent that waits. Codex takes the number at once. Other menus may
  *  not, so those are answered in the terminal. */
-const menuFor = (s) => (s.tool === "codex" && s.terminal && s.says && !s.ask ? menuOn(s.terminal) : null);
+const mayHaveMenu = (s) => s.tool === "codex" && s.terminal && s.says && !s.ask;
+const menuFor = (s) => (mayHaveMenu(s) && read.has(askId(s)) ? menuOn(s.terminal) : null);
 
 /** Presses a number in the menu that is on the terminal's screen, if it is still the same one. */
-async function pick(s, menu, choice) {
-  trouble = null;
-  if (JSON.stringify(menuOn(s.terminal)) !== JSON.stringify(menu)) {
-    openSide(s);
-    return fail(s.key, "notSeen");
-  }
+const pick = (s, menu, choice) => reply(s, () => JSON.stringify(menuOn(s.terminal)) === JSON.stringify(menu), "pick", { number: s.says.number, choice });
+
+// The questions whose terminal has been read since they came, and those that somebody went to read.
+const read = new Set();
+const reading = new Set();
+/** Reads the menu for the card of an agent whose terminal is not on the screen. */
+async function readMenu(s) {
   const id = askId(s);
-  sent.set(id, Date.now());
-  render();
-  await invoke("pick", { key: s.key, number: s.says.number, choice }).catch((error) => { sent.delete(id); fail(s.key, error); });
+  if (isLive(s.terminal)) return read.add(id);
+  if (reading.has(id)) return;
+  reading.add(id);
+  // It can be drawn a moment after the report. One that is not there by then cannot be read at all.
+  for (const later of [0, 300, 1500]) {
+    await pause(later);
+    if (!reading.has(id)) return; // answered already
+    await look(s.terminal);
+    read.add(id);
+    renderAwake();
+    if (menuOn(s.terminal)) return;
+  }
 }
 
 function createAsk(s) {
@@ -457,9 +478,10 @@ function render() {
   for (const node of document.querySelectorAll("[data-label]")) { node.title = t(node.dataset.label); node.setAttribute("aria-label", node.title); }
   // Who has waited longest comes first, and a new one never pushes the others down.
   const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
+  waiting.filter(mayHaveMenu).forEach(readMenu);
   const cards = JSON.stringify([settingsOpen(), notice, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal])]);
   if (settle.shown !== cards) Object.assign(settle, { shown: cards, until: performance.now() + 600 });
-  for (const id of sent.keys()) if (!all.some((s) => askId(s) === id)) sent.delete(id);
+  for (const known of [sent, read, reading]) for (const id of known.keys()) if (!all.some((s) => askId(s) === id)) known.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
   renderUsage();
   put($("empty-text"), t(state ? "boardEmpty" : "starting"));
@@ -691,7 +713,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && settingsOpen() && !document.querySelector("dialog[open]")) leaveSettings();
 });
 
-// A reload would lose the screens of the terminals that run here.
+// A reload would lose what is half typed, and the place where the user is.
 addEventListener("keydown", (event) => {
   if (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) event.preventDefault();
 });
@@ -705,11 +727,13 @@ await listen("state", ({ payload }) => { onState(payload); renderAwake(); });
 await listen("beat", ({ payload }) => {
   const slept = !awake();
   setBeat(beat = payload);
+  attend();
   if (!awake()) return;
   if (slept) render();
   side.readTalk();
 });
 await listen("settings-asked", ({ payload }) => showSettings(payload));
+await listen("terminal-opened", ({ payload }) => adopt(payload));
 await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); renderAwake(); });
 await listen("quit-asked", async ({ payload }) => {
   invoke("heard");
@@ -739,9 +763,10 @@ await listen("newer", ({ payload }) => { newer = payload; if (awake()) renderSet
 await listen("update-asked", () => { showSettings("about"); update(); }); // there it says how far it is
 newer ??= await invoke("get_newer");
 version = await invoke("get_version");
+for (const terminal of await invoke("terminals")) adopt(terminal); // before the board can lead to one
 const [firstState, firstBeat] = await invoke("get_state");
 if (firstState && !state) onState(firstState);
 if (!beat) setBeat(beat = firstBeat);
 render();
-document.addEventListener("visibilitychange", renderAwake);
+document.addEventListener("visibilitychange", () => { attend(); renderAwake(); });
 setInterval(renderAwake, 1000); // ages count up, stale data shows
