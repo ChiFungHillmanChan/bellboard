@@ -74,8 +74,8 @@ export function showTerminal(id) {
   for (const [n, { box }] of terminals) box.hidden = n !== id;
   if (id !== null) requestAnimationFrame(() => {
     fit();
-    // What is being typed in a search must not go to an agent.
-    if (shown === id && !document.activeElement?.matches("input, select")) terminals.get(id)?.term.focus();
+    // What is being typed in a search must not go to an agent, nor a key that is meant for Settings.
+    if (shown === id && !document.activeElement?.matches("input, select, #settings *")) terminals.get(id)?.term.focus();
   });
 }
 

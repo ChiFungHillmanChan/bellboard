@@ -28,6 +28,10 @@ impl Words {
         self.pick("開啟 Bellboard", "Open Bellboard")
     }
 
+    pub fn settings(self) -> String {
+        self.pick("設定…", "Settings…")
+    }
+
     pub fn quit(self) -> String {
         self.pick("結束 Bellboard", "Quit Bellboard")
     }

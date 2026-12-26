@@ -175,6 +175,11 @@ impl Hub {
     }
 }
 
+#[tauri::command]
+fn get_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 /// For a window that has just loaded: everything it missed.
 #[tauri::command]
 fn get_state(hub: State<Hub>) -> (Option<Snapshot>, Option<Beat>) {
@@ -717,7 +722,8 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
     use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu};
     let line = || Item::separator(app);
     let quit = MenuItem::with_id(app, "quit", "Quit Bellboard", true, Some("Cmd+Q"))?;
-    let own = [&Item::about(app, None, None)? as &dyn tauri::menu::IsMenuItem<_>, &line()?, &Item::hide(app, None)?, &Item::hide_others(app, None)?, &line()?, &quit];
+    let settings = MenuItem::with_id(app, tray::SETTINGS, "Settings…", true, Some("Cmd+,"))?;
+    let own = [&Item::about(app, None, None)? as &dyn tauri::menu::IsMenuItem<_>, &line()?, &settings, &line()?, &Item::hide(app, None)?, &Item::hide_others(app, None)?, &line()?, &quit];
     let edit = [
         &Item::undo(app, None)? as &dyn tauri::menu::IsMenuItem<_>,
         &Item::redo(app, None)?,
@@ -732,6 +738,36 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
         app,
         &[&Submenu::with_items(app, "Bellboard", true, &own)?, &Submenu::with_items(app, "Edit", true, &edit)?, &Submenu::with_items(app, "Window", true, &window)?],
     )
+}
+
+/// Something in the icon's menu or in the app's own menu.
+fn menu_chosen<R: Runtime>(app: &AppHandle<R>, id: &str) {
+    // The page shows the settings, at one of its sections if there is a name.
+    let settings = |section: Option<&str>| {
+        bring_up(app, None);
+        let _ = app.emit("settings-asked", section);
+    };
+    match id {
+        "quit" if may_quit(app) => app.exit(0),
+        "open" => bring_up(app, None),
+        // The page asks first when agents run in the window.
+        tray::UPDATE => {
+            bring_up(app, None);
+            let _ = app.emit("update-asked", ());
+        }
+        tray::SETTINGS => settings(None),
+        tray::ACCOUNTS => settings(Some("accounts")),
+        id => {
+            if let Some(key) = id.strip_prefix(tray::GO) {
+                bring_up(app, Some(key));
+            } else if let Some(account) = id.strip_prefix(tray::USE) {
+                accounts::choose_from_menu(&app.state::<Hub>(), account);
+                // The system has moved the mark itself already, also when nothing has changed.
+                *lock(&app.state::<Hub>().menu) = None;
+                refresh_tray(app);
+            }
+        }
+    }
 }
 
 /// Finds the folders, and starts the two threads that watch.
@@ -801,6 +837,7 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
 fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder
         .invoke_handler(tauri::generate_handler![
+            get_version,
             get_state,
             set_settings,
             launch,
@@ -824,29 +861,7 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             update::get_newer,
             update::update_now
         ])
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "quit" if may_quit(app) => app.exit(0),
-            "open" => bring_up(app, None),
-            // The page asks first when agents run in the window.
-            tray::UPDATE => {
-                bring_up(app, None);
-                let _ = app.emit("update-asked", ());
-            }
-            tray::ACCOUNTS => {
-                bring_up(app, None);
-                let _ = app.emit("accounts-asked", ());
-            }
-            id => {
-                if let Some(key) = id.strip_prefix(tray::GO) {
-                    bring_up(app, Some(key));
-                } else if let Some(account) = id.strip_prefix(tray::USE) {
-                    accounts::choose_from_menu(&app.state::<Hub>(), account);
-                    // The system has moved the mark itself already, also when nothing has changed.
-                    *lock(&app.state::<Hub>().menu) = None;
-                    refresh_tray(app);
-                }
-            }
-        })
+        .on_menu_event(|app, event| menu_chosen(app, event.id().as_ref()))
         .on_window_event(|window, event| match event {
             // Coming back to the window must not show data from up to ten seconds ago.
             WindowEvent::Focused(true) => window.state::<Hub>().refresh_now(),

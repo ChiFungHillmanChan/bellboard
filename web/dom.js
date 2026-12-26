@@ -19,6 +19,14 @@ export function button(cls, onClick) {
   return node;
 }
 
+/** How much of a limit is used: perhaps a name, a bar, and a number. */
+export const createMeter = (...name) => el("span", "meter", ...name, el("i", "", el("b")), el("span"));
+export function putMeter(node, percent) {
+  node.dataset.level = percent > 90 ? "full" : percent > 70 ? "high" : "fine";
+  node.querySelector("b").style.width = `${Math.min(100, percent)}%`;
+  put(node.lastElementChild, `${Math.round(percent)}%`);
+}
+
 /** Asks before something that cannot be taken back. Answers null, or whether the box is ticked. */
 export function confirmed({ title, text, yes, check, calm = false }) {
   const dialog = $("confirm");

@@ -1,14 +1,16 @@
 import { awake, setBeat } from "./awake.js";
-import { $, button, confirmed, el, put } from "./dom.js";
-import { clock, daysAgo, duration, freshness, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
+import { $, button, confirmed, createMeter, el, put, putMeter } from "./dom.js";
+import { daysAgo, duration, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
+import { closeSettings, drawSettings, openSettings, settingsOpen } from "./settings.js";
 import * as side from "./side.js";
 import { sync } from "./sync.js";
 import { menuOn, onScreen, openHere, typedAlone } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
-document.documentElement.classList.toggle("mac", navigator.userAgent.includes("Macintosh"));
+const mac = navigator.userAgent.includes("Macintosh");
+document.documentElement.classList.toggle("mac", mac);
 
 let state = null;
 let beat = null;
@@ -65,7 +67,7 @@ function fail(key, error) {
 
 async function stop(s) {
   const stalled = lampOf(s) === "stalled";
-  const outside = s.pid && !s.job && !s.terminal && navigator.userAgent.includes("Macintosh");
+  const outside = s.pid && !s.job && !s.terminal && mac;
   const words = stalled ? "remove" : "stop";
   const answer = await confirmed({ title: t(`confirm.${words}H`, nameOf(s)), text: t(`confirm.${words}`), yes: t(words), check: outside ? t("confirm.window") : null });
   if (!answer) return;
@@ -118,6 +120,7 @@ function showWindow(s) {
 }
 
 function openSide(s) {
+  closeSettings();
   side.open(s);
   render();
 }
@@ -414,18 +417,15 @@ function renderPast() {
 function render() {
   document.documentElement.lang = t("htmlLang");
   for (const node of document.querySelectorAll("[data-t]")) put(node, t(node.dataset.t));
-  for (const button of document.querySelectorAll("[data-set]")) {
-    const { set, value } = button.dataset;
-    if (set === "refreshMs") put(button, t("seconds", value / 1000));
-    const chosen = set === "lang" ? lang : String(state?.settings[set]);
-    button.setAttribute("aria-pressed", String(chosen === value));
-  }
 
   const counts = state?.counts ?? { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0 };
   const shown = Object.keys(TEXT.en.count).filter((k) => (k !== "stalled" && k !== "open") || counts[k] > 0 || filter.chosen.has(k));
   sync($("counts"), state ? shown : [], (k) => k, (k) => {
     const chip = button("chip", () => {
-      if (!filter.chosen.delete(k)) filter.chosen.add(k);
+      // Over the settings it is a way back to the board, and to these agents on it.
+      if (settingsOpen()) filter.chosen.add(k);
+      else if (!filter.chosen.delete(k)) filter.chosen.add(k);
+      closeSettings();
       filterChanged();
     });
     chip.append(el("span", "lamp"), el("b"), el("span"));
@@ -457,11 +457,11 @@ function render() {
   for (const node of document.querySelectorAll("[data-label]")) { node.title = t(node.dataset.label); node.setAttribute("aria-label", node.title); }
   // Who has waited longest comes first, and a new one never pushes the others down.
   const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
-  const cards = JSON.stringify([notice, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal])]);
+  const cards = JSON.stringify([settingsOpen(), notice, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal])]);
   if (settle.shown !== cards) Object.assign(settle, { shown: cards, until: performance.now() + 600 });
   for (const id of sent.keys()) if (!all.some((s) => askId(s) === id)) sent.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
-  renderAccounts();
+  renderUsage();
   put($("empty-text"), t(state ? "boardEmpty" : "starting"));
   $("empty-hint").hidden = !state;
   put($("empty-folder"), state ? t("watching", shortPath(state.folder, state.home)) : "");
@@ -478,16 +478,7 @@ function render() {
   $("side-phone").hidden = !open?.terminal || !PHONE.includes(open.tool) || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   renderNew();
-  renderNewer();
-  renderBeat();
-}
-
-function renderBeat() {
-  if (!beat) return;
-  const { stale, forMs } = freshness(Date.now(), beat.at, beat.everyMs);
-  $("fresh").classList.toggle("stale", stale);
-  put($("fresh"), stale ? t("staleFor", span(forMs)) : t("updatedAt", clock(beat.at)));
-  put($("cost"), t("cost", beat.rssMb, beat.cpuPct.toFixed(1), beat.ms.toFixed(1)));
+  renderSettings();
 }
 
 let told = null; // the language that the menu bar and the notifications use
@@ -497,87 +488,23 @@ function onState(next) {
   if (told !== lang) invoke("page_language", { zh: (told = lang) === "zh" });
 }
 
-document.addEventListener("click", async (event) => {
-  const { set, value } = event.target.closest?.("[data-set]")?.dataset ?? {};
-  if (!set || !state) return;
-  try {
-    const settings = await invoke("set_settings", { patch: { [set]: set === "refreshMs" ? Number(value) : value === "true" || value === "false" ? value === "true" : value } });
-    failure = null;
-    onState({ ...state, settings });
-  } catch {
-    failure = t("saveFailed");
-  }
-  render();
-});
-
 // ---- the accounts of the tools
 const accountsOf = (tool) => (state?.accounts ?? []).filter((a) => a.tool === tool);
 const accountName = (a) => a.name || t("accounts.usual");
 /** The one that new agents of this tool use. */
 const chosenName = (tool) => accountsOf(tool).find((a) => a.chosen)?.name ?? "";
 
-function drawLimit(meter, percent) {
-  meter.dataset.level = percent > 90 ? "full" : percent > 70 ? "high" : "fine";
-  meter.querySelector("b").style.width = `${Math.min(100, percent)}%`;
-}
-const createMeter = (...name) => el("span", "meter", el("i", "", el("b")), ...name, el("span"));
-
-function renderAccounts() {
-  const all = state?.accounts ?? [];
-  $("accounts").hidden = !all.length;
-  // In the bar: the accounts in use, each by its fullest limit, and the fullest first. A narrow
-  // window has room for that one only.
-  const used = all.filter((a) => a.chosen && a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) })).sort((a, b) => b.most - a.most);
-  sync($("limits"), used.length ? used : [null], (a) => a?.id ?? "", (a) => (a ? createMeter(el("em")) : el("span")), (node, a) => {
-    if (!a) return put(node, t("accounts.h"));
-    drawLimit(node, a.most);
-    put(node.children[1], toolOf({ tool: a.tool, account: a.name }).replace("Claude Code", "Claude"));
-    put(node.children[2], `${Math.round(a.most)}%`);
+/** In the bar: every account by its fullest limit, and the fullest first, as many as there is room for. */
+function renderUsage() {
+  const used = (state?.accounts ?? []).filter((a) => a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) })).sort((a, b) => b.most - a.most);
+  const name = (a) => toolOf({ tool: a.tool, account: a.name }).replace("Claude Code", "Claude");
+  $("usage").hidden = !used.length;
+  $("usage").title = [t("sections.accounts"), ...used.map((a) => `${name(a)} ${Math.round(a.most)}%`)].join("\n");
+  sync($("usage"), used, (a) => a.id, () => createMeter(el("em")), (node, a) => {
+    putMeter(node, a.most);
+    put(node.firstElementChild, name(a));
   });
-  $("limits").title = t("accounts.h");
-  if (!$("accounts").open) return;
-  $("accounts-pick").hidden = !all.some((a) => a.name);
-  sync($("account-list"), all, (a) => a.id, createAccount, updateAccount);
 }
-
-function createAccount(a) {
-  const pick = el("input");
-  Object.assign(pick, { type: "radio", name: `account-${a.tool}` });
-  pick.addEventListener("change", async () => {
-    failure = null;
-    await invoke("choose_account", { tool: a.tool, name: a.name }).catch((error) => { failure = reason(error); });
-    render();
-  });
-  const parts = { pick, name: el("b"), plan: el("span", "tag"), email: el("div", "small"), limits: el("div", "account-limits"), at: el("div", "small") };
-  const node = el("div", "account", el("label", "line", pick, parts.name, parts.plan), parts.email, parts.limits, parts.at);
-  node.parts = parts;
-  return node;
-}
-
-function updateAccount(node, a) {
-  const p = node.parts;
-  const several = accountsOf(a.tool).length > 1;
-  p.pick.hidden = !several;
-  p.pick.checked = a.chosen;
-  put(p.name, several ? `${toolName(a.tool)} · ${accountName(a)}` : toolName(a.tool));
-  put(p.plan, a.plan);
-  p.plan.hidden = !a.plan;
-  put(p.email, a.email);
-  p.email.hidden = !a.email;
-  sync(p.limits, a.limits, (l) => `${l.models ?? ""}:${l.minutes}`, () => el("div", "line", el("span", "small"), createMeter(), el("span", "resets")), (line, l) => {
-    const [name, meter, resets] = line.children;
-    const length = l.minutes % 1440 ? t("accounts.hours", l.minutes / 60) : t("dur.d", l.minutes / 1440);
-    put(name, [l.models, length].filter(Boolean).join(" · "));
-    drawLimit(meter, l.percent);
-    put(meter.children[1], `${Math.round(l.percent)}%`);
-    const at = new Date(l.resetsAt * 1000);
-    const soon = at - Date.now() < 20 * 3_600_000;
-    put(resets, l.resetsAt ? t("accounts.resets", at.toLocaleString(t("htmlLang"), { ...(soon ? {} : { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit", hourCycle: "h23" })) : "");
-  });
-  put(p.at, a.signedIn === false ? t("accounts.signedOut") : a.limits.length ? t("accounts.at", span(Date.now() - a.at)) : t(a.tool === "claude" ? "accounts.noneClaude" : "accounts.none"));
-}
-$("accounts").addEventListener("toggle", render);
-$("account-add").addEventListener("click", () => { $("accounts").open = false; openNew(true); });
 
 /** Claude Code can go on with a conversation with another account. The others have no way to. */
 function renderSideAccount(s) {
@@ -596,15 +523,46 @@ $("side-account").addEventListener("change", () => {
   render();
 });
 
-// ---- a newer version of this app
-let newer = null; // { version, notes, percent }: percent only while it is on its way
-function renderNewer() {
-  $("update").hidden = !newer;
-  if (!newer) return;
-  $("update").disabled = newer.percent !== null;
-  $("update").title = newer.notes;
-  put($("update"), newer.percent === null ? t("update.to", newer.version) : t("update.loading", newer.percent));
+// ---- the settings
+/** What the page keeps after a change that the user has made: `next` has what is different now. */
+async function change(work, words = reason) {
+  try {
+    const next = await work();
+    failure = null;
+    onState({ ...state, ...next });
+  } catch (error) {
+    failure = words(error);
+  }
+  render();
 }
+const set = (patch) => change(async () => ({ settings: await invoke("set_settings", { patch }) }), () => t("saveFailed"));
+const chooseAccount = (tool, name) => change(async () => {
+  await invoke("choose_account", { tool, name });
+  return { accounts: state.accounts.map((a) => (a.tool === tool ? { ...a, chosen: a.name === name } : a)) };
+});
+const addAccount = () => openNew(true);
+
+function renderSettings() {
+  const button = $("open-settings");
+  button.classList.toggle("marked", Boolean(newer));
+  button.title = newer ? t("update.to", newer.version) : "";
+  drawSettings({ state, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update });
+}
+function showSettings(id) {
+  openSettings(id);
+  render();
+}
+function leaveSettings() {
+  closeSettings();
+  render();
+}
+$("open-settings").addEventListener("click", () => (settingsOpen() ? leaveSettings() : showSettings()));
+$("settings-done").addEventListener("click", leaveSettings);
+$("usage").addEventListener("click", () => showSettings("accounts"));
+
+// ---- a newer version of this app
+let version = "";
+let newer = null; // { version, notes, percent }: percent only while it is on its way
 async function update() {
   if (!newer || newer.percent !== null) return;
   failure = null;
@@ -621,7 +579,6 @@ async function update() {
     }
   }
 }
-$("update").addEventListener("click", update);
 
 // ---- a new agent
 let chosen = null;
@@ -673,7 +630,6 @@ function renderNew() {
 
 function openNew(another = false) {
   if (!state || $("new").open) return;
-  $("menu").open = false;
   put($("new-error"), "");
   const usable = (id) => state.tools.some((tool) => tool.id === id && tool.installed);
   if (!usable(chosen)) chosen = [localStorage.getItem("tool"), ...state.tools.map((tool) => tool.id)].find(usable) ?? null;
@@ -705,6 +661,7 @@ $("new-form").addEventListener("submit", async (event) => {
     if ($("outside").checked) await invoke("launch", { tool: chosen, folder: typed, account: name });
     else {
       $("new").close(); // the terminal has to be visible to know its size
+      closeSettings();
       side.prepare();
       const id = await openHere({ new: { tool: chosen, folder: typed, account: name, phone: $("phone").checked && PHONE.includes(chosen) } }, { tool: chosen, account: name, folder });
       if (side.current.starting && side.current.key === null) side.open(null, id);
@@ -725,11 +682,13 @@ $("new-form").addEventListener("submit", async (event) => {
 });
 document.addEventListener("click", (event) => {
   if (event.target.closest?.("[data-new]")) openNew();
-  for (const id of ["menu", "accounts"]) if (!event.target.closest?.(`#${id}`)) $(id).open = false;
 });
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") { event.preventDefault(); openNew(); }
-  if (event.key === "Escape") $("menu").open = $("accounts").open = false;
+  // On a Mac the app's own menu has this one.
+  if (!mac && event.ctrlKey && !event.altKey && event.key === ",") { event.preventDefault(); showSettings(); }
+  // A dialog comes first, and a terminal keeps the key to itself.
+  if (event.key === "Escape" && settingsOpen() && !document.querySelector("dialog[open]")) leaveSettings();
 });
 
 // A reload would lose the screens of the terminals that run here.
@@ -748,10 +707,9 @@ await listen("beat", ({ payload }) => {
   setBeat(beat = payload);
   if (!awake()) return;
   if (slept) render();
-  else renderBeat();
   side.readTalk();
 });
-await listen("accounts-asked", () => { $("accounts").open = true; });
+await listen("settings-asked", ({ payload }) => showSettings(payload));
 await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); renderAwake(); });
 await listen("quit-asked", async ({ payload }) => {
   invoke("heard");
@@ -767,7 +725,7 @@ await listen("close-asked", async ({ payload }) => {
   if (payload === "stay") return invoke("hide");
   const dialog = $("closing");
   if (dialog.open) return;
-  const place = t(navigator.userAgent.includes("Macintosh") ? "closing.mac" : "closing.windows");
+  const place = t(mac ? "closing.mac" : "closing.windows");
   put($("closing-text"), t("closing.text", place));
   dialog.returnValue = "";
   dialog.showModal();
@@ -777,9 +735,10 @@ await listen("close-asked", async ({ payload }) => {
   if ($("closing-box").checked) await invoke("set_settings", { patch: { onClose: choice } }).catch(() => {});
   invoke(choice === "stay" ? "hide" : "quit");
 });
-await listen("newer", ({ payload }) => { newer = payload; if (awake()) renderNewer(); });
-await listen("update-asked", update);
+await listen("newer", ({ payload }) => { newer = payload; if (awake()) renderSettings(); });
+await listen("update-asked", () => { showSettings("about"); update(); }); // there it says how far it is
 newer ??= await invoke("get_newer");
+version = await invoke("get_version");
 const [firstState, firstBeat] = await invoke("get_state");
 if (firstState && !state) onState(firstState);
 if (!beat) setBeat(beat = firstBeat);

@@ -17,6 +17,8 @@ pub const GO: &str = "go:";
 pub const USE: &str = "use:";
 pub const ACCOUNTS: &str = "accounts";
 pub const UPDATE: &str = "update";
+/// Also in the app's own menu on a Mac.
+pub const SETTINGS: &str = "settings";
 const LONGEST_LIST: usize = 8;
 /// The menu bar has little room, and other apps need some too.
 const MOST_ACCOUNTS: usize = 4;
@@ -37,7 +39,8 @@ pub fn make<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         }
     });
     let words = app.state::<Hub>().words();
-    tray.menu(&menu(app, &words, &[Line::Says(words.waiting(0))])?).build(app)?;
+    let lines: Vec<Line> = [Line::Says(words.waiting(0))].into_iter().chain(always(&words)).collect();
+    tray.menu(&menu(app, &lines)?).build(app)?;
     Ok(())
 }
 
@@ -73,7 +76,7 @@ pub fn update<R: Runtime>(app: &AppHandle<R>, words: &Words, snapshot: &Snapshot
     if *lock(&hub.menu) == shown {
         return;
     }
-    if let Some(Ok(menu)) = shown.as_ref().map(|(words, lines)| menu(app, words, lines)) {
+    if let Some(Ok(menu)) = shown.as_ref().map(|(_, lines)| menu(app, lines)) {
         let _ = tray.set_menu(Some(menu));
     }
     *lock(&hub.menu) = shown;
@@ -97,7 +100,7 @@ fn fullest(account: &AccountInfo) -> Option<u64> {
     account.usage.limits.iter().map(|l| l.percent.round() as u64).max()
 }
 
-fn lines(words: &Words, waiting: &[&Session], snapshot: &Snapshot, newer: Option<&str>) -> Vec<Line> {
+pub fn lines(words: &Words, waiting: &[&Session], snapshot: &Snapshot, newer: Option<&str>) -> Vec<Line> {
     let mut lines = vec![Line::Says(words.waiting(waiting.len()))];
     for s in waiting.iter().take(LONGEST_LIST) {
         let label = format!("{}   {}", words.name(&s.name, &s.cwd, s.tool), s.ask_line());
@@ -121,10 +124,16 @@ fn lines(words: &Words, waiting: &[&Session], snapshot: &Snapshot, newer: Option
     if let Some(version) = newer {
         lines.extend([Line::Break, Line::Does(UPDATE.into(), words.update(version))]);
     }
+    lines.extend(always(words));
     lines
 }
 
-fn menu<R: Runtime>(app: &AppHandle<R>, words: &Words, lines: &[Line]) -> tauri::Result<Menu<R>> {
+/// The end of the menu, whatever else is in it.
+fn always(words: &Words) -> [Line; 4] {
+    [Line::Break, Line::Does("open".into(), words.open()), Line::Does(SETTINGS.into(), words.settings()), Line::Does("quit".into(), words.quit())]
+}
+
+fn menu<R: Runtime>(app: &AppHandle<R>, lines: &[Line]) -> tauri::Result<Menu<R>> {
     let menu = Menu::new(app)?;
     // "&" marks a shortcut in a menu, so a real one is written twice.
     let plain = |text: &str| text.replace('&', "&&");
@@ -136,8 +145,5 @@ fn menu<R: Runtime>(app: &AppHandle<R>, words: &Words, lines: &[Line]) -> tauri:
             Line::Break => menu.append(&PredefinedMenuItem::separator(app)?)?,
         }
     }
-    menu.append(&PredefinedMenuItem::separator(app)?)?;
-    menu.append(&MenuItem::with_id(app, "open", words.open(), true, None::<&str>)?)?;
-    menu.append(&MenuItem::with_id(app, "quit", words.quit(), true, None::<&str>)?)?;
     Ok(menu)
 }

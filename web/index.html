@@ -11,101 +11,46 @@
 <body>
 <header class="bar" data-tauri-drag-region>
   <div class="counts" id="counts" role="group" data-tauri-drag-region></div>
-  <input id="search" type="search" spellcheck="false" autocomplete="off">
-  <select id="tool-filter"></select>
-  <details class="menu" id="accounts" hidden>
-    <summary class="btn limits" id="limits"></summary>
-    <div class="sheet">
-      <div><h2 data-t="accounts.h"></h2><p class="small" id="accounts-pick" data-t="accounts.pick"></p></div>
-      <div id="account-list"></div>
-      <p class="small" data-t="accounts.hint"></p>
-      <div><button type="button" class="btn" id="account-add" data-t="accounts.add"></button></div>
-    </div>
-  </details>
-  <button type="button" class="btn" id="past-toggle" data-t="past" aria-pressed="false"></button>
-  <details class="menu" id="menu">
-    <summary class="btn" data-t="settings"></summary>
-    <div class="sheet">
-      <div class="pref">
-        <span id="refresh-l" data-t="refreshL"></span>
-        <div class="seg" role="group" aria-labelledby="refresh-l">
-          <button type="button" data-set="refreshMs" data-value="1000"></button>
-          <button type="button" data-set="refreshMs" data-value="5000"></button>
-        </div>
-      </div>
-      <div class="pref">
-        <span id="lang-l" data-t="langL"></span>
-        <div class="seg" role="group" aria-labelledby="lang-l">
-          <button type="button" data-set="lang" data-value="zh" lang="zh-Hant">中文</button>
-          <button type="button" data-set="lang" data-value="en" lang="en">English</button>
-        </div>
-      </div>
-      <div class="pref">
-        <span id="notify-l" data-t="notifyL"></span>
-        <div class="seg" role="group" aria-labelledby="notify-l">
-          <button type="button" data-set="notify" data-value="off" data-t="notify.off"></button>
-          <button type="button" data-set="notify" data-value="waiting" data-t="notify.waiting"></button>
-          <button type="button" data-set="notify" data-value="all" data-t="notify.all"></button>
-        </div>
-      </div>
-      <div class="pref">
-        <span id="close-l" data-t="closeL"></span>
-        <div class="seg" role="group" aria-labelledby="close-l">
-          <button type="button" data-set="onClose" data-value="stay" data-t="close.stay"></button>
-          <button type="button" data-set="onClose" data-value="quit" data-t="close.quit"></button>
-        </div>
-      </div>
-      <div class="pref">
-        <span id="updates-l" data-t="updatesL"></span>
-        <div class="seg" role="group" aria-labelledby="updates-l">
-          <button type="button" data-set="updates" data-value="true" data-t="updates.on"></button>
-          <button type="button" data-set="updates" data-value="false" data-t="updates.off"></button>
-        </div>
-      </div>
-      <div class="pref">
-        <span id="usage-l" data-t="usageL"></span>
-        <div class="seg" role="group" aria-labelledby="usage-l">
-          <button type="button" data-set="usage" data-value="true" data-t="usage.on"></button>
-          <button type="button" data-set="usage" data-value="false" data-t="usage.off"></button>
-        </div>
-      </div>
-      <div class="pref mac-only">
-        <span id="bar-l" data-t="barUsageL"></span>
-        <div class="seg" role="group" aria-labelledby="bar-l">
-          <button type="button" data-set="barUsage" data-value="true" data-t="barUsage.on"></button>
-          <button type="button" data-set="barUsage" data-value="false" data-t="barUsage.off"></button>
-        </div>
-      </div>
-      <p class="small" id="fresh"></p>
-      <p class="small" id="cost"></p>
-      <p class="small" data-t="local"></p>
-    </div>
-  </details>
-  <button type="button" class="btn update" id="update" hidden></button>
+  <button type="button" class="usage" id="usage" hidden></button>
   <button type="button" class="btn go" data-new data-t="newAgent"></button>
+  <button type="button" class="btn" id="open-settings" data-t="settings" aria-expanded="false" aria-controls="settings"></button>
 </header>
 
 <div class="split" id="split">
-  <main id="main">
+  <div class="left">
     <p class="notice" id="notice" role="status" hidden></p>
-    <section class="recap" id="recap" hidden>
-      <div class="line"><b id="recap-h"></b><button type="button" class="btn icon" id="recap-close" data-label="dismiss">✕</button></div>
-      <div id="recap-list"></div>
+    <div class="home" id="home">
+      <div class="tools-row" id="tools-row">
+        <input id="search" type="search" spellcheck="false" autocomplete="off">
+        <select id="tool-filter" data-label="toolL"></select>
+        <button type="button" class="btn" id="past-toggle" data-t="past" aria-pressed="false"></button>
+      </div>
+      <main id="main">
+        <section class="recap" id="recap" hidden>
+          <div class="line"><b id="recap-h"></b><button type="button" class="btn icon" id="recap-close" data-label="dismiss">✕</button></div>
+          <div id="recap-list"></div>
+        </section>
+        <section class="asks" id="asks" aria-live="polite"></section>
+        <div class="empty" id="empty" hidden>
+          <h2 id="empty-text"></h2>
+          <p class="small" id="empty-hint" data-t="boardEmptyHint"></p>
+          <button type="button" class="btn go" data-new data-t="newAgent"></button>
+          <p class="small" id="empty-folder"></p>
+        </div>
+        <div class="empty" id="no-match" hidden>
+          <h2 data-t="noMatch"></h2>
+          <button type="button" class="btn" id="clear" data-t="showAll"></button>
+        </div>
+        <div id="board"></div>
+        <div id="past" hidden></div>
+      </main>
+    </div>
+    <section class="settings" id="settings" aria-labelledby="settings-h" hidden>
+      <div class="settings-head"><h2 id="settings-h" tabindex="-1" data-t="settings"></h2><button type="button" class="btn" id="settings-done" data-t="done"></button></div>
+      <nav id="settings-nav" aria-labelledby="settings-h"></nav>
+      <div id="settings-body"></div>
     </section>
-    <section class="asks" id="asks" aria-live="polite"></section>
-    <div class="empty" id="empty" hidden>
-      <h2 id="empty-text"></h2>
-      <p class="small" id="empty-hint" data-t="boardEmptyHint"></p>
-      <button type="button" class="btn go" data-new data-t="newAgent"></button>
-      <p class="small" id="empty-folder"></p>
-    </div>
-    <div class="empty" id="no-match" hidden>
-      <h2 data-t="noMatch"></h2>
-      <button type="button" class="btn" id="clear" data-t="showAll"></button>
-    </div>
-    <div id="board"></div>
-    <div id="past" hidden></div>
-  </main>
+  </div>
 
   <aside id="side" hidden>
     <div class="side-head">

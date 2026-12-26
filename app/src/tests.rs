@@ -7,7 +7,7 @@ use serde_json::json;
 use std::fs;
 use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY};
 use tauri::webview::InvokeRequest;
-use tauri::WebviewWindow;
+use tauri::{Listener as _, WebviewWindow};
 
 /// Behaves like a session that asks one question: it writes the same two files, and waits for
 /// one key. `claude agents` and `claude rm` answer like the real ones. Like the real one, it writes
@@ -107,6 +107,22 @@ fn the_use_of_every_account_stands_beside_the_icon() {
     assert_eq!((tray::title(2, &snapshot), tray::title(0, &snapshot)), (Some("2".into()), None));
     let five = uses(&[("claude", "", true, &[5.0]), ("claude", "a", false, &[1.0]), ("claude", "b", false, &[60.0]), ("codex", "", true, &[7.0]), ("codex", "c", false, &[8.0])]);
     assert_eq!(tray::title(0, &five).unwrap(), "Claude 5%  Claude · b 60%  Codex 7%  Codex · c 8%", "room for four: the fullest, each in its usual place");
+}
+
+#[test]
+fn the_menu_of_the_icon_leads_to_the_settings() {
+    let lines = tray::lines(&Words { zh: false }, &[], &uses(&[("codex", "", true, &[7.0])]), None);
+    let does = |id: &str, text: &str| tray::Line::Does(id.into(), text.into());
+    assert_eq!(lines[lines.len() - 3..], [does("open", "Open Bellboard"), does("settings", "Settings…"), does("quit", "Quit Bellboard")]);
+    assert!(lines.contains(&does("accounts", "Codex 5 h 7%")), "{lines:?}");
+
+    let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+    let (send, asked) = channel();
+    app.listen_any("settings-asked", move |event| send.send(event.payload().to_string()).unwrap());
+    for (id, section) in [("settings", "null"), ("accounts", "\"accounts\"")] {
+        menu_chosen(app.handle(), id);
+        assert_eq!(asked.recv_timeout(Duration::from_secs(5)).as_deref(), Ok(section), "{id}");
+    }
 }
 
 #[test]
@@ -341,6 +357,7 @@ fn open_answer_and_stop() {
     // A newer version is in the page and in the menu, and never ends agents that nobody was asked about.
     let newer = update::Newer { version: "9.9.9".into(), notes: "news".into(), percent: None };
     assert_eq!(call(&window, "get_newer", json!({})), Ok(Value::Null));
+    assert_eq!(call(&window, "get_version", json!({})), Ok(json!(env!("CARGO_PKG_VERSION"))));
     *lock(&app.state::<Hub>().newer) = Some(newer);
     assert_eq!(call(&window, "get_newer", json!({})), Ok(json!({ "version": "9.9.9", "notes": "news", "percent": null })));
     assert_eq!(call(&window, "update_now", json!({ "end": false })), Err(json!("agentsRun")));

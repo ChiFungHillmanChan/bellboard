@@ -1,9 +1,10 @@
 // Drives the real page in Chrome, with a stand-in for the Rust side, through the moments where a
 // click or a key could reach the wrong agent.
 //   node tests/page.mjs        (CHROME=<path> for a Chrome in an unusual place)
+//   BELLBOARD_SHOTS=<folder> node tests/page.mjs        also saves pictures: <moment>-<lang>-<light|dark>.png
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -12,6 +13,8 @@ const web = join(import.meta.dirname, "..", "web");
 const places = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "/usr/bin/google-chrome"];
 const program = places.find((path) => path && existsSync(path));
 assert.ok(program, "Chrome was not found");
+const shots = process.env.BELLBOARD_SHOTS;
+if (shots) mkdirSync(shots, { recursive: true });
 
 // `calls`: what the page asked of the Rust side. `replies`: what that answers.
 const stub = `
@@ -23,10 +26,13 @@ window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }
 } } };
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
 let look = {}; // what the beat says about the window
+let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false };
+replies.set_settings = async ({ patch }) => (settings = { ...settings, ...patch });
+replies.get_version = async () => "1.2.3";
 const beat = () => on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1, ...look } });
 const push = (...list) => {
   beat();
-  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0 }, settings: { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false }, tools: [{ id: "claude", name: "Claude Code", installed: true }, { id: "codex", name: "Codex", installed: true }], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [{ id: "claude", name: "Claude Code", installed: true }, { id: "codex", name: "Codex", installed: true }, { id: "antigravity", name: "Antigravity", installed: false }], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -49,7 +55,7 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 
 const profile = mkdtempSync(join(tmpdir(), "bellboard-page-"));
 const chrome = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--disable-background-networking", "--window-size=1280,820", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-const late = setTimeout(() => { console.error("no answer from Chrome in time"); chrome.kill(); process.exit(1); }, 90_000);
+const late = setTimeout(() => { console.error("no answer from Chrome in time"); chrome.kill(); process.exit(1); }, shots ? 240_000 : 120_000);
 const address = await new Promise((done) => {
   let text = "";
   chrome.stderr.on("data", (data) => { text += data; const found = /ws:\/\/\S+/.exec(text); if (found) done(found[0]); });
@@ -74,6 +80,9 @@ const click = async (what, times = 1) => {
   for (let clickCount = 1; clickCount <= times; clickCount++) for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
 };
 const press = async (keys) => { for (const key of keys) await send("Input.dispatchKeyEvent", { type: "keyDown", text: key, key, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) }); };
+/** A key that types nothing. `modifiers`: 1 Alt, 2 Ctrl, 4 Cmd, 8 Shift. */
+const strike = (key, code, modifiers = 0) => send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code, modifiers });
+const resize = (width, height = 820) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: shots ? 2 : 1, mobile: false });
 const called = (name) => run(`await wait(150); return calls.filter(([c]) => c === "${name}").map(([, args]) => args)`);
 
 async function scene(name, play) {
@@ -250,8 +259,13 @@ try {
 
   await scene("a newer version is one click, and asks first when agents would end", async () => {
     const button = `$$("#update")[0]`;
-    assert.equal(await run(`push(); await wait(50); return ${button}.hidden`), true);
+    const marked = () => run(`return $$(".marked").map((n) => [n.id || n.dataset.key, n.title])`);
+    await run(`push(); on["settings-asked"]({ payload: "about" }); await wait(50)`);
+    assert.equal(await run(`return ${button}.hidden`), true);
+    assert.match(await run(`return $$("#settings-body")[0].textContent`), /Bellboard 1\.2\.3.*No newer version is known/);
+    assert.deepEqual(await marked(), []);
     await run(`on.newer({ payload: { version: "9.9.9", notes: "<b>news</b>", percent: null } }); calls.length = 0`);
+    assert.deepEqual(await marked(), [["open-settings", "Update to 9.9.9"], ["about", "Update to 9.9.9"]], "the way to it is marked");
     assert.deepEqual(await run(`return [${button}.hidden, ${button}.textContent, ${button}.title]`), [false, "Update to 9.9.9", "<b>news</b>"]);
     await click("#update");
     assert.deepEqual(await called("update_now"), [{ end: false }], "nothing runs here, so one click is enough");
@@ -263,7 +277,8 @@ try {
     assert.deepEqual(await called("update_now"), [{ end: false }], "it waits for the answer");
     await click('#confirm button[value=""]');
     assert.deepEqual(await called("update_now"), [{ end: false }], "Cancel means no");
-    await run(`on["update-asked"]({})`);
+    await run(`$$("#settings-done")[0].click(); on["update-asked"]({})`);
+    assert.equal(await run(`await wait(50); return $$("#update")[0].checkVisibility()`), true, "from the icon's menu too, it is seen how far it is");
     await click("#confirm-yes");
     assert.deepEqual(await called("update_now"), [{ end: false }, { end: false }, { end: true }]);
     await click("#confirm-yes");
@@ -276,22 +291,168 @@ try {
     const A = (id, chosen, more) => ({ id, tool: id.split("@")[0], name: id.split("@")[1] ?? "", chosen, signedIn: true, plan: "max", email: "", limits: [], at: Date.now(), ...more });
     window.madeAccounts = [A("claude", true, { limits: [limit(300, 42.6), limit(10080, 91)] }), A("claude@work", false, { email: "<b>me@example.com</b>" }), A("codex", true, { limits: [limit(10080, 14)] })];`;
 
-  await scene("all accounts and their use, and which one new agents get", async () => {
-    assert.equal(await run(`push(); await wait(50); return $$("#accounts")[0].hidden`), true, "nothing is known");
-    await run(`${accounts} push(); await wait(50)`);
-    assert.deepEqual(await run(`return $$("#limits .meter").map((m) => [m.textContent, m.dataset.level])`), [["Claude91%", "full"], ["Codex14%", "fine"]]);
-    await click("#limits");
-    const seen = await run(`await wait(50); return $$(".account").map((n) => [n.querySelector("b").textContent, n.querySelector("input").hidden, n.querySelector("input").checked, n.querySelectorAll(".account-limits .line").length])`);
-    assert.deepEqual(seen, [["Claude Code · usual account", false, true, 2], ["Claude Code · work", false, false, 0], ["Codex", true, true, 1]]);
-    assert.equal(await run(`return $$(".account")[1].textContent.includes("<b>me@example.com</b>")`), true, "text, not HTML");
-    await run(`$$(".account input")[1].click()`);
-    assert.deepEqual(await called("choose_account"), [{ tool: "claude", name: "work" }]);
-    await run(`madeAccounts[0].chosen = false; Object.assign(madeAccounts[1], { chosen: true, limits: [limit(300, 20)] }); push(); await wait(50)`);
-    assert.deepEqual(await run(`return $$("#limits .meter").map((m) => m.textContent)`), ["Claude · work20%", "Codex14%"], "whose numbers these are");
-    await run(`on["accounts-asked"]({}); await wait(20)`);
-    assert.equal(await run(`return $$("#accounts")[0].open`), true, "from the icon's menu");
+  const settingsAt = () => run(`await wait(50); return [!$$("#settings")[0].hidden, $$("#settings-nav [aria-current=true]").map((n) => n.dataset.key).join()]`);
+
+  await scene("the bar has the counts, the use of every account, and two buttons", async () => {
+    const usage = () => run(`await wait(50); return $$("#usage .meter").map((m) => [m.textContent, m.dataset.level])`);
+    assert.deepEqual(await run(`push(); await wait(50); return [...$$(".bar")[0].children].map((n) => n.id || (n.matches("[data-new]") ? "new" : n.outerHTML))`), ["counts", "usage", "new", "open-settings"]);
+    assert.equal(await run(`return $$("#usage")[0].hidden`), true, "nothing is known");
+    await run(`${accounts} push()`);
+    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Codex14%", "fine"]], "an account without limits has nothing to show");
+    await run(`madeAccounts[1].limits = [limit(300, 75), limit(10080, 20)]; push()`);
+    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Claude · work75%", "high"], ["Codex14%", "fine"]], "also one that new agents do not use, by its fullest limit");
+    await click("#usage");
+    assert.deepEqual(await settingsAt(), [true, "accounts"]);
+  });
+
+  await scene("in a narrow window the bar shows what fits, and never half of it", async () => {
+    await run(`${accounts} madeAccounts[1].limits = [limit(300, 75)]; window.counted = { working: 3, waiting: 1, idle: 2, open: 1, stalled: 1 }; push()`);
+    for (const [width, least] of [[1280, 3], [900, 2], [560, 1]]) {
+      await resize(width);
+      const [over, whole, half] = await run(`await wait(100); const bar = $$(".bar")[0], box = $$("#usage")[0].getBoundingClientRect();
+        const seen = $$("#usage .meter").map((m) => m.getBoundingClientRect()).filter((r) => r.top < box.bottom);
+        const whole = seen.filter((r) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.bottom <= box.bottom + 0.5).length;
+        return [bar.scrollWidth - bar.clientWidth, whole, seen.length - whole]`);
+      assert.ok(over <= 0 && whole >= least && half === 0, `${width}: ${[over, whole, half]}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("search, filter and earlier conversations stand above the board", async () => {
+    await run(`push({ id: "one" }, { id: "two", tool: "codex" }); await wait(50)`);
+    const names = () => run(`await wait(50); return $$("#board .name").map((n) => n.textContent)`);
+    assert.deepEqual(await run(`return ["search", "tool-filter", "past-toggle"].filter((id) => $$("#tools-row #" + id).length === 1).length`), 3);
     await click("#search");
-    assert.equal(await run(`return $$("#accounts")[0].open`), false);
+    await press("tw");
+    assert.deepEqual(await names(), ["two"]);
+    await run(`const s = $$("#search")[0]; s.value = ""; s.dispatchEvent(new Event("input")); const f = $$("#tool-filter")[0]; f.value = "claude"; f.dispatchEvent(new Event("change"))`);
+    assert.deepEqual(await names(), ["one"]);
+    await click("#past-toggle");
+    assert.deepEqual(await run(`await wait(50); return [$$("#past")[0].hidden, $$("#board")[0].hidden]`), [false, true]);
+    await run(`localStorage.clear()`);
+  });
+
+  await scene("Settings opens over the board, and closes to where it was opened", async () => {
+    await run(`push({ id: "A" }); await wait(50)`);
+    const at = () => run(`await wait(50); return [$$("#settings")[0].hidden, $$("#main")[0].checkVisibility(), document.activeElement.id]`);
+    await click("#open-settings");
+    assert.deepEqual(await at(), [false, false, "settings-h"]);
+    assert.deepEqual(await run(`return $$("#settings-nav button").map((n) => [n.dataset.key, n.textContent])`), [["general", "General"], ["accounts", "Accounts and use"], ["calls", "What Bellboard may call"], ["about", "About"]]);
+    assert.deepEqual(await settingsAt(), [true, "general"]);
+    await strike("Escape", 27);
+    assert.deepEqual(await at(), [true, true, "open-settings"]);
+    await run(`on["settings-asked"]({ payload: "calls" })`);
+    assert.deepEqual(await settingsAt(), [true, "calls"]);
+    await run(`on["settings-asked"]({ payload: null })`);
+    assert.deepEqual(await settingsAt(), [true, "calls"], "it stays where it is");
+    await click("#settings-done");
+    assert.deepEqual(await at(), [true, true, "open-settings"]);
+    await click("#open-settings");
+    await click("#open-settings");
+    assert.deepEqual(await at(), [true, true, "open-settings"], "its own button closes it too");
+  });
+
+  await scene("a setting is one click, and its control stays the same one", async () => {
+    await run(`push(); on["settings-asked"]({ payload: "general" }); await wait(50); $$("#settings-body button").find((b) => b.textContent === "中文").focus()`);
+    const picked = () => run(`await wait(50); return $$("#settings-body .pref").map((r) => r.querySelector("[aria-pressed=true]").textContent)`);
+    assert.deepEqual(await picked(), ["English", "1 s", "Needs me", "Ask me"]);
+    assert.ok(await run(`return $$("#settings-body .pref").every((r) => r.querySelector(".small").textContent.length > 10 && r.querySelector("[role=group]").getAttribute("aria-label") === r.querySelector("b").textContent)`), "each has a sentence, and a name for who cannot see it");
+    await strike("Enter", 13);
+    await run(`document.activeElement.click()`);
+    assert.deepEqual((await called("set_settings")).at(-1), { patch: { lang: "zh" } });
+    assert.deepEqual(await run(`return [document.documentElement.lang, $$("#settings-h")[0].textContent, document.activeElement.textContent]`), ["zh-Hant-HK", "設定", "中文"], "the focus is where it was");
+    await run(`$$("#settings-body button").find((b) => b.textContent === "5 秒").click(); $$("#settings-body button").find((b) => b.textContent === "結束程式").click()`);
+    assert.deepEqual((await called("set_settings")).slice(-2), [{ patch: { refreshMs: 5000 } }, { patch: { onClose: "quit" } }]);
+    assert.deepEqual(await picked(), ["中文", "5 秒", "等我時", "結束程式"]);
+    await run(`replies.set_settings = () => Promise.reject("no"); $$("#settings-body button").find((b) => b.textContent === "關閉").click(); await wait(50)`);
+    assert.equal(await run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), "未能儲存設定。", "said where the user looks");
+    assert.deepEqual(await picked(), ["中文", "5 秒", "等我時", "結束程式"]);
+  });
+
+  await scene("what Bellboard may call has a switch and one sentence each", async () => {
+    await run(`push(); on["settings-asked"]({ payload: "calls" })`);
+    const rows = await run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("[role=switch]").getAttribute("aria-label") === r.querySelector("b").textContent, r.querySelector("[role=switch]").getAttribute("aria-checked"), r.querySelector(".small").textContent])`);
+    assert.deepEqual(rows.map(([named, on]) => [named, on]), [[true, "true"], [true, "true"], ...(process.platform === "darwin" ? [[true, "false"]] : [])]);
+    assert.match(rows[0][2], /github\.com/);
+    for (const word of ["claude auth status", "codex app-server", "agy usage", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][2].includes(word), word);
+    await click("#settings-body [role=switch]");
+    assert.deepEqual(await called("set_settings"), [{ patch: { updates: false } }]);
+    assert.equal(await run(`return $$("#settings-body [role=switch]")[0].getAttribute("aria-checked")`), "false");
+  });
+
+  await scene("about says how fresh the board is and what it costs", async () => {
+    await run(`push(); on["settings-asked"]({ payload: "about" })`);
+    assert.match(await run(`await wait(50); return $$("#fresh")[0].textContent + $$("#cost")[0].textContent`), /Updated \d\d:\d\d:\d\d.*1 MB of memory/);
+    assert.equal(await run(`on.beat({ payload: { at: Date.now() - 9000, ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } }); await wait(1100); return $$("#fresh.stale").length`), 1, "old data never looks new");
+  });
+
+  await scene("Escape and a click go to one thing only", async () => {
+    await run(`push({ id: "A", job: "a" }); await bring(0); show(0, "Bash command\\n npm test\\n1. Yes"); await wait(50); push({ id: "A", terminal: 1, ...asks("ta", "Bash", "npm test") }); on["settings-asked"]({ payload: null }); await wait(700)`);
+    await run(`$$(".xterm-helper-textarea")[0].focus()`);
+    await strike("Escape", 27);
+    assert.deepEqual([(await settingsAt())[0], (await called("terminal_type")).map((c) => c.text)], [true, ["\u001b"]], "in a terminal it is the agent's");
+    await click("[data-new]");
+    assert.equal(await run(`await wait(50); return $$("#new")[0].open`), true);
+    await strike("Escape", 27);
+    assert.deepEqual([(await settingsAt())[0], await run(`return $$("#new")[0].open`)], [true, false], "a dialog comes first");
+    // The board comes back under the pointer, so a second click must not answer what is there.
+    await run(`$$("#settings-done")[0].click()`);
+    await click(".ask .btn.go");
+    assert.deepEqual(await called("answer"), []);
+    await run(`await wait(700)`);
+    await click(".ask .btn.go");
+    assert.equal((await called("answer")).length, 1);
+  });
+
+  await scene("Settings makes way for what the user asks to see", async () => {
+    await run(`window.counted = { waiting: 1 }; push({ id: "A", status: "waiting" }, { id: "B" }); on["settings-asked"]({ payload: null }); await wait(50)`);
+    await click("#counts [data-state=waiting]");
+    assert.deepEqual(await run(`await wait(50); return [$$("#settings")[0].hidden, $$("#board .name").map((n) => n.textContent)]`), [true, ["A"]]);
+    await run(`localStorage.clear(); on["settings-asked"]({ payload: null }); on["go-to"]({ payload: "claude:B" }); await wait(50)`);
+    assert.deepEqual(await run(`return [$$("#settings")[0].hidden, $$("#side-name")[0].textContent]`), [true, "B"]);
+    // In a narrow window the panel has the whole width, and Settings still opens.
+    await resize(700);
+    assert.deepEqual(await run(`await wait(50); on["settings-asked"]({ payload: null }); await wait(50); return [$$("#settings")[0].checkVisibility(), $$("#side")[0].checkVisibility()]`), [true, false]);
+    await click("#settings-done");
+    assert.equal(await run(`await wait(50); return $$("#side")[0].checkVisibility()`), true, "and gives the room back");
+    await run(`on["settings-asked"]({ payload: null }); await wait(50); $$(".bar [data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"; $$("#new-start")[0].click(); await wait(200)`);
+    assert.deepEqual(await run(`return [$$("#settings")[0].hidden, $$(".term")[0].checkVisibility()]`), [true, true], "a new agent is seen at once");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("a terminal that opens does not take the keys from Settings", async () => {
+    await run(`push({ id: "T", job: "t" }); replies.open_here = () => new Promise((done) => { window.finish = () => done(1); }); await bring(0); on["settings-asked"]({ payload: null }); await wait(50); finish(); await wait(200)`);
+    await strike("Escape", 27);
+    assert.deepEqual([await called("terminal_type"), await run(`return $$("#settings")[0].hidden`)], [[], true]);
+  });
+
+  await scene("Ctrl and a comma open Settings on Windows, also from a terminal", async () => {
+    await send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+    await send("Page.reload");
+    await run(`while (!window.on?.["quit-asked"]) await new Promise((done) => setTimeout(done, 50))`).catch(() => {});
+    await run(`await wait(200); push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus()`);
+    await strike(",", 188, 2);
+    assert.deepEqual([await settingsAt(), await called("terminal_type")], [[true, "general"], []]);
+    assert.equal(await run(`$$("#settings-nav [data-key=calls]")[0].click(); await wait(50); return $$("#settings-body .pref").length`), 2, "there is no menu bar");
+    await send("Emulation.setUserAgentOverride", { userAgent: "" });
+  });
+
+  await scene("all accounts, and which one new agents get", async () => {
+    await run(`push(); on["settings-asked"]({ payload: "accounts" }); await wait(50)`);
+    assert.match(await run(`return $$("#settings-body")[0].textContent`), /show up here/);
+    await run(`${accounts} push(); await wait(50)`);
+    const seen = () => run(`await wait(50); return $$(".account").map((n) => [n.closest(".project").querySelector("h3").textContent, n.querySelector("b").textContent, n.querySelector("input").hidden, n.querySelector("input").checked, n.querySelector(".use").textContent, n.querySelectorAll(".account-limits .line").length])`);
+    assert.deepEqual(await seen(), [["Claude Code", "usual account", false, true, "New agents use this", 2], ["Claude Code", "work", false, false, "Use for new agents", 0], ["Codex", "usual account", true, true, "", 1]]);
+    assert.equal(await run(`return $$(".account")[1].textContent.includes("<b>me@example.com</b>")`), true, "text, not HTML");
+    await click(".account:nth-child(2) .use");
+    assert.deepEqual(await called("choose_account"), [{ tool: "claude", name: "work" }]);
+    assert.deepEqual((await seen()).map((a) => a[4]), ["Use for new agents", "New agents use this", ""], "at once");
+    await run(`replies.choose_account = () => Promise.reject("noAccount")`);
+    await click(".account:nth-child(1) .use");
+    assert.deepEqual((await seen()).map((a) => a[3]), [false, true, true], "it did not work, so nothing has changed");
+    assert.match(await run(`return $$("#notice")[0].textContent`), /was not found/);
+    await click("#account-add");
+    assert.deepEqual(await run(`await wait(50); return [$$("#new")[0].open, $$("#account")[0].value, document.activeElement.id]`), [true, "+", "account-name"]);
   });
 
   await scene("a new agent with a new account", async () => {
@@ -340,6 +501,8 @@ try {
     assert.ok(await run(`return reads`) > 0);
     await run(`await wait(1200)`);
     assert.notEqual((await text())[1], state, "the seconds count again");
+    await run(`on["settings-asked"]({ payload: "about" }); await wait(50); look = { visible: false, front: false }; beat(); await wait(50); changes = 0; push(); await wait(2200)`);
+    assert.equal(await run(`return changes`), 0, "Settings stands still as well");
   });
 
   await scene("an agent that begins to wait rings three times, and nothing moves for ever", async () => {
@@ -367,6 +530,50 @@ try {
       push({ id: x, cwd: x, status: "waiting", doing: { text: x, at: 1 }, ask: { ...ask, questions: [{ text: x, multi: false, choices: [{ label: x, description: x }] }] } });
       await wait(50); $$(".row .name")[0].click(); await wait(200); return [$$("img").length, window.hacked ?? 0, $$(".turn").length]`);
     assert.deepEqual(seen, [0, 0, 3]);
+  });
+
+  if (shots) for (const lang of ["en", "zh"]) for (const look of ["light", "dark"]) await scene(`pictures: ${lang}, ${look}`, async () => {
+    const picture = async (moment) => {
+      await run(`await wait(250)`);
+      writeFileSync(join(shots, `${moment}-${lang}-${look}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    };
+    const [r, g, b] = look === "dark" ? [43, 43, 46] : [236, 236, 238]; // about what the glass of a Mac window looks like
+    await send("Emulation.setDefaultBackgroundColorOverride", { color: { r, g, b, a: 1 } });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: look }] });
+    await resize(1280);
+    await run(`settings.lang = "${lang}"; ${accounts} const now = Date.now();
+      madeAccounts[0].email = "me@example.com"; Object.assign(madeAccounts[1], { email: "me@work.example", plan: "team", limits: [limit(300, 75), limit(10080, 20)] });
+      madeAccounts.push({ ...madeAccounts[2], id: "antigravity", tool: "antigravity", plan: "", limits: [{ ...limit(10080, 3), models: "Gemini" }, { ...limit(10080, 0), models: "Claude and GPT" }] });
+      window.counted = { working: 2, waiting: 1, idle: 1, stalled: 1 };
+      window.fill = () => push({ id: "fix the login page", status: "waiting", since: now - 95000, startedAt: now - 4e6, terminal: 1, ...asks("t", "Bash", "npm test -- --run login") },
+        { id: "new checkout", status: "busy", since: now - 40000, startedAt: now - 9e6, doing: { text: "Edit src/cart.ts", at: now - 3000 }, meter: { used: 84000, window: 200000 } },
+        { id: "read the logs", tool: "codex", status: "busy", since: now - 8000, startedAt: now - 5e5, doing: { text: "rg timeout logs/", at: now - 1000 } },
+        { id: "write the notes", status: "idle", since: now - 600000, startedAt: now - 7e6, doing: { text: "The notes are ready.", at: now - 600000 } },
+        { id: "old import", kind: "background", job: "j", status: "blocked", pid: null, startedAt: now - 9e7 });
+      fill()`);
+    await picture("board");
+    await click("#open-settings");
+    const ids = await run(`return $$("#settings-nav button").map((n) => n.dataset.key)`);
+    for (const id of ids) {
+      await run(`$$("#settings-nav [data-key=${id}]")[0].click()`);
+      await picture(id);
+    }
+    await run(`$$("#settings-nav [data-key=accounts]")[0].click(); $$("#settings-body")[0].scrollTop = 1e4`);
+    await picture("accounts-end");
+    await run(`$$("#settings-nav [data-key=about]")[0].click(); on.newer({ payload: { version: "9.9.9", notes: "", percent: null } })`);
+    await picture("about-newer");
+    await resize(560, 720);
+    for (const id of ids) {
+      await run(`$$("#settings-nav [data-key=${id}]")[0].click()`);
+      await picture(`narrow-${id}`);
+    }
+    await run(`$$("#settings-done")[0].click()`);
+    await picture("narrow-board");
+    await resize(1280);
+    await run(`$$(".row .name")[1].click(); await wait(50)`);
+    await picture("side-board");
+    await run(`on["settings-asked"]({ payload: "accounts" })`);
+    await picture("side-accounts");
   });
 } catch (error) {
   failed = error;
