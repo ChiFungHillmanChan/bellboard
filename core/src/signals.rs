@@ -2,11 +2,14 @@
 //! (see `status`). The old ways are the bell, and a notice with words in it.
 //! An agent needs no change and no setting to be heard.
 
+use crate::scroll::switched;
 use crate::status::{Need, Records, State, ANSWER};
 use serde::Serialize;
 
 /// Longer than any notice. The rest of a longer one is left out.
 const MAX: usize = 4_096;
+/// The mode in which a paste stands between two marks.
+const PASTES: u16 = 2004;
 /// These two can never be the text of a command, which starts with a number.
 const BELL: &str = "bell";
 const RESET: &str = "reset";
@@ -31,7 +34,10 @@ pub struct Listener {
     at: At,
     /// Inside a string, after an ESC that may end it.
     ending: bool,
+    /// What the open string or ESC [ holds up to now.
     command: Vec<u8>,
+    /// It has switched on pasting in brackets.
+    pastes: bool,
     records: Records,
     /// It reports its state, so its bells say nothing new.
     reports: bool,
@@ -99,6 +105,12 @@ impl Listener {
         Some(Says { state: State::Blocked, need: None, text: words.clone(), number: self.number })
     }
 
+    /// Whether a text can be given to the program as one piece, between two marks. Without that, every
+    /// character is a key of its own, and a new line in it is Enter.
+    pub fn pastes(&self) -> bool {
+        self.pastes
+    }
+
     /// The bells and the commands in this piece.
     fn sequences(&mut self, bytes: &[u8]) -> Vec<String> {
         let mut calls = vec![];
@@ -125,6 +137,7 @@ impl Listener {
                     b'P' | b'X' | b'^' | b'_' => At::Other,
                     0x1b => At::Escape,
                     b'c' => {
+                        self.pastes = false;
                         calls.push(RESET.into());
                         At::Text
                     }
@@ -135,6 +148,11 @@ impl Listener {
             } else if self.at == At::Control {
                 if (0x40..=0x7e).contains(&b) {
                     self.at = At::Text;
+                    if let Some((_, on)) = switched(&self.command, b).into_iter().rfind(|(mode, _)| *mode == PASTES) {
+                        self.pastes = on;
+                    }
+                } else if self.command.len() < MAX {
+                    self.command.push(b);
                 }
             } else if b == 0x07 {
                 calls.push(BELL.into());
@@ -234,6 +252,24 @@ mod tests {
                 assert_eq!(heard(&[&whole[..i], &whole[i..j], &whole[j..]]), ["need you", ""], "cut at {i} and {j}");
             }
         }
+    }
+
+    #[test]
+    fn whether_the_program_takes_a_paste_as_one_piece() {
+        let after = |pieces: &[&str]| {
+            let mut listener = Listener::default();
+            pieces.iter().for_each(|p| drop(listener.hear(p.as_bytes())));
+            listener.pastes()
+        };
+        assert!(!after(&[]) && !after(&["hello"]));
+        assert!(after(&["\x1b[?2004h"]) && after(&["\x1b[?1049;2004h\x1b[?25l\x1b[1mhi"]));
+        assert!(!after(&["\x1b[?2004h", "\x1b[?2004l"]) && !after(&["\x1b[?2004h", "\x1bc"]), "off again");
+        assert!(!after(&["\x1b[2004h"]) && !after(&["\x1b[?12004h"]) && !after(&["\x1b[?2004$p"]) && !after(&["\x1b]0;[?2004h\x07"]), "something else");
+        let whole = "a\x1b[?2004hb";
+        for i in 0..whole.len() {
+            assert!(after(&[&whole[..i], &whole[i..]]), "cut at {i}");
+        }
+        assert!(after(&["\x1b[", &"1".repeat(1_000_000), "m\x1b[?2004h"]), "after one that is far too long");
     }
 
     #[test]

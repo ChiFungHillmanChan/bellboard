@@ -39,6 +39,13 @@ impl Scroll {
     }
 }
 
+/// The modes that a sequence switches, and whether it switches them on. `body` is what stands between
+/// ESC [ and the `last` letter.
+pub(crate) fn switched(body: &[u8], last: u8) -> Vec<(u16, bool)> {
+    let Some(modes) = body.strip_prefix(b"?").filter(|_| matches!(last, b'h' | b'l')) else { return vec![] };
+    String::from_utf8_lossy(modes).split(';').filter_map(|mode| Some((mode.parse().ok()?, last == b'h'))).collect()
+}
+
 /// What the lost beginning had switched on: the second screen, the mouse, pasting in brackets. A tool
 /// says so once, at its start. Without the last one, a text of several lines that the user pastes
 /// would be sent line by line.
@@ -58,10 +65,7 @@ impl Before {
             ([_], b'c') => *self = Before::default(),
             ([_, _, ..], 0x20..=0x3f) if self.open.len() < LONGEST => self.open.push(byte),
             (open, _) => {
-                if let Some(modes) = open.strip_prefix(b"\x1b[?").filter(|_| matches!(byte, b'h' | b'l')) {
-                    let modes = String::from_utf8_lossy(modes);
-                    self.modes.extend(modes.split(';').filter_map(|mode| Some((mode.parse().ok()?, byte == b'h'))));
-                }
+                self.modes.extend(open.strip_prefix(b"\x1b[").map(|body| switched(body, byte)).unwrap_or_default());
                 self.open.clear();
             }
         }
