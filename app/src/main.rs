@@ -547,7 +547,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let first = first.map(|text| First { text, since: Instant::now() });
     let open = Open { pty, terminal, listening, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None };
     let view = open.view();
-    terminals.last= id;
+    terminals.last = id;
     terminals.open.insert(id, open);
     if by_itself {
         let _ = app.emit("terminal-opened", view);

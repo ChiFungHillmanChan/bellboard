@@ -4,11 +4,16 @@
 import { awake } from "./awake.js";
 import { $, el } from "./dom.js";
 import { menuOf, promptHas, screenHas } from "./format.js";
+import { shortcut } from "./keys.js";
 import { settingsOpen } from "./settings.js";
 
 const { invoke, Channel } = window.__TAURI__.core;
 const mac = navigator.userAgent.includes("Macintosh");
-/** number -> { term, box, tool, folder, key, ended } and how it is attached: `output` (the channel, or
+/** The tool of a terminal that runs the user's own shell. */
+export const SHELL = "shell";
+/** number -> { term, box }, what runs in it or did last (tool, account, folder, name), `plain` (it runs the
+ *  user's shell, whatever they start in that), `ended` (false, or the how manyth to end), `closing` (the user
+ *  has closed it, and does not want its last words) and how it is attached: `output` (the channel, or
  *  null), `live` (its picture is up to date), `drawn` (a promise for that, which `settle` keeps), `looks`
  *  (who reads it now), `answers` (what its tool asks the terminal is answered here), `left` (a promise:
  *  the page has left it, and nothing more comes). For the next picture: `up` (how far from the end the user
@@ -18,6 +23,15 @@ export const terminals = new Map();
 /** What a terminal sends when it comes to the front, and when it is not there any more. */
 const FRONT = "\x1b[I", AWAY = "\x1b[O";
 let shown = null;
+let endings = 0;
+
+let own = null; // the last key that went down, if it is a shortcut of this window
+/** Whether a program in a terminal must not hear of this key, nor of the character or the end that belongs to
+ *  it. What the shortcut does is in app.js. */
+function isOurs(event) {
+  if (event.type === "keydown") own = shortcut(event, mac) && event.code;
+  return own !== null && own === event.code;
+}
 
 // Always dark: every agent's colours are made for that.
 const theme = { background: "#1c1c1e", foreground: "#f2f2f7", cursor: "#f2f2f7", selectionBackground: "#48607f" };
@@ -30,11 +44,12 @@ function create(about) {
   term.open(box);
   // Windows has one key for "copy" and "stop": it copies when something is selected.
   term.attachCustomKeyEventHandler((event) => {
+    if (isOurs(event)) return false;
     if (mac || !event.ctrlKey || event.altKey || event.type !== "keydown") return true;
     const key = event.key.toLowerCase();
     return !(key === "v" || (key === "c" && term.hasSelection()));
   });
-  const entry = { term, box, ended: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, answers: false, left: Promise.resolve(), up: 0, told: null, old: false, ...about };
+  const entry = { term, box, plain: about.tool === SHELL, ended: false, closing: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, answers: false, left: Promise.resolve(), up: 0, told: null, old: false, ...about };
   // One that was made out of sight cannot be measured before it is drawn for the first time.
   const first = term.onRender(() => { if (size(entry)) { first.dispose(); fit(); } });
   return entry;
@@ -220,7 +235,16 @@ export function adopt({ id, cols, rows, ...about }) {
   add(id, entry);
 }
 
-/** `what` is { new: { tool, folder } } or { continue: { key } }. Answers the terminal's number.
+/** Keeps what the board says about each terminal: once it has ended, the board does not have it any more. */
+export function remember(sessions) {
+  for (const { terminal, tool, account, cwd, name } of sessions) {
+    const entry = terminals.get(terminal);
+    if (entry) Object.assign(entry, { tool, account, folder: cwd, name });
+  }
+}
+
+/** `what` is { new: { tool, folder } }, { shell: { folder } } or { continue: { key } }, and `about` what runs in
+ *  it: { tool, account, folder, name }. Answers the terminal's number.
  *  It stays out of sight until `showTerminal`: the user may be typing in another one. */
 export async function openHere(what, about) {
   const area = $("terms");
@@ -259,17 +283,19 @@ export function showTerminal(id, takesKeys = true) {
   if (id !== null) requestAnimationFrame(() => {
     fit();
     // What is being typed in a search or in the message box must not go to an agent, nor a key that is
-    // meant for Settings.
+    // meant for Settings. A field that has just been hidden has the focus for one more moment.
     const has = document.activeElement;
-    if (shown === id && !settingsOpen() && !has?.matches("input, select, #say-text") && (takesKeys || has === document.body)) terminals.get(id)?.term.focus();
+    const typing = has?.matches("input, select, #say-text") && has.offsetWidth > 0;
+    if (shown === id && !settingsOpen() && !typing && (takesKeys || has === document.body)) terminals.get(id)?.term.focus();
   });
 }
 
 export function ended(id) {
   const entry = terminals.get(id);
   if (!entry || entry.ended) return;
-  entry.ended = true;
+  entry.ended = ++endings;
   entry.old = !entry.live;
+  entry.settle(); // whoever waits to read it has nothing to answer there any more
 }
 
 export function forget(id) {

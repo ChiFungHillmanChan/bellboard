@@ -2,7 +2,7 @@
 // the agent's own input line, and presses Enter only when it stands alone there (`say_to` in Rust).
 import { $, put } from "./dom.js";
 import { lampOf } from "./format.js";
-import { canMove, current, isOpen } from "./side.js";
+import { canMove, current, isOpen, isPlain } from "./side.js";
 import { terminals } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -41,13 +41,14 @@ export function drawCompose(session, name, t, reason) {
   for (const id of kept.keys()) if (!terminals.has(id)) kept.delete(id);
   const id = current.terminal;
   const lamp = session && lampOf(session);
-  $("say").hidden = !isOpen() || Boolean(current.sub || terminals.get(id)?.ended) || (id === null && !current.starting && (!canMove(session) || session.past));
+  // A shell is typed to in its terminal. The app types only on the input line of an agent that it has opened.
+  $("say").hidden = !isOpen() || isPlain() || Boolean(current.sub || terminals.get(id)?.ended) || (id === null && !current.starting && (!canMove(session) || session.past));
   if (shown !== id) {
     shown = id;
     fill(id === null ? "" : of(id).draft);
   }
   // It has its room from the start, so that a new terminal gets the size that it keeps.
-  const closed = id === null && !current.starting ? reason("notHere") : !session || id === null ? t("starting") : lamp === "waiting" ? reason("asking") : null;
+  const closed = isPlain() || (id === null && !current.starting) ? reason("notHere") : !session || id === null ? t("starting") : lamp === "waiting" ? reason("asking") : null;
   key = closed === null ? session.key : null;
   if (box.disabled !== Boolean(closed)) {
     if (closed) held = document.activeElement === box ? id : null;

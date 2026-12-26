@@ -3,12 +3,13 @@ import { $, el, put, putCut } from "./dom.js";
 import { lampOf, shortPath } from "./format.js";
 import { subName } from "./subs.js";
 import { sync } from "./sync.js";
-import { forget, showTerminal, terminals } from "./term.js";
+import { forget, SHELL, showTerminal, terminals } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
-/** What is shown: a session's key, a terminal's number, or both. `sub`: the subagent whose conversation covers
- *  that for now, with the key and the name of the agent that it belongs to. */
-export const current = { key: null, terminal: null, starting: false, sub: null };
+/** What is shown: a session's key, a terminal's number, or both. `starting`: what is about to run in a new
+ *  terminal, { tool, account, folder, name }, or null. `sub`: the subagent whose conversation covers that for
+ *  now, with the key and the name of the agent that it belongs to. */
+export const current = { key: null, terminal: null, starting: null, sub: null };
 /** Whose conversation this page wants now, and what it has: a session, or one of its subagents. `known`: the
  *  app has answered. */
 const about = () => (current.sub ? `${current.sub.key}/${current.sub.id}` : current.key);
@@ -19,38 +20,49 @@ let empty = ""; // what stands in place of a conversation without a word
 let asking = false;
 const listed = new Set(); // sessions whose list of subagents is open here
 
-export const isOpen = () => current.key !== null || current.terminal !== null || current.starting;
+export const isOpen = () => current.key !== null || current.terminal !== null || current.starting !== null;
+/** Whether what is shown is a terminal with the user's own shell, or will be. An agent that they start in it is
+ *  one more program of theirs. */
+export const isPlain = () => Boolean(terminals.get(current.terminal)?.plain) || current.starting?.tool === SHELL;
 
 /** Whether a session that runs somewhere else, or ended before, can go on in a terminal here. */
 export const canMove = (session) => Boolean(session?.sessionId) && ["claude", "codex", "antigravity"].includes(session.tool) && lampOf(session) !== "stalled";
 
-/** Makes room for a terminal that is about to start: its size has to be known first. */
-export function prepare() {
-  open(null, null);
-  current.starting = true;
+/** Makes room for a terminal that is about to start, once the page is drawn: its size has to be known first.
+ *  `session`: what goes on in it, if it is nothing new. */
+export function prepare(starting, session = null) {
+  open(session, null);
+  current.starting = starting;
 }
 
-export function open(session, terminal = session?.terminal ?? null) {
-  if (current.terminal !== terminal && terminals.get(current.terminal)?.ended) forget(current.terminal);
+export function open(session, terminal = session?.terminal ?? null, takesKeys = true) {
   current.key = session?.key ?? null;
   current.terminal = terminal;
-  current.starting = false;
+  current.starting = null;
   current.sub = null;
   if (talk.about !== about()) turnTo(nothing());
   put($("side-error"), "");
   $("side").hidden = false;
   $("split").classList.add("open");
-  showTerminal(terminal);
+  showTerminal(terminal, takesKeys);
   readTalk();
+  forgetOld();
 }
 
 export function close() {
-  if (terminals.get(current.terminal)?.ended) forget(current.terminal);
-  current.key = current.terminal = current.sub = null;
-  current.starting = false;
+  current.key = current.terminal = current.starting = current.sub = null;
   $("split").classList.remove("open");
   $("side").hidden = true;
+  widen(false);
   showTerminal(null);
+  forgetOld();
+}
+
+/** Whether the panel has the whole window, without the board. In a narrow window it always has. */
+export const isWide = () => document.body.hasAttribute("data-wide");
+export function widen(wide) {
+  document.body.toggleAttribute("data-wide", wide);
+  $("side-wide").dataset.label = wide ? "showBoard" : "wide";
 }
 
 export const isListed = () => listed.has(current.key);
@@ -79,10 +91,12 @@ export function backInPlace() {
   $("talk").scrollTop = behind.top ?? $("talk").scrollHeight;
 }
 
-/** Forgets the terminals that have ended, once nothing on the board leads to them. The one that is shown
- *  stays until the user leaves it. */
-export function forgetEnded(sessions) {
-  for (const [id, { ended }] of terminals) if (ended && id !== current.terminal && !sessions.some((s) => s.terminal === id)) forget(id);
+/** The app keeps the last words of so many terminals that have ended (`LAST_WORDS` in main.rs). */
+const KEPT = 8;
+/** Forgets those that ended before these. The one that is shown stays until the user leaves it. */
+export function forgetOld() {
+  const ended = [...terminals].filter(([, entry]) => entry.ended).sort(([, a], [, b]) => b.ended - a.ended);
+  for (const [id] of ended.slice(KEPT)) if (id !== current.terminal) forget(id);
 }
 
 /** Asks for the conversation again; the answer is empty when nothing was added. */
@@ -140,7 +154,7 @@ function drawTalk() {
 export function render(state, sessions, t, toolOf) {
   if (!isOpen()) return;
   let session = sessions.find((s) => s.key === current.key);
-  const terminal = terminals.get(current.terminal);
+  const terminal = terminals.get(current.terminal) ?? current.starting;
   // What runs in the terminal that is shown decides: a new agent gets its place on the board a
   // moment later, and after /clear the old session can go on somewhere else.
   if (current.terminal !== null) {
@@ -160,14 +174,17 @@ export function render(state, sessions, t, toolOf) {
   put($("side-tool"), session || terminal ? toolOf(session ?? terminal) : "");
   $("side-tool").hidden = !$("side-tool").textContent;
   put($("side-state"), over ? t("ended") : session ? t(`state.${session.status === "shell" ? "shell" : lamp}`) : t("starting"));
-  put($("side-folder"), shortPath(folder ?? "", state.home));
+  const place = shortPath(folder ?? "", state.home);
+  put($("side-folder"), place);
+  if ($("side-name").title !== place) $("side-name").title = place;
   drawMeter($("side-meter"), session?.meter, t);
   $("side-show").hidden = !session?.pid || current.terminal !== null || Boolean(session.job);
-  $("side-here").hidden = current.terminal !== null || current.starting || !canMove(session);
+  $("side-here").hidden = current.terminal !== null || current.starting !== null || !canMove(session);
   put($("side-here"), t(session?.past ? "goOn" : session?.job ? "openHere" : "continueHere"));
   $("side-here").classList.toggle("go", Boolean(session?.past));
   $("side-stop").hidden = over || Boolean(session?.past) || (current.starting && !session);
-  put($("side-stop"), t(lamp === "stalled" ? "remove" : "stop"));
+  put($("side-stop"), t(lamp === "stalled" ? "remove" : (session ?? terminal)?.tool === SHELL ? "shut" : "stop"));
+  put($("side-wide").lastElementChild, isWide() ? t("showBoard") : "");
   drawSubHead(session, t);
   $("talk").hidden = !current.sub && (current.terminal !== null || (current.starting && current.key === null));
   const ended = over && !current.sub;

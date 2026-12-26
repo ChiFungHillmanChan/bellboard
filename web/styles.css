@@ -270,12 +270,57 @@ button.choice:hover { border-color: var(--accent); }
 
 /* ---- one session ---- */
 #side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--bar); }
+/* The strip of the terminals: one line of a fixed height, whatever is in it, so that the terminal under it never
+   gets another size. It slides, and where more is out of sight it fades. */
+.tabs { position: relative; flex: none; display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 12px 0 10px; border-bottom: 1px solid var(--line); }
+.tabs-list {
+  position: relative; display: flex; gap: 2px; min-width: 0; overflow: auto hidden; scroll-padding: 0 30px; scrollbar-width: none;
+  --l0: 0px; --l1: 0px; --r0: 0px; --r1: 0px; /* from here it can be seen a little, and from there it is all there */
+  --fade: linear-gradient(to right, transparent var(--l0), #000 var(--l1), #000 calc(100% - var(--r1)), transparent calc(100% - var(--r0)));
+  -webkit-mask: var(--fade); mask: var(--fade);
+}
+.tabs-list::-webkit-scrollbar { display: none; }
+.tabs:not([data-left=""]) > .tabs-list { --l1: 28px; }
+.tabs:not([data-right=""]) > .tabs-list { --r1: 28px; }
+/* Someone who waits for the user is out of sight there. It is no lamp, or it would seem to be that of its neighbour. */
+.tabs[data-left="waiting"] > .tabs-list { --l0: 18px; }
+.tabs[data-right="waiting"] > .tabs-list { --r0: 18px; }
+.tabs::before, .tabs::after { display: none; position: absolute; z-index: 1; top: 11px; width: 16px; height: 16px; border-radius: 50%; background: var(--orange); color: #1d1d1f; font: 700 14px/14px var(--ui); text-align: center; }
+.tabs[data-left="waiting"]::before, .tabs[data-right="waiting"]::after { display: block; }
+.tabs::before { content: "‹"; left: 10px; }
+.tabs::after { content: "›"; right: 44px; }
+.tab { flex: none; display: flex; align-items: center; max-width: 190px; border: 1px solid transparent; border-radius: 9px; }
+.tab:hover { background: var(--well); }
+.tab:has([aria-selected="true"]) { background: var(--control); border-color: var(--line); box-shadow: inset 0 1px 0 var(--edge); }
+/* One that has ended is only an outline of a terminal. */
+.tab:has([data-state="ended"]) { border: 1px dashed color-mix(in srgb, var(--second) 60%, transparent); }
+.tab-pick { display: flex; align-items: center; gap: 7px; min-width: 0; height: 26px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--second); font: 500 12.5px/1 var(--ui); }
+.tab-pick[aria-selected="true"] { color: var(--text); }
+.tab-pick .lamp { width: 8px; height: 8px; margin: 0; }
+.tab-pick[data-state="ended"] .lamp { display: none; }
+.tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 20px; }
+.tab-close { flex: none; width: 20px; height: 20px; margin: 0 4px 0 -5px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--second); font: 400 11px/1 var(--ui); }
+.tab-close:hover { background: var(--line); color: var(--text); }
+.tabs button:focus-visible { outline-offset: -3px; } /* there is no room for it outside */
+.tabs > .btn { flex: none; width: 28px; height: 28px; padding: 0; border-color: transparent; background: transparent; box-shadow: none; font-size: 17px; }
+.tabs > .btn:hover { background: var(--well); }
 .side-head { padding: 14px 18px 12px; display: grid; gap: 4px; border-bottom: 1px solid var(--line); }
 .side-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .side-title h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
 .side-title .lamp { margin: 0; }
-.side-title #side-close { margin-left: auto; }
-.side-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.side-title .state { margin-right: auto; }
+.side-title .btn { flex: none; height: 27px; }
+#side-wide svg { display: block; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+/* The way back to the board says what it is. */
+[data-wide] #side-wide { padding: 0 12px; }
+[data-wide] #side-wide svg { display: none; }
+/* As high without a button as with one: what is under it keeps its size when a tool starts or ends. */
+.side-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 31px; margin-top: 6px; }
+/* In a low window the terminal needs the room more. The name still says the folder to who points at it. */
+@media (max-height: 560px) {
+  .side-head { gap: 0; padding: 6px 18px 7px; }
+  #side-folder { display: none; }
+}
 /* The subagents beside the terminal: one line, which opens into a list (its height: `hold` in subs.js). In a
    small window the list gives way first, down to that line, and only then the terminal. At its sides the ring of
    the focus has no room outside. */
@@ -356,11 +401,15 @@ dialog.narrow { width: min(440px, calc(100vw - 40px)); }
 .error:empty { display: none; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
+/* The panel instead of the board: when the user wants that, and always in a narrow window. */
+[data-wide] .split.open { grid-template-columns: minmax(0, 1fr); }
+[data-wide] .split.open:not(.covered) .left, [data-wide] .split.covered #side { display: none; }
+[data-wide] #side { border-left: 0; }
 @media (max-width: 960px) { .chip span:last-child { display: none; } }
 @media (max-width: 860px) {
   .chip { padding: 7px 5px; }
   .split.open { grid-template-columns: minmax(0, 1fr); }
-  .split.open:not(.covered) .left, .split.covered #side { display: none; }
+  .split.open:not(.covered) .left, .split.covered #side, #side-wide { display: none; }
   #side { border-left: 0; }
 }
 @media (max-width: 680px) { .age { display: none; } .bar { gap: 6px; padding-right: 12px; } .bar .btn { padding: 8px 10px; } }

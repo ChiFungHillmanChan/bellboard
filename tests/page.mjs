@@ -1,6 +1,7 @@
 // Drives the real page in Chrome, with a stand-in for the Rust side, through the moments where a
 // click or a key could reach the wrong agent.
 //   node tests/page.mjs        (CHROME=<path> for a Chrome in an unusual place)
+//   node tests/page.mjs <words>        only the scenes that have these words in their name
 //   BELLBOARD_SHOTS=<folder> node tests/page.mjs        also saves pictures: <moment>-<lang>-<light|dark>.png
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -39,7 +40,9 @@ replies.terminal_attach = async ({ id, output }) => { pages[id] = output; output
 replies.terminal_detach = async ({ id }) => { delete pages[id]; };
 replies.terminals = async () => JSON.parse(sessionStorage.getItem("terminals")) ?? [];
 /** A terminal that the app opens by itself. */
-const openedByApp = (id) => on["terminal-opened"]({ payload: { id, key: null, tool: "claude", folder: "/w/shop", cols: 100, rows: 30 } });
+const openedByApp = (id, tool = "claude") => on["terminal-opened"]({ payload: { id, key: null, tool, folder: "/w/shop", cols: 100, rows: 30 } });
+/** How the board shows a plain terminal: the user's own shell. */
+const plain = (terminal, more) => ({ id: "shop", key: "shell:" + terminal, tool: "shell", sessionId: null, status: "open", terminal, ...more });
 /** What the terminal on the screen shows. */
 const screenText = () => $$(".term").find((n) => n.checkVisibility())?.querySelector(".xterm-rows").textContent.trim(); // the cursor is a space
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
@@ -50,7 +53,7 @@ replies.get_version = async () => "1.2.3";
 const beat = () => on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1, ...look } });
 const push = (...list) => {
   beat();
-  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [{ id: "claude", name: "Claude Code", installed: true }, { id: "codex", name: "Codex", installed: true }, { id: "antigravity", name: "Antigravity", installed: false }, ...(window.moreTools ?? [])], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [{ id: "claude", name: "Claude Code", installed: true }, { id: "codex", name: "Codex", installed: true }, { id: "antigravity", name: "Antigravity", installed: false }, ...(window.moreTools ?? []), { id: "shell", name: "shell", installed: true }], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -74,7 +77,7 @@ const profile = mkdtempSync(join(tmpdir(), "bellboard-page-"));
 // Without the flag about occluded windows the page counts as hidden, and draws nothing, from the moment when the
 // computer's display turns off.
 const chrome = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--disable-background-networking", "--disable-backgrounding-occluded-windows", "--window-size=1280,820", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-const late = setTimeout(() => { console.error("no answer from Chrome in time"); chrome.kill(); process.exit(1); }, shots ? 300_000 : 180_000);
+const late = setTimeout(() => { console.error("no answer from Chrome in time"); chrome.kill(); process.exit(1); }, 600_000);
 const address = await new Promise((done) => {
   let text = "";
   chrome.stderr.on("data", (data) => { text += data; const found = /ws:\/\/\S+/.exec(text); if (found) done(found[0]); });
@@ -123,6 +126,7 @@ const resize = async (width, height = 820) => {
 const called = (name) => run(`await wait(150); return calls.filter(([c]) => c === "${name}").map(([, args]) => args)`);
 
 async function scene(name, play) {
+  if (!name.includes(process.argv[2] ?? "")) return;
   await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
   for (let i = 0; i < 100 && !(await run(`return Boolean(window.on?.["quit-asked"])`).catch(() => false)); i++) await new Promise((done) => setTimeout(done, 50));
   await play();
@@ -751,18 +755,20 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
-  await scene("a terminal that has ended is kept only while something leads to it", async () => {
+  await scene("a terminal that has ended is kept until eight others have ended since", async () => {
     const kept = async (expected, why) => until(async () => assert.deepEqual(await run(`return [...(await import("/term.js")).terminals.keys()]`), expected, why));
-    await run(`for (const id of [1, 2, 3]) openedByApp(id); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    const ends = (...ids) => run(`for (const id of ${JSON.stringify(ids)}) { openedByApp(id); on["terminal-ended"]({ payload: id }); }`);
+    await run(`for (const id of [1, 2, 3]) openedByApp(id); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }, { id: "C", terminal: 3 })`);
     await choose(0);
-    await run(`on["terminal-ended"]({ payload: 3 })`);
-    await kept([1, 2], "nothing on the board leads to it");
-    await run(`on["terminal-ended"]({ payload: 1 }); on["terminal-ended"]({ payload: 2 })`);
-    await kept([1, 2], "the board still shows both");
-    await run(`look = { visible: false, front: false }; push(); beat()`);
-    await kept([1], "the one on the screen stays, also when nobody sees the window");
-    await run(`look = {}; beat(); $$("#side-close")[0].click()`);
-    await kept([], "until the user closes it");
+    await run(`for (const id of [1, 3, 2]) on["terminal-ended"]({ payload: id }); look = { visible: false, front: false }; push(); beat()`);
+    await kept([1, 2, 3], "also when the board has none of them, and nobody sees the window");
+    await run(`look = {}; beat()`);
+    await ends(4, 5, 6, 7, 8, 9);
+    await kept([1, 2, 3, 4, 5, 6, 7, 8, 9], "eight others, but the first one is on the screen");
+    await ends(10);
+    await kept([1, 2, 4, 5, 6, 7, 8, 9, 10], "the app has not kept the last words of number 3 either");
+    await run(`$$("#side-close")[0].click()`);
+    await kept([2, 4, 5, 6, 7, 8, 9, 10], "and the user has left the first one");
     assert.deepEqual(await called("terminal_close"), [], "none of this closes a terminal");
   });
 
@@ -1244,7 +1250,7 @@ try {
         assert.deepEqual([now.box, now.below], ["say-text", 0], `the message box can be clicked, ${what}`);
         // With six lines in the smallest window there is no room for five rows, also when the list is closed.
         if (!draft || height > 420) assert.ok(now.rows >= 0, `the terminal has room for its rows, ${what}`);
-        assert.ok(now.strip >= now.line && (draft || now.strip > now.line), `the line stays, ${what}`);
+        assert.ok(now.strip >= now.line && (draft || now.strip > now.line + 20), `the line stays, and without a draft some of the list too, ${what}`);
       });
     }
     await run(`const text = $$("#say-text")[0]; text.value = ""; text.dispatchEvent(new Event("input", { bubbles: true }))`);
@@ -1424,6 +1430,321 @@ try {
     await moved(["attach 1"]);
   });
 
+  /** The strip of terminals: the name and the state of each, and whether it is the one on the screen. */
+  const tabs = () => run(`return $$("#side-tabs")[0].checkVisibility() ? $$("#side-tabs [role=tab]").map((n) => [n.textContent, n.dataset.state, n.getAttribute("aria-selected") === "true"]) : null`);
+  const isTabs = (expected, why) => until(async () => assert.deepEqual(await tabs(), expected, why));
+  /** The page as it is on a Mac, or on Windows, whatever this computer is. */
+  const as = async (mac) => {
+    await send("Emulation.setUserAgentOverride", mac ? { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel" } : { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32" });
+    await run(`window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`), "the page is there again"));
+  };
+  /** A key with all that a keyboard says about it, down and up. */
+  const chord = async (key, code, number, modifiers, text) => {
+    for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: number, modifiers, text: type === "keyDown" ? text : undefined });
+  };
+  const CMD = 4, CTRL = 2, SHIFT = 8;
+  const shortcutOn = (mac) => (what) => {
+    const digit = /^nth:(\d)$/.exec(what)?.[1];
+    const [key, above, code, number, shift, text] = digit ? [digit, "!@#$%^&*("[digit - 1], `Digit${digit}`, 48 + Number(digit)] : {
+      next: ["]", "}", "BracketRight", 221, true], prev: ["[", "{", "BracketLeft", 219, true], wide: ["Enter", "Enter", "Enter", 13, true, "\r"],
+      new: ["t", "T", "KeyT", 84], say: ["l", "L", "KeyL", 76], settings: [",", "<", "Comma", 188],
+    }[what];
+    const withShift = shift || (!mac && what !== "settings");
+    return chord(withShift ? above : key, code, number, (mac ? CMD : CTRL) + (withShift ? SHIFT : 0), text);
+  };
+  const inWhole = () => run(`await wait(50); const box = $$("#side")[0].getBoundingClientRect(); return [document.body.hasAttribute("data-wide"), $$("#main")[0].checkVisibility(), box.left < 1 && box.right > innerWidth - 1]`);
+
+  await scene("a plain terminal is the last of the tools, and needs only a folder", async () => {
+    await run(`push({ id: "O" }); $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"`);
+    assert.deepEqual(await run(`return $$("#tools .tool").map((n) => n.textContent)`), ["Claude Code", "Codex", "Terminal"]);
+    const rows = () => run(`return ["#account-row", "#first-row", "#outside-check", "#phone-check", "#folder"].map((what) => $$(what)[0].checkVisibility())`);
+    await run(`madeAccounts = [{ id: "claude", tool: "claude", name: "", chosen: true, signedIn: true, plan: "", email: "", limits: [], at: 1 }]; push({ id: "O" }); $$("#tools input")[0].click()`);
+    assert.deepEqual(await rows(), [true, true, true, true, true]);
+    const words = () => run(`return $$("#launch-hint")[0].textContent + $$("#phone-hint")[0].textContent`);
+    const before = await words();
+    // What was chosen for an agent does not count for it.
+    await run(`$$("#phone")[0].click(); $$("#outside")[0].click(); $$("#first")[0].value = "fix it"; $$("#tools input")[2].click()`);
+    assert.deepEqual(await rows(), [false, false, false, false, true]);
+    assert.ok(![before, ""].includes(await words()), "it says something else");
+    await run(`$$("#new-start")[0].click()`);
+    const [asked] = await until(async () => { const list = await called("open_here"); assert.equal(list.length, 1); return list; });
+    assert.deepEqual([asked.what, await called("launch"), await called("add_account")], [{ shell: { folder: "/w/shop" } }, [], []]);
+    await isTabs([["shop", "gone", true]], "it is in the strip before the board knows it");
+    assert.deepEqual([await sayBox(), await run(`return $$("#side-tool")[0].textContent`)], [null, "Terminal"]);
+    await run(`push({ id: "O" }, plain(1))`);
+    await isTabs([["shop", "open", true]]);
+    assert.equal(await sayBox(), null);
+    const now = () => run(`const { cols, rows } = (await import("/term.js")).terminals.get(1).term; return { cols, rows }`);
+    assert.deepEqual([await now(), await called("terminal_size")], [{ cols: asked.cols, rows: asked.rows }, []], "it was opened with the size that it keeps");
+    assert.equal(await run(`$$("[data-new]")[0].click(); await wait(50); return $$("#first")[0].value`), "fix it", "that is still there for an agent");
+    await run(`settings.lang = "zh"; push(plain(1)); await wait(50)`);
+    assert.equal(await run(`return $$("#tools .tool")[2].textContent`), "Terminal");
+  });
+
+  await scene("a plain terminal has no message box, nothing for a phone, and is closed, not stopped", async () => {
+    await run(`openedByApp(1, "shell"); openedByApp(2); window.both = () => push(plain(1), { id: "B", terminal: 2 }); both()`);
+    const row = () => run(`const seen = (what) => { const n = $$(".row")[0].querySelector(what); return n.checkVisibility() ? n.textContent : null; }; return [seen(".name"), seen(".tag"), seen(".state"), seen(".doing"), seen(".end") ?? $$(".row .end")[0].textContent]`);
+    assert.deepEqual(await row(), ["shop", "Terminal", "Open", null, "Close"], "one line, as there is nothing to say about it");
+    await choose(0);
+    const side = () => run(`await wait(50); return ["#say", "#side-phone", "#side-here", "#side-show"].map((what) => $$(what)[0].checkVisibility()).concat($$("#side-stop")[0].textContent)`);
+    assert.deepEqual(await side(), [false, false, false, false, "Close"]);
+    await until(async () => assert.equal((await called("terminal_size")).length, 1));
+    // The user starts an agent in it. That is a program in the user's own shell: nothing around it changes.
+    await run(`calls.length = 0; push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await isTabs([["A", "idle", true], ["B", "idle", false]]);
+    assert.deepEqual([await side(), await called("terminal_size")], [[false, false, false, false, "Stop"], []]);
+    await run(`both()`);
+    await isTabs([["shop", "open", true], ["B", "idle", false]]);
+    await click("#side-stop");
+    assert.deepEqual(await run(`return ["#confirm-h", "#confirm-yes"].map((what) => $$(what)[0].textContent)`), ['Close "shop"?', "Close"]);
+    assert.doesNotMatch(await run(`return $$("#confirm-text")[0].textContent`), /conversation/);
+    await click("#confirm-yes");
+    assert.deepEqual((await called("stop")).map((c) => c.key), ["shell:1"]);
+    await isTabs([["shop", "open", true], ["B", "idle", false]], "it is there until it has ended");
+    await run(`on["terminal-ended"]({ payload: 1 })`);
+    await isTabs([["B", "idle", true]], "the user has closed it, so nothing of it stays");
+    assert.deepEqual(await called("terminal_close"), [{ id: 1 }], "nor in the app");
+    // One that ends by itself, as after "exit", stays like any other.
+    await run(`openedByApp(3, "shell"); push(plain(3), { id: "B", terminal: 2 }); on["terminal-ended"]({ payload: 3 }); push({ id: "B", terminal: 2 })`);
+    await isTabs([["shop", "ended", false], ["B", "idle", true]]);
+    // So does one that the user wanted to close, but did not want to force.
+    await run(`replies.stop = async () => { throw "stillRunning"; }; openedByApp(4, "shell"); push(plain(4), { id: "B", terminal: 2 }); $$(".row .end")[0].click()`);
+    for (const [title, answer] of [['Close "shop"?', "#confirm-yes"], ["It does not respond", '#confirm button[value=""]']]) {
+      await until(async () => assert.deepEqual(await run(`return [$$("#confirm")[0].open, $$("#confirm-h")[0].textContent]`), [true, title]));
+      await click(answer);
+    }
+    await run(`on["terminal-ended"]({ payload: 4 }); push({ id: "B", terminal: 2 })`);
+    await isTabs([["shop", "ended", false], ["shop", "ended", false], ["B", "idle", true]]);
+  });
+
+  await scene("every terminal of this window is in the strip, and a click shows it", async () => {
+    await run(`push({ id: "O" })`);
+    await choose(0);
+    assert.equal(await tabs(), null, "there is none");
+    await run(`openedByApp(1); openedByApp(2); openedByApp(3); window.all = (more) => push({ id: "B", terminal: 2 }, { id: "O" }, { id: "<b>A</b>", terminal: 1, status: "waiting", ...more }, { id: "C", terminal: 3, status: "busy" }); all()`);
+    await isTabs([["B", "idle", false], ["<b>A</b>", "waiting", false], ["C", "working", false]], "as they stand on the board, and none of them is shown");
+    await moved([], "to be in the strip costs nothing");
+    const places = await run(`const box = (n) => n.getBoundingClientRect(), all = $$("#side-tabs [role=tab]");
+      return { top: Math.round(box($$("#side-tabs")[0]).top - box($$("#side")[0]).top), under: box($$("#side-tabs")[0]).bottom <= box($$(".side-head")[0]).top, lines: new Set(all.map((n) => box(n).top)).size,
+        lamps: all.map((n) => getComputedStyle(n.querySelector(".lamp")).backgroundColor === getComputedStyle($$(".ask .lamp")[0]).backgroundColor), said: all[1].getAttribute("aria-label"), title: all[1].title, others: $$("#side-tabs [role=tab] + button").filter((n) => n.checkVisibility()).length }`);
+    assert.deepEqual(places, { top: 0, under: true, lines: 1, lamps: [false, true, false], said: "<b>A</b>, Waiting for you", title: "<b>A</b>\nClaude Code · Waiting for you\n/w/shop", others: 0 });
+    await click("#side-tabs .tab:nth-child(2) [role=tab]");
+    await moved(["attach 1"]);
+    await isTabs([["B", "idle", false], ["<b>A</b>", "waiting", true], ["C", "working", false]]);
+    assert.deepEqual([await run(`return $$("#side-name")[0].textContent`), await focused()], ["<b>A</b>", "terminal"], "and one can type there at once");
+    await click("#side-tabs .tab:nth-child(3) [role=tab]");
+    await moved(["attach 3", "detach 1"]);
+    // Beside Settings the strip is still there, and leads back.
+    await run(`on["settings-asked"]({ payload: null })`);
+    await click("#side-tabs .tab:nth-child(1) [role=tab]");
+    await moved(["attach 2", "detach 3"]);
+    assert.equal(await run(`return $$("#settings")[0].hidden`), true);
+    await click("#side-tabs [data-new]");
+    assert.equal(await run(`await wait(50); return $$("#new")[0].open`), true);
+  });
+
+  await scene("the strip with the keyboard", async () => {
+    await inTerminals("A", "B", "C");
+    await choose(1);
+    await until(async () => assert.equal(await focused(), "terminal"));
+    const at = () => run(`const all = $$("#side-tabs [role=tab]"); return [document.activeElement.textContent, all.map((n) => n.tabIndex), all.findIndex((n) => n.getAttribute("aria-selected") === "true")]`);
+    assert.deepEqual((await at())[1], [-1, 0, -1], "one stop for the Tab key");
+    await run(`$$("#side-tabs [aria-selected=true]")[0].focus(); calls.length = 0`);
+    for (const [key, code, expected] of [["ArrowRight", 39, "C"], ["ArrowRight", 39, "A"], ["ArrowLeft", 37, "C"], ["Home", 36, "A"], ["End", 35, "C"], ["ArrowLeft", 37, "B"], ["ArrowLeft", 37, "A"]]) {
+      await strike(key, code);
+      assert.equal((await at())[0], expected, key);
+    }
+    assert.deepEqual(await at(), ["A", [0, -1, -1], 1], "the focus moves, and nothing else");
+    await run(`push({ id: "A", terminal: 1, status: "busy" }, { id: "B", terminal: 2 }, { id: "C", terminal: 3 })`);
+    assert.deepEqual(await at(), ["A", [0, -1, -1], 1], "and stays there when there is news");
+    await moved([]);
+    const ring = await run(`const { outlineStyle, outlineWidth } = getComputedStyle(document.activeElement); return [outlineStyle, outlineWidth]`);
+    assert.deepEqual(ring, ["solid", "3px"], "one can see where it is");
+    await enter();
+    await moved(["attach 1", "detach 2"]);
+    assert.deepEqual([(await at())[2], await focused(), await called("terminal_type")], [0, "terminal", []]);
+    await run(`$$("#side-tabs [role=tab]")[2].focus(); $$("#search")[0].focus()`);
+    assert.deepEqual((await at())[1], [0, -1, -1], "whoever leaves the strip comes back to the one on the screen");
+  });
+
+  await scene("a terminal that ends keeps its place in the strip and its last words, until its chip is closed", async () => {
+    await run(`for (const id of [1, 2, 3]) openedByApp(id); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }, { id: "C", terminal: 3 })`);
+    await choose(1);
+    await moved(["attach 2"]);
+    await run(`show(0, "bye"); on["terminal-ended"]({ payload: 1 }); push({ id: "B", terminal: 2 }, { id: "C", terminal: 3 })`);
+    await isTabs([["A", "ended", false], ["B", "idle", true], ["C", "idle", false]]);
+    const ended = "#side-tabs [data-state=ended]";
+    assert.deepEqual(await run(`const n = $$("${ended}")[0]; return [n.title, n.getAttribute("aria-label"), n.querySelector(".lamp").checkVisibility(), n.nextElementSibling.getAttribute("aria-label"), $$("#side-tabs [role=tab] + button").filter((b) => b.checkVisibility()).length]`),
+      ["A\nClaude Code · Ended\n/w/shop", "A, Ended", false, "Close A", 1]);
+    await moved([], "nobody has asked for its last words");
+    await click(ended);
+    await moved(["attach 1", "detach 2"]);
+    await onScreen("bye");
+    await press("x");
+    assert.deepEqual([await called("terminal_type"), await sayBox(), await run(`return ["#side-name", "#side-tool", "#side-state", "#side-folder"].map((what) => $$(what)[0].textContent)`)], [[], null, ["A", "Claude Code", "Ended", "/w/shop"]], "nothing can be typed there");
+    await click(`${ended} + button`);
+    assert.deepEqual(await called("terminal_close"), [{ id: 1 }], "the app forgets it too");
+    await isTabs([["B", "idle", true], ["C", "idle", false]], "the next one is shown");
+    await moved(["attach 2"]);
+    await until(async () => assert.equal(await focused(), "terminal", "and one can type there"));
+    // Closing one that is not on the screen changes nothing else.
+    await run(`on["terminal-ended"]({ payload: 3 }); push({ id: "B", terminal: 2 }); calls.length = 0`);
+    await isTabs([["B", "idle", true], ["C", "ended", false]]);
+    await click(`${ended} + button`);
+    await isTabs([["B", "idle", true]]);
+    await until(async () => assert.equal(await focused(), "terminal", "the keys are where they were"));
+    assert.deepEqual(await called("terminal_close"), [{ id: 3 }]);
+    await moved([]);
+    // With the keyboard, one after the other.
+    await run(`openedByApp(4); openedByApp(5); push({ id: "B", terminal: 2 }, { id: "D", terminal: 4 }, { id: "E", terminal: 5 }); for (const id of [2, 4, 5]) on["terminal-ended"]({ payload: id }); push()`);
+    await isTabs([["B", "ended", true], ["D", "ended", false], ["E", "ended", false]]);
+    await run(`$$("#side-tabs [role=tab]")[1].focus()`);
+    await strike("Delete", 46);
+    await isTabs([["B", "ended", true], ["E", "ended", false]]);
+    assert.equal(await run(`return document.activeElement.textContent`), "E", "the focus stays in the strip");
+    await strike("Backspace", 8);
+    await isTabs([["B", "ended", true]]);
+    assert.equal(await run(`return document.activeElement.textContent`), "B");
+    await strike("Delete", 46);
+    assert.deepEqual([await tabs(), await run(`return $$("#side")[0].hidden`)], [null, true], "there is nothing left to show");
+    assert.deepEqual((await called("terminal_close")).map((c) => c.id), [4, 5, 2]);
+  });
+
+  await scene("many terminals are one line that slides, and the one on the screen is in sight", async () => {
+    await run(`openedByApp(1); window.many = (n, waits) => push(...Array.from({ length: n }, (_, i) => ({ id: "agent number " + (i + 1), terminal: i + 1, status: i + 1 === waits ? "waiting" : "idle" }))); many(1)`);
+    await choose(0);
+    await until(async () => assert.equal((await called("terminal_size")).length, 1));
+    const at = () => run(`await new Promise(requestAnimationFrame); await wait(50); const box = (n) => n.getBoundingClientRect(), root = $$("#side-tabs")[0], list = root.querySelector("[role=tablist]"), all = $$("#side-tabs [role=tab]"), chosen = box(all.find((n) => n.getAttribute("aria-selected") === "true"));
+      return { height: box(root).height, terms: box($$("#terms")[0]).height, lines: new Set(all.map((n) => box(n).top)).size, slides: list.scrollWidth > list.clientWidth, seen: chosen.left >= box(list).left - 1 && chosen.right <= box(list).right + 1,
+        add: box(root.querySelector("[data-new]")).right <= box(root).right, left: root.dataset.left, right: root.dataset.right }`);
+    const one = await at();
+    assert.deepEqual([one.slides, one.seen, one.left, one.right], [false, true, "", ""]);
+    await run(`calls.length = 0; for (let id = 2; id <= 14; id++) openedByApp(id); many(14)`);
+    const all = await at();
+    assert.deepEqual(all, { ...one, slides: true, right: "more" }, "one line of the same height, so the terminal hears nothing");
+    assert.deepEqual(await called("terminal_size"), []);
+    // Who waits out of sight has a mark there, and a click on that leads to them. Whoever can be seen needs none.
+    const marks = await run(`const list = $$("#side-tabs [role=tablist]")[0].getBoundingClientRect(), found = [];
+      for (let i = 1; i <= 14; i++) { many(14, i); const seen = $$("#side-tabs [role=tab] .lamp")[i - 1].getBoundingClientRect().right < list.right - 28; found.push([seen, $$("#side-tabs")[0].dataset.right]); } return found`);
+    for (const [i, [seen, mark]] of marks.entries()) assert.equal(mark, seen ? "more" : "waiting", `number ${i + 1}`);
+    assert.deepEqual([marks[0][1], marks[13][1]], ["more", "waiting"]);
+    const add = await run(`const r = $$("#side-tabs [data-new]")[0].getBoundingClientRect(); return [r.left - 12, r.top + r.height / 2]`);
+    for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: add[0], y: add[1], button: "left", clickCount: 1 });
+    await until(async () => assert.deepEqual(await run(`const root = $$("#side-tabs")[0]; return [root.dataset.right, root.dataset.left, root.querySelector("[aria-selected=true]").textContent]`), ["", "more", "agent number 1"]));
+    await run(`$$("#side-tabs [role=tab]")[13].click(); many(14, 1)`);
+    const last = await at();
+    assert.deepEqual([last.seen, last.left, last.right, last.add], [true, "waiting", "", true]);
+    const slid = () => run(`return $$("#side-tabs [role=tablist]")[0].scrollLeft`);
+    await run(`$$("#side-tabs [role=tablist]")[0].scrollLeft = 0; many(14, 2)`);
+    await at();
+    assert.equal(await slid(), 0, "whoever slides it is left alone");
+    const [x, y] = await run(`const r = $$("#side-tabs [role=tablist]")[0].getBoundingClientRect(); return [r.x + 40, r.y + r.height / 2]`);
+    await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: 120 });
+    await until(async () => assert.ok(await slid() > 0, "a wheel slides it too"));
+    await resize(560, 420);
+    const small = await at();
+    assert.deepEqual([small.seen, small.height, small.lines, small.add], [true, one.height, 1, true], "in the smallest window");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("a terminal can have the whole window, and the way back is on the screen", async () => {
+    await run(`window.counted = { waiting: 1 }`);
+    await inTerminals("A", "B");
+    const [before] = await until(async () => { const sizes = await called("terminal_size"); assert.equal(sizes.length, 1); return sizes; });
+    assert.deepEqual(await inWhole(), [false, true, false]);
+    const button = () => run(`const n = $$("#side-wide")[0]; return [n.checkVisibility(), n.textContent, n.getAttribute("aria-label")]`);
+    assert.deepEqual(await button(), [true, "", "Use the whole window"]);
+    await run(`calls.length = 0`);
+    await click("#side-wide");
+    assert.deepEqual([await inWhole(), await button()], [[true, false, true], [true, "Show board", "Show board"]]);
+    const [after] = await until(async () => { const sizes = await called("terminal_size"); assert.equal(sizes.length, 1); return sizes; });
+    assert.ok(after.cols > before.cols, `${before.cols}, ${after.cols}`);
+    await run(`await wait(300); push({ id: "A", terminal: 1, status: "busy" }, { id: "B", terminal: 2 })`);
+    assert.equal((await called("terminal_size")).length, 1, "one new size");
+    await click("#side-tabs .tab:nth-child(2) [role=tab]");
+    assert.deepEqual([await inWhole(), await run(`return $$("#side-name")[0].textContent`)], [[true, false, true], "B"], "also for the next one");
+    await run(`on["settings-asked"]({ payload: null }); await wait(50)`);
+    assert.deepEqual(await run(`return ["#settings", "#side"].map((what) => $$(what)[0].checkVisibility())`), [true, false], "Settings needs the room");
+    await click("#settings-done");
+    assert.deepEqual(await inWhole(), [true, false, true]);
+    await click("#side-wide");
+    assert.deepEqual(await inWhole(), [false, true, false]);
+    await click("#side-wide");
+    await click("#counts [data-state=waiting]");
+    assert.deepEqual(await inWhole(), [false, true, false], "a click on a number asks for the board");
+    await run(`$$("#counts [data-state=waiting]")[0].click()`);
+    await click("#side-wide");
+    await click("#side-close");
+    assert.equal(await run(`return $$("#main")[0].checkVisibility()`), true);
+    await choose(0);
+    assert.deepEqual(await inWhole(), [false, true, false], "each time it is the user's choice");
+    await resize(700);
+    assert.equal((await button())[0], false, "in a narrow window it has all of it already");
+    await send("Emulation.clearDeviceMetricsOverride");
+    await run(`localStorage.clear()`);
+  });
+
+  for (const mac of [true, false]) await scene(`the shortcuts, ${mac ? "on a Mac" : "on Windows"}`, async () => {
+    await as(mac);
+    const key = shortcutOn(mac);
+    await run(`openedByApp(1); openedByApp(2); openedByApp(3, "shell"); push({ id: "A", terminal: 1 }, { id: "O" }, { id: "B", terminal: 2 }, plain(3)); addEventListener("keydown", (event) => { window.kept = event.defaultPrevented; })`);
+    const goes = async (what, name, why = what) => {
+      await key(what);
+      await until(async () => assert.equal(await run(`return $$("#side-tabs [aria-selected=true]")[0]?.textContent`), name, why));
+    };
+    await goes("next", "A", "nothing was chosen yet");
+    await until(async () => assert.equal(await focused(), "terminal"));
+    for (const [what, name] of [["next", "B"], ["next", "shop"], ["next", "A"], ["prev", "shop"], ["prev", "B"], ["nth:3", "shop"], ["nth:1", "A"], ["nth:9", "A"], ["nth:2", "B"]]) await goes(what, name);
+    assert.equal(await focused(), "terminal");
+    await key("wide");
+    assert.deepEqual(await inWhole(), [true, false, true]);
+    await goes("next", "shop");
+    await key("wide");
+    assert.deepEqual(await inWhole(), [false, true, false]);
+    // A dialog has all keys. (Enter in one of its fields starts an agent, so that one is not tried.)
+    await key("new");
+    const open = () => run(`await wait(50); return $$("#new")[0].open`);
+    assert.equal(await open(), true);
+    for (const what of ["next", "nth:1", "say", "settings"]) await key(what);
+    assert.deepEqual([await inWhole(), (await tabs())[2], (await settingsAt())[0]], [[false, true, false], ["shop", "open", true], false]);
+    await strike("Escape", 27);
+    assert.equal(await open(), false);
+    // The message box, where there is one.
+    await key("say");
+    assert.equal(await focused(), "terminal", "a plain terminal has none");
+    await goes("prev", "B");
+    await key("say");
+    assert.equal(await focused(), "say-text");
+    await press("ab");
+    await goes("nth:1", "A");
+    assert.equal(await focused(), "say-text", "who types there goes on there");
+    await goes("nth:3", "shop");
+    assert.equal(await focused(), "terminal", "unless there is none");
+    await run(`$$("#search")[0].focus()`);
+    await goes("nth:2", "B");
+    assert.deepEqual([await focused(), (await sayBox())[0]], ["terminal", "ab"]);
+    // On a Mac the menu of the app has this one, and must get it.
+    await key("settings");
+    assert.deepEqual([(await settingsAt())[0], await run(`return kept`)], [!mac, !mac]);
+    await goes("nth:1", "A");
+    assert.equal((await settingsAt())[0], false);
+    await until(async () => assert.equal(await focused(), "terminal"));
+    // While a character is chosen every key is part of that.
+    await run(`const mods = ${mac ? "{ metaKey: true }" : "{ ctrlKey: true, shiftKey: true }"};
+      for (const how of [{ isComposing: true }, { keyCode: 229 }]) document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "2", code: "Digit2", bubbles: true, cancelable: true, ...mods, ...how }))`);
+    assert.equal((await tabs())[0][2], true);
+    assert.deepEqual(await called("terminal_type"), [], "the programs in the terminals have heard nothing of all this");
+    // And whatever is no shortcut is theirs.
+    for (const [name, code, number] of [["c", "KeyC", 67], ["l", "KeyL", 76], ["n", "KeyN", 78], ["r", "KeyR", 82], ["t", "KeyT", 84]]) await chord(name, code, number, CTRL);
+    if (mac) await chord("k", "KeyK", 75, CMD);
+    assert.deepEqual((await called("terminal_type")).map((c) => c.text), ["\u0003", "\u000c", "\u000e", "\u0012", "\u0014"]);
+    assert.equal(await open(), false, "nor does the window do something else with them");
+    assert.deepEqual((await tabs())[0], ["A", "idle", true]);
+    await send("Emulation.setUserAgentOverride", { userAgent: "" });
+  });
+
   await scene("an agent that begins to wait rings three times, and nothing moves for ever", async () => {
     const moves = () => run(`await wait(50); return document.getAnimations().map(({ animationName, effect }) => [animationName, effect.pseudoElement, effect.getComputedTiming().iterations, effect.getComputedTiming().duration])`);
     // Whatever this computer is set to: a build machine may ask for less motion.
@@ -1462,6 +1783,12 @@ try {
       $$(".row .subs-toggle")[0].click(); $$("#side-subs-line")[0].click(); $$(".pick")[0].click(); await wait(200);
       return [$$("img").length, window.hacked ?? 0, turns, $$(".turn").length, $$(".sub .name, #side-sub b").map((n) => n.textContent === x)]`);
     assert.deepEqual(seen, [0, 0, 3, 3, [true, true, true]]);
+    // The strip has the name while it runs, and also after that.
+    const strip = await run(`const x = "<img src=x onerror=window.hacked=1><b>hi</b>", tab = () => [$$("#side-tabs .tab-name")[0].textContent === x, $$("#side-tabs [role=tab]")[0].dataset.state];
+      openedByApp(1); push({ id: x, cwd: x, terminal: 1 }); $$(".row .name")[0].click(); await wait(100); const runs = tab();
+      on["terminal-ended"]({ payload: 1 }); push({ id: "O" }); await wait(100);
+      return [$$("img").length, window.hacked ?? 0, runs, tab()]`);
+    assert.deepEqual(strip, [0, 0, [true, "idle"], [true, "ended"]]);
   });
 
   if (shots) for (const lang of ["en", "zh"]) for (const look of ["light", "dark"]) await scene(`pictures: ${lang}, ${look}`, async () => {
@@ -1564,6 +1891,33 @@ try {
     await picture("subs-many");
     await run(`$$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"; $$("#first")[0].value = "Read the notes in docs, then say what is missing."; $$("#first")[0].focus()`);
     await picture("first-message");
+    // A plain terminal, and the strip.
+    await run(`$$("#tools input").at(-1).click()`);
+    await picture("new-terminal");
+    await run(`$$("#new-cancel")[0].click(); openedByApp(2, "shell"); show(1, "~/w/shop % git status\\nOn branch main\\nnothing to commit, working tree clean\\n~/w/shop % ");
+      window.few = (...more) => push({ id: "fix the login page", terminal: 1, status: "busy" }, plain(2, { startedAt: Date.now() - 9e5 }), ...more, { id: "write the notes" }); few(); await wait(50); $$("#side-tabs [role=tab]")[1].click()`);
+    await picture("plain");
+    await run(`openedByApp(3); openedByApp(4); few({ id: "new checkout", terminal: 3, status: "waiting" }, { id: "read the logs", tool: "codex", terminal: 4 }); await wait(50); on["terminal-ended"]({ payload: 4 }); show(3, "To continue this session, run codex resume 0199\\n"); few({ id: "new checkout", terminal: 3, status: "waiting" })`);
+    await picture("tabs-some");
+    await run(`$$("#side-tabs [data-state=ended]")[0].click()`);
+    await picture("tabs-ended");
+    await run(`$$("#side-tabs [role=tab]")[1].focus()`);
+    await strike("ArrowRight", 39);
+    await picture("tabs-focus");
+    await run(`$$("#side-tabs [role=tab]")[0].click(); await wait(50); $$("#side-wide")[0].click()`);
+    await picture("whole-window");
+    await run(`for (let id = 5; id <= 16; id++) openedByApp(id);
+      window.lots = (waits) => few(...Array.from({ length: 12 }, (_, i) => ({ id: "agent " + (i + 1) + (i % 3 ? "" : " with a name that has no room"), terminal: i + 5, status: i === waits ? "waiting" : i % 2 ? "busy" : "idle" }))); lots(11)`);
+    await picture("whole-window-many");
+    await run(`$$("#side-wide")[0].click()`);
+    await picture("tabs-many");
+    await run(`$$("#side-tabs [role=tab]").at(-6).click(); lots(0)`);
+    await picture("tabs-many-middle");
+    await resize(560, 720);
+    await picture("narrow-tabs-many");
+    await smallest("smallest-tabs-many");
+    await run(`$$("#side-tabs [role=tab]")[1].click()`);
+    await smallest("smallest-plain");
   });
 } catch (error) {
   failed = error;

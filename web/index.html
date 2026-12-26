@@ -53,8 +53,10 @@
   </div>
 
   <aside id="side" hidden>
+    <div class="tabs" id="side-tabs" hidden><div class="tabs-list" role="tablist"></div><button type="button" class="btn icon" data-new data-label="tabs.add" data-keys="new">+</button></div>
     <div class="side-head">
       <div class="side-title"><span class="lamp"></span><h2 id="side-name"></h2><span class="tag" id="side-tool"></span><span class="state" id="side-state"></span>
+        <button type="button" class="btn icon" id="side-wide" data-label="wide" data-keys="wide"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7 1h4v4M5 11H1V7M11 1 7.5 4.5M1 11l3.5-3.5"/></svg><span></span></button>
         <button type="button" class="btn icon" id="side-close" data-label="closeView">✕</button></div>
       <p class="small" id="side-folder"></p>
       <div class="side-actions">
@@ -73,7 +75,7 @@
     </div>
     <div class="side-sub" id="side-sub" hidden><button type="button" class="btn" id="side-back"></button><b id="side-sub-name"></b><span class="state" id="side-sub-state"></span></div>
     <div class="talk" id="talk" tabindex="0"></div>
-    <div class="terms" id="terms"></div>
+    <div class="terms" id="terms" role="tabpanel"></div>
     <div class="say" id="say" hidden>
       <div class="grow"><textarea id="say-text" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="say-note"></textarea></div>
       <button type="button" class="btn go" id="say-send" data-t="say.send"></button>
@@ -102,10 +104,10 @@
       <label for="first" data-t="firstL"></label>
       <textarea id="first" rows="2" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
     </div>
-    <label class="check"><input type="checkbox" id="outside"><span data-t="outsideL"></span></label>
+    <label class="check" id="outside-check"><input type="checkbox" id="outside"><span data-t="outsideL"></span></label>
     <label class="check" id="phone-check"><input type="checkbox" id="phone"><span data-t="phoneL"></span></label>
     <p class="small" id="phone-hint"></p>
-    <p class="small" data-t="launchHint"></p>
+    <p class="small" id="launch-hint"></p>
     <p class="error" id="new-error" role="alert"></p>
     <div class="actions">
       <button type="button" class="btn" id="new-cancel" data-t="cancel"></button>

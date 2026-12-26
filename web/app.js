@@ -3,11 +3,13 @@ import { began, drawCompose, firstUnsent } from "./compose.js";
 import { $, button, confirmed, createMeter, el, put, putMeter } from "./dom.js";
 import { daysAgo, duration, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
+import { keysOf, shortcut } from "./keys.js";
 import { closeSettings, drawSettings, openSettings, settingsOpen } from "./settings.js";
 import * as side from "./side.js";
 import { createSub, drawSubs, focusSub, subItems, subKey, updateSub } from "./subs.js";
 import { sync } from "./sync.js";
-import { adopt, attend, ended, isLive, look, menuOn, onScreen, openHere, typedAlone } from "./term.js";
+import { drawTabs, focusTab, inOrder } from "./tabs.js";
+import { adopt, attend, ended, forget, isLive, look, menuOn, onScreen, openHere, remember, SHELL, showTerminal, terminals, typedAlone } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -28,7 +30,7 @@ const span = (ms) => {
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
-const toolName = (id) => state?.tools.find((tool) => tool.id === id)?.name ?? id;
+const toolName = (id) => (id === SHELL ? t("terminal") : state?.tools.find((tool) => tool.id === id)?.name ?? id);
 const sessions = () => state?.groups.flatMap((g) => g.sessions) ?? [];
 /** The tool, and the account if it is not the usual one. */
 const toolOf = (s) => toolName(s.tool) + (s.account ? ` · ${s.account}` : "");
@@ -73,11 +75,16 @@ function fail(key, error) {
 async function stop(s) {
   const stalled = lampOf(s) === "stalled";
   const outside = s.pid && !s.job && !s.terminal && mac;
-  const words = stalled ? "remove" : "stop";
+  const shell = s.tool === SHELL;
+  const words = stalled ? "remove" : shell ? "shut" : "stop";
   const answer = await confirmed({ title: t(`confirm.${words}H`, nameOf(s)), text: t(`confirm.${words}`), yes: t(words), check: outside ? t("confirm.window") : null });
   if (!answer) return;
   trouble = null;
-  const run = (force) => invoke("stop", { key: s.key, remove: stalled, force, window: answer.checked });
+  const closing = (is) => { if (shell && terminals.has(s.terminal)) terminals.get(s.terminal).closing = is; };
+  const run = (force) => {
+    closing(true); // it may have ended before the answer comes
+    return invoke("stop", { key: s.key, remove: stalled, force, window: answer.checked }).catch((error) => { closing(false); throw error; });
+  };
   try {
     await run(false);
   } catch (error) {
@@ -103,16 +110,16 @@ async function bringHere({ key }, account = null) {
   if (s.terminal && account === null) return openSide(s);
   moving.add(key);
   trouble = null;
-  side.open(s, null);
-  side.current.starting = true;
+  const about = { tool: s.tool, account: account ?? s.account, folder: s.cwd, name: s.name };
+  side.prepare(about, s);
   render();
   // It can take seconds. Someone who looks at something else by then stays there.
-  const waiting = () => side.current.starting && side.current.key === key;
+  const waiting = () => side.current.starting === about;
   try {
-    const id = await openHere({ continue: { key, account } }, { tool: s.tool, account: account ?? s.account, folder: s.cwd, name: s.name });
+    const id = await openHere({ continue: { key, account } }, about);
     if (waiting()) side.open(s, id);
   } catch (error) {
-    if (waiting()) side.current.starting = false;
+    if (waiting()) side.current.starting = null;
     fail(key, error);
   }
   moving.delete(key);
@@ -130,6 +137,14 @@ function openSide(s) {
   render();
 }
 $("side-close").addEventListener("click", () => { side.close(); render(); });
+/** Gives the panel the whole window, or the board its room again. `toTerminal`: the user goes on there. */
+function turnWide(toTerminal) {
+  closeSettings();
+  side.widen(!side.isWide());
+  if (toTerminal && !side.current.sub) showTerminal(side.current.terminal);
+  render();
+}
+$("side-wide").addEventListener("click", (event) => turnWide(event.detail > 0));
 $("side-show").addEventListener("click", () => { const s = find(side.current.key); if (s) showWindow(s); });
 $("side-here").addEventListener("click", () => { const s = find(side.current.key); if (s) bringHere(s); });
 $("side-phone").addEventListener("click", async () => {
@@ -158,6 +173,50 @@ $("side-stop").addEventListener("click", () => {
   if (s) stop(s);
   else if (side.current.terminal !== null) invoke("terminal_close", { id: side.current.terminal });
 });
+
+// ---- the strip of the terminals in this window
+let strip = []; // their numbers, as they stand there
+const STARTING = "starting"; // the one that has no number yet
+
+function renderTabs() {
+  const runs = new Map(sessions().filter((s) => s.terminal).map((s) => [s.terminal, s]));
+  strip = inOrder([...runs.keys()], [...terminals.keys()], strip);
+  const one = (id, about, s) => ({ id, name: nameOf(s ?? { ...about, cwd: about.folder ?? "" }), tool: toolOf(s ?? about), folder: shortPath(s?.cwd ?? about.folder ?? "", state?.home ?? "") });
+  const tabs = strip.map((id) => {
+    const [about, s] = [terminals.get(id), runs.get(id)];
+    if (about.ended) return { ...one(id, about), state: "ended", says: t("ended") };
+    return { ...one(id, about, s), state: s ? lampOf(s) : "gone", says: s ? t(`state.${s.status === "shell" ? "shell" : lampOf(s)}`) : "" };
+  });
+  const { starting, terminal } = side.current;
+  if (starting) tabs.push({ ...one(STARTING, starting), state: "gone", says: t("starting") });
+  drawTabs($("side-tabs"), tabs, starting ? STARTING : terminal, { onPick: openTab, onClose: closeTab, t });
+  $("terms").setAttribute("aria-label", $("side-name").textContent);
+}
+
+const runsIn = (id) => sessions().find((s) => s.terminal === id);
+
+/** Shows this terminal, whatever runs in it, or did. */
+function openTab(id) {
+  if (!terminals.has(id)) return;
+  closeSettings();
+  side.open(runsIn(id), id);
+  render();
+}
+
+/** Takes a terminal that has ended off the strip. If it is on the screen, the one beside it comes. */
+function closeTab(id, byKeys = false) {
+  const at = strip.indexOf(id);
+  const next = strip[at + 1] ?? strip[at - 1];
+  const { terminal, sub } = side.current;
+  invoke("terminal_close", { id });
+  if (terminal === id && next === undefined) side.close();
+  else if (terminal === id) side.open(runsIn(next), next, false);
+  else if (!sub) showTerminal(terminal, false); // the button that was clicked is gone, and had the keys
+  forget(id);
+  renderAwake();
+  // Who closes one after the other with the keyboard must not end up in a terminal.
+  if (byKeys) focusTab($("side-tabs"), next);
+}
 
 // ---- the subagents beside the terminal
 function renderSubs(s) {
@@ -326,7 +385,7 @@ function updateRow(row, s) {
   const lamp = lampOf(s);
   row.dataset.state = lamp;
   row.classList.toggle("chosen", side.current.key === s.key);
-  put(p.end, t(lamp === "stalled" ? "remove" : "stop"));
+  put(p.end, t(lamp === "stalled" ? "remove" : s.tool === SHELL ? "shut" : "stop"));
   side.drawMeter(p.meter, s.meter, t);
   put(p.name, nameOf(s));
   p.name.title = s.cwd;
@@ -336,7 +395,8 @@ function updateRow(row, s) {
   const state = t(`state.${s.status === "shell" ? "shell" : lamp}`);
   put(p.status, s.since && ["waiting", "working", "idle"].includes(lamp) ? `${state} · ${span(now - s.since)}` : state);
   put(p.age, s.startedAt ? t(lamp === "stalled" ? "startedAgo" : "openFor", span(now - s.startedAt)) : "");
-  putDoing(p.doing, s.doing, s.cwd, ["claude", "codex", "antigravity"].includes(s.tool) ? "noDoing" : "noProgress");
+  p.doing.hidden = s.tool === SHELL; // a shell is not expected to say anything
+  putDoing(p.doing, s.doing, s.cwd, TELLS.includes(s.tool) ? "noDoing" : "noProgress");
   put(p.ago, s.doing?.at ? t("ago", span(now - s.doing.at)) : "");
 
   const open = opened.has(s.key) && s.subagentTotal > 0;
@@ -448,9 +508,11 @@ function render() {
   sync($("counts"), state ? shown : [], (k) => k, (k) => {
     const chip = button("chip", () => {
       // Over the settings it is a way back to the board, and to these agents on it.
-      if (settingsOpen()) filter.chosen.add(k);
+      // The same when a terminal has the whole window.
+      if (settingsOpen() || side.isWide()) filter.chosen.add(k);
       else if (!filter.chosen.delete(k)) filter.chosen.add(k);
       closeSettings();
+      side.widen(false);
       filterChanged();
     });
     chip.append(el("span", "lamp"), el("b"), el("span"));
@@ -480,7 +542,11 @@ function render() {
   $("tool-filter").hidden = used.length < 2;
   $("search").placeholder = t("search");
   $("search").setAttribute("aria-label", t("search"));
-  for (const node of document.querySelectorAll("[data-label]")) { node.title = t(node.dataset.label); node.setAttribute("aria-label", node.title); }
+  for (const node of document.querySelectorAll("[data-label]")) {
+    const { label, keys } = node.dataset;
+    node.setAttribute("aria-label", t(label));
+    node.title = keys ? `${t(label)} (${keysOf(keys, mac)})` : t(label);
+  }
   // Who has waited longest comes first, and a new one never pushes the others down.
   const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
   waiting.filter(mayHaveMenu).forEach(readMenu);
@@ -502,9 +568,10 @@ function render() {
   if (state) side.render(state, past ? [...all, ...past] : all, t, toolOf);
   const open = all.find((s) => s.key === side.current.key);
   const viewed = open ?? past?.find((p) => p.key === side.current.key);
+  renderTabs();
   renderSubs(open);
   renderSideAccount(viewed);
-  $("side-phone").hidden = !open?.terminal || !PHONE.includes(open.tool) || lampOf(open) !== "idle";
+  $("side-phone").hidden = !open?.terminal || side.isPlain() || !PHONE.includes(open.tool) || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason);
   renderNew();
@@ -516,7 +583,7 @@ function onState(next) {
   state = next;
   lang = pickLang(state.settings.lang, navigator.language);
   if (told !== lang) invoke("page_language", { zh: (told = lang) === "zh" });
-  side.forgetEnded(sessions());
+  remember(sessions());
 }
 
 // ---- the accounts of the tools
@@ -541,7 +608,7 @@ function renderUsage() {
 function renderSideAccount(s) {
   const list = accountsOf("claude");
   const select = $("side-account");
-  select.hidden = list.length < 2 || s?.tool !== "claude" || !s.sessionId || Boolean(s.job) || side.current.starting;
+  select.hidden = list.length < 2 || s?.tool !== "claude" || !s.sessionId || Boolean(s.job) || side.current.starting !== null;
   if (select.hidden || document.activeElement === select) return;
   sync(select, list, (a) => a.id, (a) => { const o = el("option"); o.value = a.name; return o; }, (o, a) => put(o, t("accounts.with", accountName(a))));
   select.value = s.account ?? "";
@@ -632,6 +699,8 @@ function createTool(tool) {
 
 /** Only a terminal of this window can be typed to, and only once its tool says that it waits. */
 const hasFirst = () => TELLS.includes(chosen) && !$("outside").checked;
+/** Whether it opens in the user's own terminal app. For a shell they need no help with that. */
+const goesOutside = () => $("outside").checked && chosen !== SHELL;
 
 function renderNew() {
   if (!$("new").open || !state) return;
@@ -639,7 +708,7 @@ function renderNew() {
     const [input, name] = node.children;
     input.checked = tool.id === chosen;
     node.classList.toggle("chosen", input.checked);
-    put(name, tool.name);
+    put(name, toolName(tool.id));
   });
   const accounts = accountsOf(chosen);
   $("account-row").hidden = !HAS_ACCOUNTS.includes(chosen) || !accounts.length;
@@ -648,6 +717,8 @@ function renderNew() {
   $("account-name").hidden = account !== ANOTHER;
   put($("account-hint"), account === ANOTHER ? t("accounts.addHint", `~/.${chosen}-${$("account-name").value.trim() || "work"}`) : "");
   $("first-row").hidden = !hasFirst();
+  $("outside-check").hidden = chosen === SHELL;
+  put($("launch-hint"), t(chosen === SHELL ? "shellHint" : "launchHint"));
   $("phone-check").hidden = !PHONE.includes(chosen);
   $("phone-check").querySelector("input").disabled = $("outside").checked;
   put($("phone-hint"), PHONE.includes(chosen) ? ($("phone").checked ? t(`confirm.phone.${chosen}`) : "") : chosen === "codex" ? t("phoneCodex") : "");
@@ -693,16 +764,19 @@ $("new-form").addEventListener("submit", async (event) => {
     // From now on it is there, also if the rest fails: the tool asks the user to sign in to it.
     if (own && account === ANOTHER) account = await invoke("add_account", { tool: chosen, name: $("account-name").value });
     const name = own ? account : null;
-    if ($("outside").checked) await invoke("launch", { tool: chosen, folder: typed, account: name });
+    if (goesOutside()) await invoke("launch", { tool: chosen, folder: typed, account: name });
     else {
       $("new").close(); // the terminal has to be visible to know its size
       closeSettings();
-      side.prepare();
+      const about = { tool: chosen, account: name, folder };
+      side.prepare(about);
+      render(); // whatever stands above and under it has its place before it is measured
       const first = hasFirst() && $("first").value.trim() ? $("first").value : null;
-      const id = await openHere({ new: { tool: chosen, folder: typed, account: name, phone: $("phone").checked && PHONE.includes(chosen), first } }, { tool: chosen, account: name, folder });
+      const what = chosen === SHELL ? { shell: { folder: typed } } : { new: { tool: chosen, folder: typed, account: name, phone: $("phone").checked && PHONE.includes(chosen), first } };
+      const id = await openHere(what, about);
       began(id, first);
       if (first) $("first").value = "";
-      if (side.current.starting && side.current.key === null) side.open(null, id);
+      if (side.current.starting === about) side.open(null, id);
       render();
     }
     recent = [folder, ...recent.filter((f) => f !== folder)].slice(0, 6);
@@ -723,11 +797,29 @@ document.addEventListener("click", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") { event.preventDefault(); openNew(); }
-  // On a Mac the app's own menu has this one.
-  if (!mac && event.ctrlKey && !event.altKey && event.key === ",") { event.preventDefault(); showSettings(); }
-  // A dialog comes first, and a terminal keeps the key to itself.
-  if (event.key === "Escape" && settingsOpen() && !document.querySelector("dialog[open]")) leaveSettings();
+  // A dialog comes first, and a terminal keeps this key to itself.
+  if (document.querySelector("dialog[open]")) return;
+  if (event.key === "Escape" && settingsOpen()) leaveSettings();
+  const what = shortcut(event, mac);
+  if (!what || (mac && what === "settings")) return; // on a Mac the app's own menu has that one
+  event.preventDefault();
+  // Who holds the keys down goes on from one terminal to the next, and does nothing else twice.
+  if (!event.repeat || what === "next" || what === "prev") follow(what);
 });
+
+/** Does what a shortcut stands for (keys.js). */
+function follow(what) {
+  if (what === "new") return openNew();
+  if (what === "settings") return showSettings();
+  if (what === "wide") return $("side-wide").offsetWidth ? turnWide(settingsOpen()) : undefined; // only where the button is
+  if (what === "say") return $("say-text").focus(); // where there is none, nothing happens
+  const at = strip.indexOf(side.current.terminal);
+  const id = what === "next" ? strip[(at + 1) % strip.length] : what === "prev" ? strip.at(at < 1 ? -1 : at - 1) : strip[what.split(":")[1] - 1];
+  if (id === undefined) return;
+  // They have chosen a terminal, as with a click. Whoever writes a message goes on with the next one.
+  if (document.activeElement?.matches("input, select")) document.activeElement.blur();
+  openTab(id);
+}
 
 // A reload would lose what is half typed, and the place where the user is.
 addEventListener("keydown", (event) => {
@@ -757,7 +849,12 @@ await listen("first-unsent", ({ payload: { key, id, why } }) => {
   if (s) trouble = { key, text: `${nameOf(s)}: ${why === "unsent" ? reason(why) : t("say.first", reason(why))}`, boxed: true };
   renderAwake();
 });
-await listen("terminal-ended", ({ payload }) => { ended(payload); side.forgetEnded(sessions()); renderAwake(); });
+await listen("terminal-ended", ({ payload }) => {
+  ended(payload);
+  if (terminals.get(payload)?.closing) return closeTab(payload);
+  side.forgetOld();
+  renderAwake();
+});
 await listen("quit-asked", async ({ payload }) => {
   invoke("heard");
   if (await confirmed({ title: t("confirm.quitH", payload), text: t("confirm.quit"), yes: t("quit") })) invoke("quit");
