@@ -18,7 +18,10 @@ pub enum Query {
 }
 
 const ESC: u8 = 0x1b;
-/// Every way to ask one. A colour is asked for in a string, and that has two ways to end.
+/// Every way to ask one. A colour is asked for in a string, and that has two ways to end. For the page's
+/// terminal the second one ends at its ESC already, and here at the backslash. So a question that is cut
+/// between these two bytes, just when the page comes or goes, can get two answers or none. That is rare
+/// enough to leave.
 const QUESTIONS: [(&[u8], Query); 10] = [
     (b"\x1b[6n", Query::Cursor),
     (b"\x1b[c", Query::Device),
@@ -49,21 +52,30 @@ impl Queries {
                 continue;
             }
             // An ESC that does not go on as the end of one question can be the beginning of another.
-            let last = if self.open.ends_with(&[ESC]) { &self.open[self.open.len() - 1..] } else { &[] };
-            self.open = [self.open, last, &[]].into_iter().find_map(|open| begun(open, byte)).unwrap_or_default();
-            if let Some((_, query)) = QUESTIONS.iter().find(|(question, _)| *question == self.open) {
-                heard.push((at + 1, *query));
-                self.open = &[];
-            }
+            let next = begun(self.open, byte).or_else(|| match self.open {
+                _ if byte == ESC => begun(&[], ESC),
+                [_, .., ESC] => begun(&[ESC], byte),
+                _ => None,
+            });
+            self.open = match next {
+                Some((_, Some(query))) => {
+                    heard.push((at + 1, query));
+                    &[]
+                }
+                Some((open, None)) => open,
+                None => &[],
+            };
         }
         heard
     }
 }
 
-/// What is begun with this byte after `open`, if any question goes on like that.
-fn begun(open: &[u8], byte: u8) -> Option<&'static [u8]> {
-    let goes_on = |question: &&[u8]| question.strip_prefix(open).is_some_and(|rest| rest.first() == Some(&byte));
-    QUESTIONS.iter().map(|(question, _)| *question).find(goes_on).map(|question| &question[..=open.len()])
+/// What is begun with this byte after `open`, if any question goes on like that, and the question when that
+/// is the whole of it. The byte is compared first: most sequences are no question and end the search there.
+fn begun(open: &[u8], byte: u8) -> Option<(&'static [u8], Option<Query>)> {
+    let (question, query) = QUESTIONS.iter().find(|(question, _)| question.get(open.len()) == Some(&byte) && question.starts_with(open))?;
+    let (begun, rest) = question.split_at(open.len() + 1);
+    Some((begun, rest.is_empty().then_some(*query)))
 }
 
 /// What the page's terminal answers as well. The colours are those of `web/term.js`. `cursor`: its row and
@@ -147,6 +159,47 @@ mod tests {
                 assert_eq!(heard, all, "cut at {i} and {j}");
             }
         }
+    }
+
+    /// Questions, parts of them and other sequences in any order, cut anywhere: it finds what a plain search
+    /// finds in the whole.
+    #[test]
+    fn it_finds_what_a_plain_search_finds() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut below = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as usize % n
+        };
+        let others = ["\x1b", "\x1b\x1b", "\\", "\x07", "a", "6n", "一", "\r\n", "\x1b[31m", "\x1b[38;5;114m", "\x1b[0m", "\x1b[6;1H", "\x1b[?1004l", "\x1b[?25h", "\x1b[>1u", "\x1b]0;title\x07", "\x1b]10;#fff\x1b\\"];
+        let (mut found, mut cut) = (0, 0);
+        for _ in 0..5_000 {
+            let mut whole = vec![];
+            for _ in 0..below(12) {
+                let question = QUESTIONS[below(QUESTIONS.len())].0;
+                match below(3) {
+                    0 => whole.extend(question),
+                    1 => {
+                        let from = below(question.len());
+                        whole.extend(&question[from..=from + below(question.len() - from)]);
+                    }
+                    _ => whole.extend(others[below(others.len())].bytes()),
+                }
+            }
+            let at = |start: usize| QUESTIONS.iter().find(|(question, _)| whole[start..].starts_with(question)).map(|(question, query)| (start + question.len(), *query));
+            let expected: Vec<_> = (0..whole.len()).filter_map(at).collect();
+            let (mut queries, mut heard, mut from) = (Queries::default(), vec![], 0);
+            while from < whole.len() {
+                let to = from + 1 + below((whole.len() - from).min(9));
+                heard.extend(queries.hear(&whole[from..to]).into_iter().map(|(end, query)| (from + end, query)));
+                cut += usize::from(!queries.open.is_empty());
+                from = to;
+            }
+            assert_eq!(heard, expected, "{:?}", String::from_utf8_lossy(&whole));
+            found += heard.len();
+        }
+        assert!(found > 5_000 && cut > 5_000, "{found} questions, {cut} cuts inside of something");
     }
 
     /// It hears every piece of output of every terminal.
