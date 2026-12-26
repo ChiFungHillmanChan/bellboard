@@ -101,7 +101,10 @@ impl Screen {
         if self.lost {
             // It begins again when the number of columns changes: then the tool draws everything again.
             // Of a change of rows only that is not known.
+            let (row, col) = self.cursor();
             (self.terminal, self.lost) = (vt100::Parser::new(new.0, new.1, 0), old.1 == new.1);
+            // A tool may ask where its cursor is before it draws.
+            self.terminal.process(format!("\x1b[{row};{col}H").as_bytes());
         } else {
             self.change(|terminal| terminal.set_size(new.0, new.1));
         }
@@ -129,10 +132,12 @@ impl Screen {
         screen.rows(0, screen.size().1.get()).map(|row| if self.lost { String::new() } else { row.trim_end().to_string() }).collect()
     }
 
-    /// Where the next character goes: its row and its column, both counted from 1.
+    /// Where the cursor is: its row and its column, both counted from 1. After a character in the last
+    /// column it stays there. When the picture is lost it is where it was known last.
     pub fn cursor(&self) -> (u16, u16) {
-        let (row, col) = self.terminal.screen().cursor_position();
-        (row + 1, col + 1)
+        let screen = self.terminal.screen();
+        let ((row, col), (rows, cols)) = (screen.cursor_position(), screen.size());
+        ((row + 1).min(rows.get()), (col + 1).min(cols.get()))
     }
 }
 
@@ -924,6 +929,21 @@ mod tests {
         assert_eq!((screen.rows(), screen.cursor()), (["drawn again", "", ""].map(String::from).to_vec(), (1, 12)));
         screen.resize(0, 0);
         assert_eq!(screen.rows().len(), 2, "as small as a terminal gets");
+    }
+
+    #[test]
+    fn where_the_cursor_is() {
+        let mut screen = Screen::new(20, 5);
+        screen.feed(b"\x1b[2;1H12345678901234567890");
+        assert_eq!(screen.cursor(), (2, 20), "the next character goes to the next row, but there is no column 21");
+        screen.feed(b"\x1b[4;7H");
+        screen.change(|_| panic!("as the library does at some output"));
+        screen.feed(b"\x1b[1;1H");
+        assert_eq!(screen.cursor(), (4, 7), "what was known last");
+        for (cols, rows, cursor) in [(20, 6, (4, 7)), (20, 3, (3, 7)), (5, 6, (3, 5))] {
+            screen.resize(cols, rows);
+            assert_eq!(screen.cursor(), cursor, "also in a new picture of {cols} by {rows}");
+        }
     }
 
     #[test]
