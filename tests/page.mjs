@@ -435,7 +435,12 @@ try {
     await run(`push(); on["settings-asked"]({ payload: "about" })`);
     assert.match(await run(`await wait(50); return $$("#fresh")[0].textContent + $$("#cost")[0].textContent`), /Updated \d\d:\d\d:\d\d.*1 MB of memory/);
     await run(`on.beat({ payload: { at: Date.now() - 9000, ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } })`);
-    await until(async () => assert.equal(await run(`return $$("#fresh.stale").length`), 1, "old data never looks new"));
+    const said = await until(async () => {
+      const text = await run(`return $$("#fresh.stale")[0]?.textContent`);
+      assert.ok(text, "old data never looks new");
+      return text;
+    });
+    assert.match(said, /No update for (9|\d\d) s/, "from the time of the data, not from when it came");
   });
 
   await scene("Escape and a click go to one thing only", async () => {
