@@ -2,6 +2,7 @@
 
 use crate::tools::{by_program, is_runtime, which_tool, Tool, CLAUDE};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -39,6 +40,14 @@ const RESUME: &[&str] = &["resume", "--resume", "-r", "--continue", "-c", "--con
 fn tidy(folder: &str) -> String {
     let short = folder.trim_end_matches(['/', '\\']);
     if short.is_empty() || short.ends_with(':') { folder.to_string() } else { short.to_string() }
+}
+
+/// This folder as a program that is started in it reports it, so that both are in one project: without `..`,
+/// without a slash at the end and, except on Windows, without links.
+pub fn as_reported(folder: &Path) -> PathBuf {
+    // `canonicalize` gives a form on Windows that many programs do not take.
+    let found = if cfg!(windows) { std::path::absolute(folder) } else { folder.canonicalize() };
+    found.map_or_else(|_| folder.into(), |found| tidy(&found.to_string_lossy()).into())
 }
 
 /// Finds the agents of every tool except Claude Code, which reports its own sessions.
@@ -252,6 +261,27 @@ mod tests {
     #[test]
     fn folders_have_no_slash_at_the_end() {
         assert_eq!([tidy("C:\\shop\\"), tidy("C:\\"), tidy("/"), tidy("/w/shop"), tidy("")], ["C:\\shop", "C:\\", "/", "/w/shop", ""]);
+    }
+
+    #[test]
+    fn a_folder_has_one_name_however_it_is_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let shop = dir.path().join("shop");
+        std::fs::create_dir_all(shop.join("src")).unwrap();
+        let name = as_reported(&shop);
+        assert!(name.is_absolute() && name.ends_with("shop") && !name.to_string_lossy().starts_with(r"\\?\"), "{}", name.display());
+        assert_eq!(as_reported(&shop.join("")).as_os_str(), name.as_os_str(), "with a slash at the end");
+        assert_eq!(as_reported(&shop.join("src").join("..")).as_os_str(), name.as_os_str());
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&shop, &link).unwrap();
+            assert_eq!(as_reported(&link), name);
+            // What a program says that runs there.
+            let said = std::process::Command::new("/bin/pwd").current_dir(&link).env_remove("PWD").output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&said.stdout).trim_end(), name.to_string_lossy());
+        }
+        assert_eq!(as_reported(Path::new("/not/there")), Path::new("/not/there"), "it is what was typed when nobody can tell");
     }
 
     #[cfg(target_os = "macos")]

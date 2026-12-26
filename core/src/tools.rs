@@ -112,6 +112,12 @@ pub fn which_tool(name: &str, args: &[String]) -> Option<&'static Tool> {
     (!other).then_some(tool)
 }
 
+/// What starts this shell as a login shell that somebody types in, so that it reads all of the user's settings.
+/// `tcsh` and `csh` know `-l` only when it stands alone. They ask for a line by themselves in a terminal.
+fn as_login(shell: &Path) -> &'static str {
+    if ["tcsh", "csh"].iter().any(|name| shell.file_name().is_some_and(|own| own == *name)) { "-l" } else { "-il" }
+}
+
 /// Where programs are looked for. An app opened from the Dock does not get the PATH that a
 /// terminal has, so the login shell is asked for it, and the usual places are added.
 #[derive(Clone, Debug, Default)]
@@ -156,7 +162,9 @@ impl Programs {
             return Some((self.find("pwsh").or_else(|| self.find("powershell"))?, vec![]));
         }
         let own = std::env::var_os("SHELL").map(PathBuf::from).filter(|shell| shell.is_absolute() && shell.is_file());
-        Some((own.unwrap_or_else(|| "/bin/zsh".into()), vec!["-il".into()]))
+        let shell = own.unwrap_or_else(|| "/bin/zsh".into());
+        let args = vec![as_login(&shell).into()];
+        Some((shell, args))
     }
 
     /// The PATH for starting `program`: the user's own order, and the program's folder last,
@@ -227,7 +235,25 @@ mod tests {
         } else {
             let (program, args) = programs.shell().unwrap();
             assert!(program.is_file(), "{}", program.display());
-            assert_eq!(args, ["-il"]);
+            assert_eq!(args, [as_login(&program)]);
+        }
+        let known = [("/bin/zsh", "-il"), ("/bin/bash", "-il"), ("/opt/homebrew/bin/fish", "-il"), ("/bin/tcsh", "-l"), ("/bin/csh", "-l")];
+        assert_eq!(known.map(|(shell, _)| as_login(Path::new(shell))), known.map(|(_, args)| args));
+    }
+
+    /// In an empty home, so without the settings of whoever runs this test.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_shells_of_the_system_take_these_arguments() {
+        let home = tempfile::tempdir().unwrap();
+        let typed = home.path().join("typed");
+        std::fs::write(&typed, "echo it-$0-runs\nexit\n").unwrap();
+        for shell in ["/bin/zsh", "/bin/bash", "/bin/tcsh", "/bin/csh"] {
+            let mut command = std::process::Command::new(shell);
+            command.arg(as_login(Path::new(shell))).env_clear().env("HOME", home.path()).env("PATH", "/usr/bin:/bin").stdin(std::fs::File::open(&typed).unwrap());
+            let said = command.output().unwrap();
+            let runs = String::from_utf8_lossy(&said.stdout).contains(&format!("it-{shell}-runs"));
+            assert!(runs, "{shell}: {}", String::from_utf8_lossy(&said.stderr));
         }
     }
 
