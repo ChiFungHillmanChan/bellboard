@@ -22,6 +22,15 @@ const ESC: u8 = 0x1b;
 /// terminal the second one ends at its ESC already, and here at the backslash. So a question that is cut
 /// between these two bytes, just when the page comes or goes, can get two answers or none. That is rare
 /// enough to leave.
+///
+/// So is this: a question can get no answer when the app gives up a page that is too slow. It is one in a piece that
+/// had gone to the page, and that the page's terminal had not come to when it heard of that; or that this terminal
+/// refused, as too much waited there already; or that went to a page which has crashed or was loaded again. The app
+/// did not answer it, because a page was there, and in its new picture the page answers no old questions. For that
+/// the page has to be further behind than the app allows (its `AHEAD_MOST`) and to say nothing for 3 s. A program that
+/// asks and then waits is hit only when its question is in the very piece that goes beyond that limit: otherwise it
+/// has written on after asking. A question is not lost while the page leaves in time, nor after it has left, and
+/// none is ever answered twice because of this.
 const QUESTIONS: [(&[u8], Query); 10] = [
     (b"\x1b[6n", Query::Cursor),
     (b"\x1b[c", Query::Device),

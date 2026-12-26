@@ -24,7 +24,7 @@ pub struct Start<'a> {
 
 /// Gets what the program writes, and with it the way back for what the terminal itself has to answer. The next
 /// piece is read only when this returns. Until then the program is held back by its own terminal, as soon as
-/// that is full; what is typed still reaches it.
+/// that is full. What is typed still reaches it: that is shown on unix, and not yet on Windows.
 pub type OnOutput = Box<dyn FnMut(&[u8], &dyn Fn(Vec<u8>)) + Send>;
 type Listen = Box<dyn FnMut(&[u8]) + Send>;
 pub type OnEnd = Box<dyn FnOnce() + Send>;
