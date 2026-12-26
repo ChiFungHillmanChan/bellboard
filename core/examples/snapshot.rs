@@ -27,7 +27,7 @@ fn main() {
     let info = accounts.iter().map(|a| AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: a.name.is_empty(), usage: Usage::default() }).collect::<Vec<_>>();
     let accounts = Arc::new(Mutex::new(accounts));
     let mut scanner = AgentScanner::default();
-    let others = OtherTools::new(Box::new(move || scanner.scan()), accounts.clone(), &home.join(".gemini/antigravity-cli"));
+    let others = OtherTools::new(Box::new(move || scanner.scan(false)), accounts.clone(), &home.join(".gemini/antigravity-cli"));
     let mut monitor = Monitor::new(vec![Box::new(ClaudeAccounts::new(accounts, clis, running)), Box::new(others)], home, &folder);
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
     let snapshot = monitor.refresh(now(), Settings::default(), &tools, info.clone(), &[]);

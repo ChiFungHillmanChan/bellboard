@@ -104,6 +104,8 @@ struct Hub {
     answered: Mutex<HashMap<String, Instant>>,
     /// Ends the wait between two refreshes early.
     wake: Mutex<Sender<()>>,
+    /// Something has happened, so new agents are looked for at the usual pace again.
+    stirred: Arc<AtomicBool>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -112,6 +114,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Hub {
     fn refresh_now(&self) {
+        self.stirred.store(true, Ordering::SeqCst);
         let _ = lock(&self.wake).send(());
     }
 
@@ -620,7 +623,8 @@ fn look_around<R: Runtime>(app: AppHandle<R>) {
         hub.find_accounts();
         let accounts = lock(&hub.shared).clone();
         accounts.iter().filter(|a| a.tool == CLAUDE).for_each(|a| hub.clis.of(a).refresh());
-        hub.refresh_now();
+        // Not `refresh_now`: that this was done again does not mean that anything has happened.
+        let _ = lock(&hub.wake).send(());
     };
     look();
     let mut tries = 0;
@@ -687,6 +691,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
             }
         }
         if let Some(snapshot) = changed {
+            hub.stirred.store(true, Ordering::SeqCst);
             let now = snapshot.counts.waiting;
             if let Some(window) = app.get_webview_window("main").filter(|_| now != waiting) {
                 let _ = window.set_badge_count((now > 0).then_some(now as i64));
@@ -752,9 +757,10 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
     let list = accounts.list();
     let claude_dir = list.first().map(|a| a.folder.clone()).unwrap_or_default();
     let shared = Shared::new(Mutex::new(list));
+    let stirred = Arc::new(AtomicBool::new(false));
     let others = {
-        let mut scanner = AgentScanner::default();
-        OtherTools::new(Box::new(move || scanner.scan()), shared.clone(), &antigravity_dir(&home))
+        let (mut scanner, stirred) = (AgentScanner::default(), stirred.clone());
+        OtherTools::new(Box::new(move || scanner.scan(stirred.swap(false, Ordering::SeqCst))), shared.clone(), &antigravity_dir(&home))
     };
     let claude = ClaudeAccounts::new(shared.clone(), clis.clone(), running);
 
@@ -772,6 +778,7 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
         clis,
         past: Mutex::default(),
         wake: Mutex::new(wake),
+        stirred,
         terminals: Mutex::default(),
         page: Mutex::default(),
         asked: AtomicU64::new(0),
@@ -886,7 +893,12 @@ fn main() {
     });
     #[cfg(target_os = "macos")]
     let builder = builder.menu(menu);
-    let app = builder.build(tauri::generate_context!()).expect("Bellboard could not start");
+    let mut context = tauri::generate_context!();
+    // The window stays closed until someone opens it. `tests/cost.mjs` measures the app like that.
+    if env::var_os("BELLBOARD_HIDDEN").is_some_and(|word| word == "1") {
+        context.config_mut().app.windows.iter_mut().for_each(|window| window.visible = false);
+    }
+    let app = builder.build(context).expect("Bellboard could not start");
     app.run(|_app, _event| {
         // The Dock icon was clicked while the window was closed.
         #[cfg(target_os = "macos")]

@@ -7,6 +7,8 @@ use sysinfo::{CpuRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System
 
 /// Looking at every process on the computer is the most expensive thing this app does.
 const SCAN_EVERY: Duration = Duration::from_secs(3);
+/// So after this many scans in a row that found the same, only every third one is made.
+const SAME_SCANS: u32 = 3;
 
 /// Start time (ms since 1970) of each of these pids that is alive.
 pub fn running(pids: &[u32]) -> HashMap<u32, i64> {
@@ -43,19 +45,31 @@ fn tidy(folder: &str) -> String {
 #[derive(Default)]
 pub struct AgentScanner {
     last: Option<(Instant, Vec<AgentProcess>)>,
+    /// How many scans in a row have found the same.
+    same: u32,
 }
 
 impl AgentScanner {
-    /// The agents that are open now. A new one can take `SCAN_EVERY` to appear; one that has
-    /// ended is gone at once.
-    pub fn scan(&mut self) -> Vec<AgentProcess> {
-        if let Some((_, found)) = self.last.as_mut().filter(|(at, _)| at.elapsed() < SCAN_EVERY) {
+    /// The agents that are open now. A new one can take `SCAN_EVERY` to appear, and three times
+    /// that while nothing happens; one that has ended is gone at once. `stirred`: something has
+    /// happened since the last call, so a new one may be on its way.
+    pub fn scan(&mut self, stirred: bool) -> Vec<AgentProcess> {
+        self.scan_at(Instant::now(), stirred, Self::look)
+    }
+
+    fn scan_at(&mut self, now: Instant, stirred: bool, look: impl FnOnce() -> Vec<AgentProcess>) -> Vec<AgentProcess> {
+        if stirred {
+            self.same = 0;
+        }
+        let every = if self.same < SAME_SCANS { SCAN_EVERY } else { SCAN_EVERY * 3 };
+        if let Some((_, found)) = self.last.as_mut().filter(|(at, _)| now.duration_since(*at) < every) {
             let alive = running(&found.iter().map(|p| p.pid).collect::<Vec<_>>());
             found.retain(|p| alive.contains_key(&p.pid));
             return found.clone();
         }
-        let found = Self::look();
-        self.last = Some((Instant::now(), found.clone()));
+        let found = look();
+        self.same = if self.last.as_ref().is_some_and(|(_, before)| *before == found) { self.same + 1 } else { 1 };
+        self.last = Some((now, found.clone()));
         found
     }
 
@@ -220,6 +234,22 @@ mod tests {
     }
 
     #[test]
+    fn looks_less_often_while_nothing_happens() {
+        let agent = |pids: &[u32]| AgentProcess { tool: &crate::tools::TOOLS[1], pid: std::process::id(), cwd: "/w".into(), started_at: 1, pids: pids.into(), resumed: false };
+        let (mut scanner, start, mut looks) = (AgentScanner::default(), Instant::now(), vec![]);
+        for second in 0..70 {
+            // One asks for a refresh after 30 seconds, and after 50 something else is found.
+            let there = vec![agent(if second < 50 { &[1] } else { &[1, 2] })];
+            let found = scanner.scan_at(start + Duration::from_secs(second), second == 30, || {
+                looks.push(second);
+                there
+            });
+            assert_eq!(found.len(), 1, "what was found is known in between");
+        }
+        assert_eq!(looks, [0, 3, 6, 15, 24, 30, 33, 36, 45, 54, 57, 60, 69]);
+    }
+
+    #[test]
     fn folders_have_no_slash_at_the_end() {
         assert_eq!([tidy("C:\\shop\\"), tidy("C:\\"), tidy("/"), tidy("/w/shop"), tidy("")], ["C:\\shop", "C:\\", "/", "/w/shop", ""]);
     }
@@ -246,11 +276,11 @@ mod tests {
         let mut child = std::process::Command::new("/bin/sh").arg(&program).current_dir(&folder).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         let mut scanner = AgentScanner::default();
-        let found = scanner.scan().into_iter().find(|p| p.pid == child.id());
+        let found = scanner.scan(false).into_iter().find(|p| p.pid == child.id());
         child.kill().unwrap();
         child.wait().unwrap();
         let found = found.expect("the agent is found");
         assert_eq!((found.tool.id, found.cwd.as_str()), ("crush", folder.to_str().unwrap()));
-        assert!(!scanner.scan().iter().any(|p| p.pid == child.id()), "and gone once it ended");
+        assert!(!scanner.scan(false).iter().any(|p| p.pid == child.id()), "and gone once it ended");
     }
 }
