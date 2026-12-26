@@ -282,14 +282,15 @@ try {
   });
 
   await scene("the phone command is sent only when it stands alone", async () => {
-    const turnOn = async (line) => {
-      await run(`calls.length = 0; push({ id: "A", terminal: 1 }); replies.to_phone = async ({ step }) => { if (step === "type") show(0, "\\u001b[2J\\u001b[H> old\\n${line}/remote-control"); }; await wait(50); $$("#side-phone")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await wait(2600)`);
-      return (await called("to_phone")).map((c) => c.step);
+    /** The page looks for about two seconds, and longer on a slow computer. */
+    const turnOn = async (line, steps) => {
+      await run(`calls.length = 0; push({ id: "A", terminal: 1 }); replies.to_phone = async ({ step }) => { if (step === "type") show(0, "\\u001b[2J\\u001b[H> old\\n${line}/remote-control"); }; await wait(50); $$("#side-phone")[0].click(); await wait(50); $$("#confirm-yes")[0].click()`);
+      await until(async () => assert.deepEqual((await called("to_phone")).map((c) => c.step), steps));
     };
     await run(`push({ id: "A", job: "a" }); await bring(0)`);
-    assert.deepEqual(await turnOn("❯ delete the old"), ["type", "undo"]);
-    assert.match(await run(`return $$("#side-error")[0].textContent`), /nothing was sent/);
-    assert.deepEqual(await turnOn("❯ "), ["type", "enter"]);
+    await turnOn("❯ delete the old", ["type", "undo"]);
+    await until(async () => assert.match(await run(`return $$("#side-error")[0].textContent`), /nothing was sent/));
+    await turnOn("❯ ", ["type", "enter"]);
   });
 
   await scene("a newer version is one click, and asks first when agents would end", async () => {
@@ -949,6 +950,33 @@ try {
     const many = await settled(() => true);
     assert.deepEqual([many.box, many.rows, many.slides, six.slides], [six.box, six.rows, true, false], "from there on it slides");
     assert.deepEqual((await called("terminal_size")).at(-1).rows, six.rows, "the tool knows its size");
+    // While a message is on its way the app compares the screen of the terminal, so that keeps its size.
+    await run(`window.answers = []; replies.say = () => new Promise((sent, not) => answers.push({ sent, not }))`);
+    const kept = async (why) => {
+      const now = await at();
+      assert.deepEqual([now.box, now.rows, await called("terminal_size")], [six.box, six.rows, []], why);
+    };
+    await fill("a\nb\nc\nd\ne\nf");
+    await settled((now) => now.rows === six.rows);
+    await run(`$$("#say-text")[0].focus(); calls.length = 0`);
+    await enter();
+    assert.equal((await sayBox())[0], "", "the box is empty at once");
+    await kept("until the app has answered");
+    await run(`answers.shift().not("noLine")`);
+    await until(async () => assert.equal((await sayBox())[0], "a\nb\nc\nd\ne\nf", "it comes back"));
+    await kept("and then it needs the same room");
+    await enter();
+    await press("x");
+    await kept("also when the user types on");
+    await enter();
+    await press("y");
+    await enter(8);
+    await press("z");
+    await run(`answers.shift().sent()`);
+    await kept("the second message is still on its way");
+    await run(`answers.shift().sent(); delete replies.say`);
+    const two = await settled((now) => now.rows > six.rows);
+    assert.deepEqual([(await sayBox())[0], Math.round(two.box - one.box - line)], ["y\nz", 0], "it is as high as what it holds now");
     await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
     await run(`$$("#say-text")[0].focus()`);
     await enter();
@@ -1104,7 +1132,11 @@ try {
     await picture("say-draft");
     await run(`push({ ...${JSON.stringify(now)}, ...asks("t", "Bash", "npm test") })`);
     await picture("say-asking");
-    await run(`replies.say = () => Promise.reject("unsent"); push(${JSON.stringify(now)}); await wait(50); $$("#say-send")[0].click()`);
+    await run(`replies.say = () => new Promise((sent) => { window.answered = sent; }); push(${JSON.stringify(now)}); $$("#say-send")[0].click()`);
+    await picture("say-on-its-way");
+    await run(`answered()`);
+    await type("Add a test for the slow server");
+    await run(`replies.say = () => Promise.reject("unsent"); $$("#say-send")[0].click()`);
     await picture("say-unsent");
     await resize(560, 720);
     await picture("narrow-say-unsent");

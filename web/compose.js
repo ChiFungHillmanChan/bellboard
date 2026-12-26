@@ -18,12 +18,14 @@ const of = (id) => {
 let shown = null; // the terminal whose draft is in the box
 let key = null; // the session that gets what is typed, while it can
 let held = null; // the terminal whose box had the keys when it was closed
+let onWay = 0; // how many messages the app has not answered yet
 let again = () => {};
 
 /** The height of the box comes from a copy of its text (see `.grow`): to measure it, the terminal above
- *  would have to move. */
+ *  would have to move. While a message is on its way the box keeps its height. The app compares the screen
+ *  of the terminal then, and with another size its tool would draw something else there. */
 function changed() {
-  box.parentElement.dataset.text = box.value;
+  if (!onWay) box.parentElement.dataset.text = box.value;
   $("say-send").disabled = !key || !box.value.trim();
 }
 
@@ -78,10 +80,13 @@ async function send() {
   const [id, text] = [shown, box.value];
   if (!key || !text.trim()) return;
   Object.assign(of(id), { draft: "", last: text, note: null });
+  onWay++;
   fill("");
   const sent = invoke("say", { key, text });
   again();
   await sent.catch((code) => refused(id, code, text));
+  onWay--;
+  changed();
 }
 
 /** A new agent was opened with a message that waits for it. */
