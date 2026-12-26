@@ -103,7 +103,15 @@ const click = async (what, times = 1) => {
   const [x, y] = await run(`const r = $$(${JSON.stringify(what)})[0].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
   for (let clickCount = 1; clickCount <= times; clickCount++) for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
 };
-const press = async (keys) => { for (const key of keys) await send("Input.dispatchKeyEvent", { type: "keyDown", text: key, key, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) }); };
+/** Types text. A key has the number of the letter or digit that is on it. The number of the character "!"
+ *  is that of Page Up, and Chrome on Windows then moves the cursor and types nothing. */
+const press = async (keys) => {
+  for (const key of keys) {
+    const on = { "!": "1" }[key] ?? key.toUpperCase();
+    assert.match(on, /^[A-Z0-9 ]$/, `on which key is ${key}?`);
+    await send("Input.dispatchKeyEvent", { type: "keyDown", text: key, key, windowsVirtualKeyCode: on.charCodeAt(0) });
+  }
+};
 /** A key that types nothing. `modifiers`: 1 Alt, 2 Ctrl, 4 Cmd, 8 Shift. */
 const strike = (key, code, modifiers = 0) => send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code, modifiers });
 const resize = async (width, height = 820) => {
@@ -791,15 +799,14 @@ try {
   await scene("a terminal that nobody scrolled stays at its end, also when it gets smaller", async () => {
     const ends = (id) => run(`const { baseY, viewportY } = (await import("/term.js")).terminals.get(${id}).term.buffer.active; return [baseY > 200, baseY - viewportY]`);
     const lines = `Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("") + "end"`;
-    const far = [];
     for (let id = 1; id <= 12; id++) { // it depends on when it is drawn: without its care, one of three was wrong
+      const atEnd = (why) => until(async () => assert.deepEqual(await ends(id), [true, 0], `${id}: how far it is from its end, ${why}`));
       // It was in a bigger window before.
       await run(`on["terminal-opened"]({ payload: { id: ${id}, key: null, tool: "claude", folder: "/w/shop", cols: 100, rows: ${29 + id} } }); show(${id - 1}, ${lines}); push({ id: "P${id}", terminal: ${id} }); await wait(${id * 3}); $$(".row .name")[0].click(); await wait(200)`);
-      const [, first] = await ends(id);
+      await atEnd("at first");
       await run(`for (let i = 0; i < 5; i++) { show(${id - 1}, "\\nmore"); await wait(5); }`);
-      far.push([first, (await ends(id))[1]]);
+      await atEnd("later");
     }
-    assert.deepEqual(far, far.map(() => [0, 0]), "how far each one is from its end, at first and later");
     // While its tool writes, the message box grows and gets smaller.
     await run(`const box = $$("#say-text")[0]; for (let i = 0; i < 40; i++) { box.value = "a\\n".repeat(i % 6); box.dispatchEvent(new Event("input", { bubbles: true })); show(11, "\\nmore " + i); await wait(i % 9); }`);
     await until(async () => assert.deepEqual(await ends(12), [true, 0]));
@@ -848,7 +855,7 @@ try {
     await press("y");
     await enter();
     assert.deepEqual([await said(), await called("terminal_type")], [[], []], "a key that was meant for the box answers nothing");
-    await run(`push({ id: "A", terminal: 1 }); await wait(50)`);
+    assert.deepEqual(await run(`push({ id: "A", terminal: 1 }); return [$$("#say-text")[0].disabled, document.activeElement.id]`), [false, "say-text"], "the box has the keys again at once");
     await press("!");
     assert.deepEqual(await sayBox(), ["half!", true, hint], "the user goes on where the question came");
     await run(`on["terminal-ended"]({ payload: 1 }); push()`);
@@ -887,7 +894,7 @@ try {
     await run(`replies.say = () => Promise.reject("unsent")`);
     await enter();
     await until(async () => assert.equal((await sayBox())[2], unsent));
-    await run(`push({ id: "A", terminal: 1, status: "busy" }); await wait(50)`);
+    await run(`push({ id: "A", terminal: 1, status: "busy" })`);
     assert.deepEqual(await sayBox(), ["", true, hint]);
   });
 
@@ -924,17 +931,23 @@ try {
       return { box: $$("#say-text")[0].getBoundingClientRect().height, say: $$("#say")[0].getBoundingClientRect().height, rows: term.rows, up: baseY - viewportY, last: screenText().endsWith("line 299end"),
         over: $$("#terms")[0].getBoundingClientRect().bottom - $$("#say")[0].getBoundingClientRect().top, below: $$("#say")[0].getBoundingClientRect().bottom - innerHeight, slides: $$("#say-text")[0].scrollHeight > $$("#say-text")[0].clientHeight }`);
     const fill = (text) => run(`const box = $$("#say-text")[0]; box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event("input", { bubbles: true }))`);
-    const one = await at();
+    /** Once the terminal has made room: its end is in sight, and nothing covers it. */
+    const settled = (check) => until(async () => {
+      const now = await at();
+      assert.ok(check(now), JSON.stringify(now));
+      assert.deepEqual([now.up, now.last, Math.round(now.over), Math.round(now.below)], [0, true, 0, 0], "the end of the terminal stays in sight");
+      return now;
+    });
+    const one = await settled(() => true);
     await fill("a\nb\nc");
-    const three = await until(async () => { const now = await at(); assert.ok(now.rows < one.rows); return now; });
+    const three = await settled((now) => now.rows < one.rows);
     await fill("a\nb\nc\nd\ne\nf");
-    const six = await until(async () => { const now = await at(); assert.ok(now.rows < three.rows); return now; });
+    const six = await settled((now) => now.rows < three.rows);
     const line = (three.box - one.box) / 2;
     assert.ok(line > 14 && Math.abs(six.box - one.box - 5 * line) < 1, `${[one.box, three.box, six.box]}`);
     await fill("word ".repeat(2000));
-    const many = await at();
+    const many = await settled(() => true);
     assert.deepEqual([many.box, many.rows, many.slides, six.slides], [six.box, six.rows, true, false], "from there on it slides");
-    for (const now of [one, three, six, many]) assert.deepEqual([now.up, now.last, Math.round(now.over), Math.round(now.below)], [0, true, 0, 0], "the end of the terminal stays in sight");
     assert.deepEqual((await called("terminal_size")).at(-1).rows, six.rows, "the tool knows its size");
     await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
     await run(`$$("#say-text")[0].focus()`);
@@ -945,10 +958,14 @@ try {
     for (const width of [1280, 560]) for (const lang of ["en", "zh"]) {
       await resize(width);
       const heights = [];
-      for (const what of [`{ id: "A", terminal: 1 }`, `{ id: "A", terminal: 1, ...asks("t", "Bash", "ls") }`]) heights.push(await run(`settings.lang = "${lang}"; push(${what}); await wait(50); return $$("#say")[0].getBoundingClientRect().height`));
-      await run(`push({ id: "A", terminal: 1 }); replies.say = () => Promise.reject("unsent"); const box = $$("#say-text")[0]; box.value = "x"; box.dispatchEvent(new Event("input", { bubbles: true })); $$("#say-send")[0].click(); await wait(50)`);
+      for (const what of [`{ id: "A", terminal: 1 }`, `{ id: "A", terminal: 1, ...asks("t", "Bash", "ls") }`]) heights.push(await run(`settings.lang = "${lang}"; push(${what}); return $$("#say")[0].getBoundingClientRect().height`));
+      const before = await run(`push({ id: "A", terminal: 1 }); replies.say = () => Promise.reject("unsent"); const box = $$("#say-text")[0]; box.value = "x"; box.dispatchEvent(new Event("input", { bubbles: true })); const before = $$("#say-note")[0].textContent; $$("#say-send")[0].click(); return before`);
+      const [cut, note] = await until(async () => {
+        const now = await run(`const n = $$("#say-note")[0]; return [n.scrollHeight > n.clientHeight || n.scrollWidth > n.clientWidth, n.textContent]`);
+        assert.notEqual(now[1], before, "the box says that it was not sent");
+        return now;
+      });
       heights.push(await run(`return $$("#say")[0].getBoundingClientRect().height`));
-      const [cut, note] = await run(`const n = $$("#say-note")[0]; return [n.scrollHeight > n.clientHeight || n.scrollWidth > n.clientWidth, n.textContent]`);
       assert.ok(note.length > 30 && !cut, `${width} ${lang}: ${note}`);
       assert.equal(new Set(heights).size, 1, `${width} ${lang}: ${heights}`);
       await run(`box = $$("#say-text")[0]; box.value = "x"; box.dispatchEvent(new Event("input", { bubbles: true })); box.value = ""; box.dispatchEvent(new Event("input", { bubbles: true }))`);
@@ -958,7 +975,8 @@ try {
 
   await scene("a terminal that comes up does not take the keys from the message box", async () => {
     await inTerminals("A", "B");
-    await run(`$$("#say-text")[0].focus(); on["go-to"]({ payload: "claude:B" }); await wait(200)`);
+    // A terminal takes the keys in the next frame.
+    await run(`$$("#say-text")[0].focus(); on["go-to"]({ payload: "claude:B" }); await new Promise(requestAnimationFrame)`);
     await press("b");
     assert.deepEqual([(await sayBox())[0], await called("terminal_type")], ["b", []]);
     const refused = `return [$$("#say-text")[0], $$(".xterm-helper-textarea")[0]].map((n) => !n.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })))`;
@@ -966,33 +984,35 @@ try {
   });
 
   await scene("the first message of a new agent", async () => {
-    await run(`moreTools = [{ id: "gemini", name: "Gemini CLI", installed: true }]; push({ id: "A" }); $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"`);
-    const field = (tool) => run(`$$("#tools input").find((n) => n.value === "${tool}").click(); await wait(20); return $$("#first")[0].checkVisibility()`);
+    await run(`moreTools = [{ id: "gemini", name: "Gemini CLI", installed: true }]; push({ id: "A" }); $$("[data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"`);
+    const field = (tool) => run(`$$("#tools input").find((n) => n.value === "${tool}").click(); return $$("#first")[0].checkVisibility()`);
     assert.deepEqual([await field("codex"), await field("gemini"), await field("claude")], [true, false, true], "only for tools that say when they wait");
-    assert.equal(await run(`$$("#outside")[0].click(); await wait(20); return $$("#first")[0].checkVisibility()`), false, "nor in another terminal app");
+    assert.equal(await run(`$$("#outside")[0].click(); return $$("#first")[0].checkVisibility()`), false, "nor in another terminal app");
     await run(`$$("#outside")[0].click(); $$("#first")[0].value = "fix it\\nplease "; replies.open_here = () => Promise.reject("noFolder"); $$("#new-start")[0].click()`);
     await until(async () => assert.match(await run(`return $$("#new-error")[0].textContent`), /was not found/));
     assert.equal(await run(`return $$("#first")[0].value`), "fix it\nplease ", "it can be tried again");
     await run(`replies.open_here = async () => ++made; $$("#new-start")[0].click()`);
     await until(async () => assert.deepEqual((await called("open_here")).at(-1).what.new.first, "fix it\nplease "));
-    await run(`push({ id: "N", terminal: 1 }); await wait(50)`);
-    assert.deepEqual(await sayBox(), ["", true, hint]);
+    await run(`push({ id: "N", terminal: 1 })`);
+    await until(async () => assert.deepEqual(await sayBox(), ["", true, hint]));
     // It could not be typed: the user has it back, and not what they have sent since.
     await run(`$$("#say-text")[0].focus()`);
     await press("other");
     await enter();
-    await run(`on["first-unsent"]({ payload: { key: "claude:N", id: 1, why: "notIdle" } }); await wait(50)`);
+    await run(`on["first-unsent"]({ payload: { key: "claude:N", id: 1, why: "notIdle" } })`);
     const [text, , note] = await sayBox();
     assert.deepEqual([text, /first message was not sent.*busy/i.test(note)], ["fix it\nplease ", true], note);
     // The next one has none, and the user looks at something else when the news comes.
-    await run(`$$("[data-new]")[0].click(); await wait(50)`);
+    await run(`$$("[data-new]")[0].click()`);
     assert.equal(await run(`return $$("#first")[0].value`), "");
     await run(`$$("#new-start")[0].click()`);
     await until(async () => assert.equal((await called("open_here")).at(-1).what.new.first, null));
-    await run(`push({ id: "N", terminal: 1 }, { id: "M", terminal: 2 }); await wait(50); on["first-unsent"]({ payload: { key: "claude:N", id: 1, why: "unsent" } }); await wait(50)`);
+    await run(`push({ id: "N", terminal: 1 }, { id: "M", terminal: 2 })`);
+    await until(async () => assert.deepEqual(await sayBox(), ["", true, hint], "the new one is on the screen"));
+    await run(`on["first-unsent"]({ payload: { key: "claude:N", id: 1, why: "unsent" } })`);
     assert.deepEqual([await run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), (await sayBox())[2]], [`N: ${unsent}`, hint]);
     await choose(0);
-    assert.deepEqual(await run(`await wait(50); return [$$("#notice")[0].hidden, $$("#side-error")[0].textContent]`), [true, ""]);
+    assert.deepEqual(await run(`return [$$("#notice")[0].hidden, $$("#side-error")[0].textContent]`), [true, ""]);
     assert.equal((await sayBox())[2], unsent, "said once, where one can do something about it");
   });
 
