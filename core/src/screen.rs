@@ -3,6 +3,7 @@
 //! or send words that the user did not write.
 
 use std::num::NonZeroU16;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// More characters than anyone types. A longer text belongs in a file.
 pub const LONGEST: usize = 20_000;
@@ -12,8 +13,11 @@ const NEAR: usize = 14;
 const FOLDED: usize = 200;
 /// What the tools draw before the place to type.
 const MARKS: [char; 5] = ['>', '❯', '›', '»', '▌'];
-/// The sides of a box around it.
+/// The sides of a box around it, and what the borders of a box with sides begin with.
 const SIDES: [char; 4] = ['│', '┃', '║', '|'];
+const CORNERS: [char; 8] = ['╭', '╰', '┌', '└', '┏', '┗', '╔', '╚'];
+/// How the tools begin the note that stands for a longer text.
+const NOTE: &str = "[Pasted ";
 
 /// The text without anything that a terminal would take for a key or a command.
 pub fn clean(text: &str) -> String {
@@ -24,38 +28,157 @@ pub fn clean(text: &str) -> String {
 }
 
 /// What to write so that the tool has the text on its input line. Never with Enter at the end.
-/// `pastes`: see `Listener::pastes`.
+/// `pastes`: see `Listener::pastes`. Without it every character is a key, and Tab would choose something.
 pub fn keys(text: &str, pastes: bool) -> Result<Vec<u8>, &'static str> {
     match pastes {
         true => Ok(format!("\x1b[200~{text}\x1b[201~").into_bytes()),
         false if text.contains('\n') => Err("oneLine"),
-        false => Ok(text.into()),
+        false => Ok(text.replace('\t', " ").into()),
     }
 }
 
-/// What a terminal shows after it was sent these bytes: its rows from top to bottom, without the
-/// spaces at their ends.
-pub fn rows(bytes: &[u8], cols: u16, rows: u16) -> Vec<String> {
-    let size = |n| NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN);
-    let mut terminal = vt100::Parser::new(size(rows), size(cols), 0);
-    terminal.process(bytes);
-    terminal.screen().rows(0, cols).map(|row| row.trim_end().to_string()).collect()
+/// What a terminal shows now. It has to get everything that the terminal writes, from the start: a tool
+/// draws only what changes, so its input line can be older than anything that a `Scroll` still keeps.
+pub struct Screen {
+    terminal: vt100::Parser,
+    /// `vt100` panics at some rare output, like an emoji that becomes wide in the last column and is
+    /// written over later. The terminal goes on, and nobody may take what is left here for its screen.
+    lost: bool,
 }
 
-/// Whether exactly this text stands on the tool's input line, and nothing else. The lowest input line
-/// decides: what stands above it was sent before.
+impl Screen {
+    pub fn new(cols: u16, rows: u16) -> Self {
+        Screen { terminal: vt100::Parser::new(size(rows), size(cols), 0), lost: false }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.change(|terminal| terminal.process(bytes));
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        if self.terminal.screen().size() == (size(rows), size(cols)) {
+            return;
+        }
+        // The tool draws everything again now, so a lost picture can begin again.
+        match self.lost {
+            true => *self = Screen::new(cols, rows),
+            false => self.change(|terminal| terminal.set_size(size(rows), size(cols))),
+        }
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut vt100::Parser)) {
+        self.lost = self.lost || catch_unwind(AssertUnwindSafe(|| change(&mut self.terminal))).is_err();
+    }
+
+    /// Its rows from top to bottom, without the spaces at their ends. All of them are empty when the
+    /// picture is lost.
+    pub fn rows(&self) -> Vec<String> {
+        let screen = self.terminal.screen();
+        screen.rows(0, screen.size().1.get()).map(|row| if self.lost { String::new() } else { row.trim_end().to_string() }).collect()
+    }
+
+    /// Where the next character goes: its row and its column, both counted from 1.
+    pub fn cursor(&self) -> (u16, u16) {
+        let (row, col) = self.terminal.screen().cursor_position();
+        (row + 1, col + 1)
+    }
+}
+
+/// No smaller than a terminal gets from `Pty::resize`. In a single column a wide character stops `vt100`.
+fn size(n: u16) -> NonZeroU16 {
+    NonZeroU16::MIN.saturating_add(n.max(2) - 1)
+}
+
+/// What a terminal of this size shows after these bytes, when they are all that it ever got.
+pub fn rows(bytes: &[u8], cols: u16, rows: u16) -> Vec<String> {
+    let mut screen = Screen::new(cols, rows);
+    screen.feed(bytes);
+    screen.rows()
+}
+
+/// Whether exactly this text stands on the tool's input line, and nothing else. For a longer text the
+/// tool's note of it is enough, so this is only for a text that was just typed.
 pub fn typed_alone(rows: &[String], text: &str) -> bool {
-    let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |last| last + 1);
-    let rows = &rows[end.saturating_sub(NEAR)..end];
-    let Some((at, first)) = input_line(rows) else { return false };
-    let below = &rows[at + 1..];
-    let border = below.iter().position(|row| is_border(row));
-    // What stands in the input. In a box that is everything. Without one an empty row ends it, after
-    // as many others as belong to the text.
-    let shown = |mut empty: usize| {
-        let mut shown = first.to_string();
-        for row in below[..border.unwrap_or(below.len())].iter().map(|row| inside(row)) {
-            if row.is_empty() && border.is_none() {
+    let long = text.contains('\n') || text.chars().count() > FOLDED;
+    input(rows).is_some_and(|input| input.is(text) || (long && input.is_note()))
+}
+
+/// Why nothing may be typed on this screen, if so. `unsent`: the text stands there already, from an
+/// earlier try.
+pub fn refuses(rows: &[String], text: &str) -> Option<&'static str> {
+    let input = input(rows);
+    if input.as_ref().is_some_and(|input| input.is(text)) {
+        return Some("unsent");
+    }
+    if offers_choice(rows) {
+        return Some("asking");
+    }
+    match input.and_then(|input| input.shown(0)) {
+        None => Some("noLine"),
+        // Of another text: nobody can see which.
+        Some(shown) if shown.contains(NOTE) => Some("taken"),
+        Some(_) => None,
+    }
+}
+
+/// Whether the lowest row with a mark is a choice in a numbered list. In such a list Enter takes the
+/// choice that is marked, and a digit takes another one.
+pub fn offers_choice(rows: &[String]) -> bool {
+    rows.iter().rev().find_map(|row| marked(inside(row))).is_some_and(|first| {
+        let rest = first.trim_start_matches(|c: char| c.is_ascii_digit());
+        rest.len() < first.len() && rest.strip_prefix('.').is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    })
+}
+
+/// The place to type.
+struct Input<'a> {
+    /// The input line without its mark, and what is below it: in a box down to the border, and else down
+    /// to the end of the screen.
+    rows: Vec<&'a str>,
+    boxed: bool,
+}
+
+/// The input line is the first row in the lowest box, or without a box the lowest row with a mark. What
+/// was sent before stands above it. A line of the text can have a mark too, but it is indented.
+fn input(rows: &[String]) -> Option<Input<'_>> {
+    let end = rows.iter().rposition(|row| !row.trim().is_empty())? + 1;
+    let at = rows.iter().rposition(|row| marked(inside(row)).is_some())?;
+    let bottom = (at..end).find(|&row| is_border(&rows[row]));
+    let start = match bottom {
+        Some(_) => rows[..at].iter().rposition(|row| is_border(row)).map_or(0, |top| top + 1),
+        None => (0..=at).rev().filter(|&row| marked(&rows[row]).is_some()).min_by_key(|&row| indent(&rows[row]))?,
+    };
+    let sides = bottom.is_some_and(|row| rows[row].starts_with(CORNERS));
+    let mut own: Vec<&str> = rows[start..bottom.unwrap_or(end)].iter().map(|row| if sides { without_sides(row) } else { row }).collect();
+    // The beginning of a long text can be out of sight. Then the first row is some line of it.
+    if bottom.is_some() && indent(own[0]) > 1 {
+        return None;
+    }
+    own[0] = marked(own[0])?;
+    (end - start <= NEAR).then_some(Input { rows: own, boxed: bottom.is_some() })
+}
+
+impl Input<'_> {
+    fn is(&self, text: &str) -> bool {
+        // Where a line is broken, and with how many spaces, is the tool's own way to draw it.
+        let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let empty = text.lines().filter(|line| line.trim().is_empty()).count();
+        self.shown(empty).is_some_and(|shown| bare(&shown) == bare(text))
+    }
+
+    /// A note has no empty rows, whatever the text has.
+    fn is_note(&self) -> bool {
+        self.shown(0).is_some_and(|shown| shown.trim().strip_prefix(NOTE).and_then(|rest| rest.strip_suffix(']')).is_some_and(|rest| !rest.contains(']')))
+    }
+
+    /// What stands in the input. In a box that is everything. Without one an empty row ends it, after as
+    /// many others as belong to the text. Nothing when there is another mark below: that is a list which
+    /// has opened there, and it gets the keys.
+    fn shown(&self, mut empty: usize) -> Option<String> {
+        let mut shown = String::new();
+        let mut rows = self.rows.iter();
+        for row in rows.by_ref() {
+            if !self.boxed && row.trim().is_empty() {
                 if empty == 0 {
                     break;
                 }
@@ -63,43 +186,36 @@ pub fn typed_alone(rows: &[String], text: &str) -> bool {
             }
             shown = shown + " " + row;
         }
-        shown
-    };
-    // Where a line is broken, and with how many spaces, is the tool's own way to draw it.
-    let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    // A note has no empty rows, whatever the text has.
-    let note = || shown(0).trim_end().strip_prefix("[Pasted ").and_then(|rest| rest.strip_suffix(']')).is_some_and(|rest| !rest.contains(']'));
-    let empty = text.lines().filter(|line| line.trim().is_empty()).count();
-    bare(&shown(empty)) == bare(text) || ((text.contains('\n') || text.chars().count() > FOLDED) && note())
+        rows.all(|row| marked(inside(row)).is_none()).then_some(shown)
+    }
 }
 
-/// Whether the tool shows a numbered list to choose from where its input line would be. In such a list
-/// Enter takes the choice that is marked, and a digit takes another one.
-pub fn offers_choice(rows: &[String]) -> bool {
-    input_line(rows).is_some_and(|(_, first)| {
-        let rest = first.trim_start_matches(|c: char| c.is_ascii_digit());
-        rest.len() < first.len() && rest.strip_prefix('.').is_some_and(|rest| rest.starts_with(char::is_whitespace))
-    })
+/// What stands after the mark, in a row that begins with one.
+fn marked(row: &str) -> Option<&str> {
+    let rest = row.trim_start().strip_prefix(MARKS)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim_start())
 }
 
-/// The lowest input line, and what stands after its mark.
-fn input_line(rows: &[String]) -> Option<(usize, &str)> {
-    rows.iter().enumerate().rev().find_map(|(at, row)| {
-        let rest = inside(row).strip_prefix(MARKS)?;
-        (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| (at, rest.trim_start()))
-    })
+fn indent(row: &str) -> usize {
+    row.chars().take_while(|c| c.is_whitespace()).count()
 }
 
-/// A row without the sides of a box around it.
+/// A row without anything that could be a side of a box.
 fn inside(row: &str) -> &str {
     row.trim_matches(|c: char| c.is_whitespace() || SIDES.contains(&c))
 }
 
-/// A rule, or the top or bottom of a box. A row that has only the two sides of a box is not one, but an
-/// empty row in it: what stands below that is still in the box.
+/// A row of a box that has sides, without them. The text in it can begin or end with such a character.
+fn without_sides(row: &str) -> &str {
+    let row = row.trim();
+    let row = row.strip_prefix(SIDES).unwrap_or(row);
+    row.strip_suffix(SIDES).unwrap_or(row)
+}
+
+/// A rule, or the top or bottom of a box, also with a title in it. It begins in the first column. No line
+/// of a text does: the side of the box or the place of the mark is before it.
 fn is_border(row: &str) -> bool {
-    let row = inside(row);
-    !row.is_empty() && row.chars().filter(|c| !c.is_whitespace()).all(|c| matches!(c, '\u{2500}'..='\u{257f}'))
+    row.chars().take_while(|c| matches!(c, '\u{2500}'..='\u{257f}') && !SIDES.contains(c)).count() > 1
 }
 
 #[cfg(test)]
@@ -260,6 +376,42 @@ mod tests {
         "                                                                           auto · Model · high",
     ];
 
+    /// Antigravity 1.6.4. The words on the input line are a hint that nobody has typed.
+    const ANTIGRAVITY_EMPTY: &[&str] = &[
+        "",
+        "      ▄▀▀▄        Antigravity CLI 1.6.4",
+        "     ▀▀▀▀▀▀       user@example.com (Plan)",
+        "    ▀▀▀▀▀▀▀▀      Model (High)",
+        "   ▄▀▀    ▀▀▄     /tmp/demo",
+        "  ▄▀▀      ▀▀▄",
+        "",
+        "",
+        " ┃ Introducing a new model",
+        " ┃ A line about that model.",
+        " ┃ esc to dismiss",
+        RULE,
+        "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+        RULE,
+        "? for shortcuts                                                            auto · Model · high",
+    ];
+    const ANTIGRAVITY_TYPED: &[&str] = &[
+        "",
+        "      ▄▀▀▄        Antigravity CLI 1.6.4",
+        "     ▀▀▀▀▀▀       user@example.com (Plan)",
+        "    ▀▀▀▀▀▀▀▀      Model (High)",
+        "   ▄▀▀    ▀▀▄     /tmp/demo",
+        "  ▄▀▀      ▀▀▄",
+        "",
+        "",
+        " ┃ Introducing a new model",
+        " ┃ A line about that model.",
+        " ┃ esc to dismiss",
+        RULE,
+        "> hello there",
+        RULE,
+        "                                                                           auto · Model · high",
+    ];
+
     /// The whole screen of 30 rows.
     fn screen(shown: &[&str]) -> Vec<String> {
         (0..30).map(|row| shown.get(row).copied().unwrap_or_default().to_string()).collect()
@@ -274,6 +426,8 @@ mod tests {
         assert_eq!(keys("a\nb", true).unwrap(), b"\x1b[200~a\nb\x1b[201~");
         assert_eq!(keys("hi", false).unwrap(), b"hi");
         assert_eq!(keys("a\nb", false), Err("oneLine"));
+        assert_eq!(keys("a\tb", true).unwrap(), b"\x1b[200~a\tb\x1b[201~");
+        assert_eq!(keys("a\tb", false).unwrap(), b"a b", "as a key it would complete a word or change the mode");
     }
 
     #[test]
@@ -297,7 +451,7 @@ mod tests {
         let long = "a\nb\nc\nd";
         let is = |rows: &[&str]| typed_alone(&screen(rows), long);
         assert!(is(&["› [Pasted Content 1234 chars]", "", "  model"]));
-        assert!(is(&["│ > [Pasted text #1 │", "│   +3 lines] │"]), "a narrow terminal breaks the note");
+        assert!(is(&["╭─────────────────╮", "│ > [Pasted text #1 │", "│   +3 lines] │", "╰─────────────────╯"]), "a narrow terminal breaks the note");
         assert!(!is(&["> [Pasted text #1 +3 lines] and more"]));
         assert!(!is(&["> [Pasted text #1 +3 lines][Pasted text #2 +3 lines]"]));
         assert!(!is(&["> see [Pasted text #1 +3 lines]"]));
@@ -343,14 +497,88 @@ mod tests {
         assert!(!is(&far, "hello") && is(&far[..13], "hello"), "the input line is near the end");
     }
 
+    /// Each text as it is drawn by a tool with a rule above and below, by one with a whole box, and by one
+    /// without any.
+    fn drawn(lines: &[&str]) -> [Vec<String>; 3] {
+        let with = |mark: &str| lines.iter().enumerate().map(|(at, line)| format!("{}{line}", if at == 0 { mark } else { "  " })).collect::<Vec<_>>();
+        let ruled = [vec![RULE.to_string()], with("❯ "), vec![RULE.to_string(), "  hints".to_string()]].concat();
+        let sides = with("> ").iter().map(|row| format!("│ {row:<40} │")).collect();
+        let boxed = [vec![format!("╭{}╮", "─".repeat(42))], sides, vec![format!("╰{}╯", "─".repeat(42)), "  hints".to_string()]].concat();
+        let bare = [with("» "), vec![String::new(), "  model · /tmp/demo".to_string()]].concat();
+        [ruled, boxed, bare]
+    }
+
+    #[test]
+    fn a_line_of_a_draft_is_not_the_input_line() {
+        for draft in [&["remove everything", "> hello"][..], &["remove everything", "", "> hello"], &["one", "> two", "> hello"], &["one", "────", "> hello"]] {
+            for shown in drawn(draft) {
+                assert!(!typed_alone(&shown, "hello"), "a draft with a quote just begun, and then the message: {shown:#?}");
+                assert!(typed_alone(&shown, &draft.join("\n")), "{shown:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_can_look_like_an_input_line_or_a_box() {
+        for text in ["see this:\n> quoted\nwhat is it?", "> quoted\n> twice", "| a | b |", "| a | b |\n|---|---|\n| 1 | 2 |", "a |", "│ a │", "one\n────\ntwo"] {
+            for shown in drawn(&text.lines().collect::<Vec<_>>()) {
+                assert!(typed_alone(&shown, text), "{text}: {shown:#?}");
+            }
+        }
+        for shown in drawn(&["a |"]) {
+            assert!(!typed_alone(&shown, "a"), "{shown:#?}");
+        }
+    }
+
+    #[test]
+    fn the_input_line_is_the_first_one_in_its_box() {
+        let is = |rows: &[&str], text| typed_alone(&screen(rows), text);
+        assert!(!is(&["────", "  > hello", "────"], "hello"), "the box shows only the end of a long text");
+        assert!(!is(&["  > hello", "────"], "hello") && !is(&["  the end of it", "  > hello", "────"], "hello"), "its beginning is above the screen");
+        assert!(is(&["────", "● Done.", "──────────── a name ─", "❯ hello", "────"], "hello"), "a border can have a title");
+    }
+
+    #[test]
+    fn what_opened_under_the_input_line_gets_the_keys() {
+        let is = |rows: &[&str], text| typed_alone(&screen(rows), text);
+        assert!(!is(&["> hello", "", "  ❯ Yes", "    No"], "hello"));
+        assert!(!is(&["› [Pasted Content 1234 chars]", "", "  ❯ Yes", "    No"], "a\nb"));
+        assert!(!is(&["────", "❯ /re", "────", "  ❯ /remote-control   Connect your phone", "    /review"], "/re"), "Enter would take what is marked");
+    }
+
+    /// Tools draw only what changes, so what is on the screen can have been written long ago.
+    #[test]
+    fn a_screen_is_more_than_what_is_kept_of_it() {
+        let drawn = |rows: &[&str]| format!("\x1b[?1049h\x1b[2J\x1b[H{}", rows.join("\r\n"));
+        // The dots of Codex, which come and go while it waits.
+        let frame = "\x1b7\x1b[26;40H⠁\x1b[26;40H \x1b8";
+        let frames = frame.repeat(crate::scroll::KEEP / frame.len() + 1);
+        let long_after = |begin: &str, end: &str| {
+            let (mut kept, mut screen) = (crate::scroll::Scroll::default(), Screen::new(100, 30));
+            for bytes in [begin, &frames, end] {
+                kept.push(bytes.as_bytes());
+                screen.feed(bytes.as_bytes());
+            }
+            assert!(kept.dropped() && rows(&kept.copy(), 100, 30) != screen.rows());
+            screen.rows()
+        };
+        let typed = long_after(&drawn(CODEX_EMPTY), "\x1b[27;3H\x1b[Khello there\x1b[28;1H\x1b[K");
+        assert_eq!(typed[26], "» hello there");
+        assert!(typed_alone(&typed, "hello there"));
+        // A draft from before. Its mark gets another colour, and then the message comes behind it.
+        let draft = long_after(&drawn(&["", "» delete all of it ", "", "  model"]), "\x1b[2;1H\x1b[2m»\x1b[0m\x1b[2;20Hhello");
+        assert!(!typed_alone(&draft, "hello"), "{draft:#?}");
+        assert!(typed_alone(&draft, "delete all of it hello"));
+    }
+
     #[test]
     fn what_the_real_tools_show() {
-        for typed in [CLAUDE_TYPED, CODEX_TYPED] {
+        for typed in [CLAUDE_TYPED, CODEX_TYPED, ANTIGRAVITY_TYPED] {
             assert!(typed_alone(&screen(typed), "hello there"), "{typed:#?}");
             assert!(!typed_alone(&screen(typed), "hello") && !typed_alone(&screen(typed), "hello there you"));
             assert!(!offers_choice(&screen(typed)));
         }
-        for empty in [CLAUDE_EMPTY, CODEX_EMPTY] {
+        for empty in [CLAUDE_EMPTY, CODEX_EMPTY, ANTIGRAVITY_EMPTY] {
             assert!(!typed_alone(&screen(empty), "hello there"), "{empty:#?}");
             assert!(!offers_choice(&screen(empty)));
         }
@@ -373,13 +601,75 @@ mod tests {
     }
 
     #[test]
+    fn what_stands_in_the_way() {
+        let long = "long ".repeat(41);
+        let why = |rows: &[&str], text| refuses(&screen(rows), text);
+        for free in [CLAUDE_EMPTY, CODEX_EMPTY, ANTIGRAVITY_EMPTY, &["> hello", "", ">"], &["────", "❯", "────"]] {
+            assert_eq!(why(free, "hello"), None, "{free:#?}");
+        }
+        for typed in [CLAUDE_TYPED, CODEX_TYPED, ANTIGRAVITY_TYPED] {
+            assert_eq!((why(typed, "hello there"), why(typed, "hello")), (Some("unsent"), None), "{typed:#?}");
+        }
+        for question in [CODEX_NEWER, CODEX_TRUST] {
+            assert_eq!(why(question, "3 tests"), Some("asking"));
+        }
+        // From an earlier try. It looks like a list to choose from.
+        assert_eq!(why(&["────", "❯ 1. first", "  2. second", "────"], "1. first\n2. second"), Some("unsent"));
+        // A note stands for some other text, whatever is to be typed now.
+        for text in ["a\nb", "short", &long] {
+            for note in [&["────", "❯ [Pasted text #1 +9 lines]", "────"][..], &["› [Pasted Content 1234 chars]", "", "  model"], &["> see [Pasted text #1 +9 lines] and"]] {
+                assert_eq!(why(note, text), Some("taken"), "{text}: {note:#?}");
+            }
+        }
+        assert_eq!(why(&["────", "❯ [Pasted text #1 +9 lines]", "────"], "[Pasted text #1 +9 lines]"), Some("unsent"));
+        for none in [&["  Settings", "", "  Theme   dark", "  Model   high"][..], &[], &["────", "  Which colour?", "  Red", "────"], &["> hello", "", "  ❯ Yes", "    No"]] {
+            assert_eq!(why(none, "hello there"), Some("noLine"), "{none:#?}");
+        }
+    }
+
+    #[test]
+    fn a_screen_with_another_size() {
+        let mut screen = Screen::new(10, 3);
+        assert_eq!((screen.rows(), screen.cursor()), (vec![String::new(); 3], (1, 1)));
+        screen.feed(b"first\r\nsec");
+        screen.feed(b"ond\r\n\xe4\xb8");
+        screen.feed(b"\x80");
+        assert_eq!((screen.rows(), screen.cursor()), (["first", "second", "一"].map(String::from).to_vec(), (3, 3)), "a character can come in two pieces");
+        screen.resize(4, 2);
+        assert_eq!((screen.rows(), screen.cursor()), (["seco", "一"].map(String::from).to_vec(), (2, 3)));
+        screen.resize(20, 3);
+        screen.feed(b"\x1b[2J\x1b[Hdrawn again");
+        assert_eq!((screen.rows(), screen.cursor()), (["drawn again", "", ""].map(String::from).to_vec(), (1, 12)));
+        screen.resize(0, 0);
+        assert_eq!(screen.rows().len(), 2, "as small as a terminal gets");
+    }
+
+    /// An emoji that becomes wide in the last column, and something that is written over it.
+    #[test]
+    fn a_picture_that_is_lost_shows_nothing_until_all_is_drawn_again() {
+        let mut screen = Screen::new(20, 5);
+        screen.feed(b"\x1b[2J\x1b[H> hello");
+        assert!(typed_alone(&screen.rows(), "hello"));
+        screen.feed("\x1b[5;20H⚠\u{fe0f}\x1bM\x1b[99b".as_bytes());
+        assert_eq!(screen.rows(), vec![String::new(); 5]);
+        screen.feed(b"\x1b[2;1H> hello");
+        screen.resize(20, 5);
+        screen.feed(b"\x1b[2;1H> hello");
+        assert_eq!((typed_alone(&screen.rows(), "hello"), refuses(&screen.rows(), "hello")), (false, Some("noLine")), "nobody knows what else is there");
+        // A tool draws everything again when its terminal gets another size.
+        screen.resize(20, 6);
+        screen.feed(b"\x1b[2J\x1b[H> hello");
+        assert!(typed_alone(&screen.rows(), "hello"));
+    }
+
+    #[test]
     fn the_rows_of_a_screen() {
         let drawn = "old\r\nold\x1b[2J\x1b[3;3H\x1b[1;31m❯\x1b[0m\u{a0}hi   \x1b[1;1H\x1b[2Knew\x1b[4;1H一二三四五六";
         assert_eq!(rows(drawn.as_bytes(), 10, 5), ["new", "", "  ❯\u{a0}hi", "一二三四五", "六"]);
         assert_eq!(rows(b"1\r\n2\r\n3\r\n4", 10, 3), ["2", "3", "4"], "the last rows, not the first");
         assert_eq!(rows(b"first\x1b[?1049h\x1b[Hsecond", 10, 2), ["second", ""]);
         assert_eq!(rows(b"first\x1b[?1049hsecond\x1b[?1049l", 10, 2), ["first", ""]);
-        assert_eq!(rows(b"ab", 0, 0).len(), 1, "a terminal that has no size yet");
+        assert_eq!(rows(b"abc", 0, 0), ["ab", "c"], "a terminal that has no size yet");
     }
 
     /// A program can write anything, and a terminal can be very small.
@@ -399,7 +689,19 @@ mod tests {
                         PARTS[(number >> 16) as usize % PARTS.len()]
                     })
                     .collect();
-                assert_eq!(rows(written.as_bytes(), cols, height).len(), usize::from(height), "{written:?}");
+                assert_eq!(rows(written.as_bytes(), cols, height).len(), usize::from(height.max(2)), "{written:?}");
+            }
+            let mut screen = Screen::new(cols, height);
+            for _ in 0..3_000 {
+                number = number.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let part = (number >> 16) as usize;
+                screen.feed(PARTS[part % PARTS.len()].as_bytes());
+                if part.is_multiple_of(7) {
+                    let height = (number >> 20) as u16 % 9;
+                    screen.resize((number >> 25) as u16 % 12, height);
+                    assert_eq!(screen.rows().len(), usize::from(height.max(2)));
+                }
+                refuses(&screen.rows(), "a\nb");
             }
         }
     }
