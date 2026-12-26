@@ -1,6 +1,8 @@
 //! The app's own commands, called the way the page calls them, with a stand-in for `claude`.
 
 use super::*;
+use bellboard_core::types::AccountInfo;
+use bellboard_core::usage::Limit;
 use serde_json::json;
 use std::fs;
 use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY};
@@ -76,6 +78,37 @@ fn starts_without_its_window_only_when_it_is_told_to() {
     }
 }
 
+/// Nothing is open, and these accounts have used this much of each of their limits.
+fn uses(accounts: &[(&'static str, &str, bool, &[f64])]) -> Snapshot {
+    let limit = |percent: &f64| Limit { models: String::new(), minutes: 300, percent: *percent, resets_at: None };
+    let account = |(tool, name, chosen, limits): &(&'static str, &str, bool, &[f64])| {
+        let usage = Usage { limits: limits.iter().map(limit).collect(), ..Usage::default() };
+        AccountInfo { id: format!("{tool}@{name}"), tool, name: name.to_string(), chosen: *chosen, usage }
+    };
+    Snapshot {
+        home: String::new(),
+        folder: String::new(),
+        groups: vec![],
+        counts: Default::default(),
+        settings: Settings { bar_usage: true, ..Settings::default() },
+        tools: vec![],
+        accounts: accounts.iter().map(account).collect(),
+        events: vec![],
+        source: bellboard_core::types::Source::Files,
+        last_error: None,
+    }
+}
+
+#[test]
+fn the_use_of_every_account_stands_beside_the_icon() {
+    let mut snapshot = uses(&[("claude", "", false, &[42.6, 91.0]), ("claude", "work", true, &[20.0]), ("codex", "", true, &[]), ("antigravity", "", true, &[3.0])]);
+    assert_eq!(tray::title(2, &snapshot).unwrap(), "2  Claude 91%  Claude · work 20%  Antigravity 3%", "also one that new agents do not use");
+    snapshot.settings.bar_usage = false;
+    assert_eq!((tray::title(2, &snapshot), tray::title(0, &snapshot)), (Some("2".into()), None));
+    let five = uses(&[("claude", "", true, &[5.0]), ("claude", "a", false, &[1.0]), ("claude", "b", false, &[60.0]), ("codex", "", true, &[7.0]), ("codex", "c", false, &[8.0])]);
+    assert_eq!(tray::title(0, &five).unwrap(), "Claude 5%  Claude · b 60%  Codex 7%  Codex · c 8%", "room for four: the fullest, each in its usual place");
+}
+
 #[test]
 fn open_answer_and_stop() {
     let dir = tempfile::tempdir().unwrap();
@@ -85,7 +118,8 @@ fn open_answer_and_stop() {
     fs::create_dir_all(&work).unwrap();
     fs::write(&claude, CLAUDE_STAND_IN).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&claude).status().unwrap();
-    // The only test in this program, so nothing else reads these at the same time.
+    // The only test in this program that sets these or starts something, so nothing else reads them
+    // at the same time.
     // Codex is found by its name, as the real one is. The user's own tools must never start here:
     // the app asks the login shell for the PATH, so that is a stand-in too, and so is the home.
     let bin = base.join("bin");

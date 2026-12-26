@@ -5,6 +5,7 @@ use crate::words::{account_name, Words};
 use crate::{bring_up, lock, Hub};
 use bellboard_core::transcript::one_line;
 use bellboard_core::types::{AccountInfo, Lamp, Session, Snapshot};
+use std::cmp::Reverse;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{include_image, AppHandle, Manager, Runtime};
@@ -17,6 +18,8 @@ pub const USE: &str = "use:";
 pub const ACCOUNTS: &str = "accounts";
 pub const UPDATE: &str = "update";
 const LONGEST_LIST: usize = 8;
+/// The menu bar has little room, and other apps need some too.
+const MOST_ACCOUNTS: usize = 4;
 
 pub fn make<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let tray = TrayIconBuilder::with_id(ID).tooltip("Bellboard").show_menu_on_left_click(cfg!(target_os = "macos"));
@@ -76,13 +79,16 @@ pub fn update<R: Runtime>(app: &AppHandle<R>, words: &Words, snapshot: &Snapshot
     *lock(&hub.menu) = shown;
 }
 
-/// Beside the icon: how many wait, and the use of the chosen accounts if the user wants that.
-fn title(waiting: usize, snapshot: &Snapshot) -> Option<String> {
+/// Beside the icon: how many wait, and the use of every account if the user wants that. When there
+/// are too many, the fullest ones, but each in its usual place: numbers that move are hard to read.
+pub fn title(waiting: usize, snapshot: &Snapshot) -> Option<String> {
     let mut parts: Vec<String> = (waiting > 0).then(|| waiting.to_string()).into_iter().collect();
     if snapshot.settings.bar_usage {
-        let accounts = snapshot.accounts.iter().filter(|a| a.chosen);
-        let name = |a: &AccountInfo| account_name(a).replace("Claude Code", "Claude");
-        parts.extend(accounts.filter_map(|a| Some(format!("{} {}%", name(a), fullest(a)?))));
+        let mut used: Vec<(usize, u64, &AccountInfo)> = snapshot.accounts.iter().enumerate().filter_map(|(place, a)| Some((place, fullest(a)?, a))).collect();
+        used.sort_by_key(|(_, percent, _)| Reverse(*percent));
+        used.truncate(MOST_ACCOUNTS);
+        used.sort_by_key(|(place, ..)| *place);
+        parts.extend(used.iter().map(|(_, percent, a)| format!("{} {percent}%", account_name(a).replace("Claude Code", "Claude"))));
     }
     (!parts.is_empty()).then(|| parts.join("  "))
 }
