@@ -1734,8 +1734,9 @@ try {
 
   await scene("a folder that is not there costs nobody their place", async () => {
     await run(`${team} openedByApp(1); openedByApp(2); push({ id: "B", terminal: 2 }, withSubs("A", 1))`);
+    // The app looks for the folder, and by then the page has been drawn without the dialog and what was behind it.
     const tries = async () => {
-      await run(`replies.open_here = () => Promise.reject("noFolder"); $$("#new-error")[0].textContent = ""; $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shpo"; $$("#new-start")[0].click()`);
+      await run(`replies.open_here = () => new Promise((_, no) => setTimeout(() => no("noFolder"), 300)); $$("#new-error")[0].textContent = ""; $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shpo"; $$("#new-start")[0].click()`);
       await until(async () => assert.match(await run(`return $$("#new")[0].open && $$("#new-error")[0].textContent`), /was not found/));
     };
     const side = () => run(`await wait(50); return $$("#side")[0].hidden ? null : [$$("#side-name")[0].textContent, $$("#side-state")[0].textContent]`);
@@ -1775,6 +1776,21 @@ try {
     await run(`replies.open_here = () => new Promise((_, no) => { window.finish = () => no("noFolder"); }); $$("[data-new]")[0].click(); await wait(50); $$("#new-start")[0].click(); await wait(50); $$("#side-tabs [role=tab]")[0].click(); finish()`);
     await until(async () => assert.equal(await run(`return $$("#new")[0].open`), true));
     assert.deepEqual(await side(), ["B", "Idle"]);
+  });
+
+  await scene("a folder with a typing error can be corrected at once", async () => {
+    await run(`push({ id: "A" }); $$(".bar [data-new]")[0].click(); await wait(50); $$("#tools input")[1].click(); $$("#folder")[0].value = "/w/sho"; $$("#folder")[0].focus()`);
+    const refused = async (why, words) => {
+      await run(`calls.length = 0; $$("#new-error")[0].textContent = ""; replies.open_here = () => new Promise((_, no) => setTimeout(() => no("${why}"), 300)); $$("#new-start")[0].click()`);
+      await until(async () => assert.match(await run(`return $$("#new")[0].open && $$("#new-error")[0].textContent`), words));
+    };
+    await refused("noFolder", /was not found/);
+    assert.equal(await focused(), "folder", "not the first tool, where an arrow key would choose another one");
+    await strike("End", 35);
+    await press("p");
+    assert.deepEqual(await run(`return [$$("#folder")[0].value, $$("#tools input:checked")[0].value]`), ["/w/shop", "codex"]);
+    await run(`calls.length = 0; replies.open_here = async () => 1; $$("#new-start")[0].click()`);
+    await until(async () => assert.deepEqual((await called("open_here")).map(({ what }) => what.new.folder), ["/w/shop"]));
   });
 
   for (const mac of [true, false]) await scene(`the shortcuts, ${mac ? "on a Mac" : "on Windows"}`, async () => {

@@ -806,6 +806,7 @@ $("new-form").addEventListener("submit", async (event) => {
     undo();
     if (!$("new").open) $("new").showModal();
     render();
+    if (code === "noFolder") $("folder").focus(); // most likely a typing error
     const key = `launchError.${code}`;
     put($("new-error"), t(key) === key ? t("launchError.failed") : t(key));
   }
