@@ -689,7 +689,7 @@ fn pick(hub: State<Hub>, key: &str, number: u64, choice: u8) -> Result<(), &'sta
 #[tauri::command(async)]
 fn say(hub: State<Hub>, key: &str, text: &str) -> Result<(), &'static str> {
     let s = hub.session(key).ok_or("gone")?;
-    say_to(&hub, s.terminal.ok_or("notHere")?, text)
+    say_to(&hub, s.terminal.ok_or("notHere")?, text, false)
 }
 
 /// The message as it is typed.
@@ -758,8 +758,9 @@ fn until_seen_twice(mut look: impl FnMut() -> bool) {
 /// Types a message on the input line of the tool in this terminal, and presses Enter there. Not while
 /// the tool asks something, and Enter only when its screen shows exactly this text alone on that line,
 /// and nothing that typing it has opened. `unsent`: the text stands in the terminal, and the user has to
-/// judge. After every other code nothing of it does.
-fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
+/// judge. After every other code nothing of it does. `looked`: the board has looked at the sessions just now,
+/// so it need not do it again.
+fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static str> {
     let text = message(text)?;
     let saying = hub.with_terminal(id, |open| open.saying.clone())?;
     let phone = lock(&saying);
@@ -771,7 +772,9 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
         return Err("asking");
     }
     // First this, as it can take a while: nothing may wait between the new drawing and the look before typing.
-    hub.look_now();
+    if !looked {
+        hub.look_now();
+    }
     let drawn = draw_again(hub, id, &text)?;
     let (asks, works) = (hub.asks(id), hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Working));
     // The rows before typing, unless nothing can be told from a new row: the screen of a tool that is known
@@ -827,7 +830,8 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
 
 /// Sends the first messages whose agents wait for the user now. One that did not wait in all this time
 /// may be at a question of its own, or at a sign-in, and nothing is ever typed blind. While something
-/// else stands in the way it is tried again: the user may answer a question or close a list.
+/// else stands in the way it is tried again: the user may answer a question or close a list. Only right
+/// after a look of the board, and that must not lead to another look: it would try it again at once.
 fn say_first<R: Runtime>(app: &AppHandle<R>) {
     #[derive(Clone, Serialize)]
     struct Unsent {
@@ -843,7 +847,7 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
         let (Some(first), app) = (first, app.clone()) else { continue };
         std::thread::spawn(move || {
             let hub = app.state::<Hub>();
-            let Err(why) = (if idle { say_to(&hub, id, &first.text) } else { Err("notIdle") }) else { return };
+            let Err(why) = (if idle { say_to(&hub, id, &first.text, true) } else { Err("notIdle") }) else { return };
             if matches!(why, "asking" | "taken" | "noLine") && first.since.elapsed() < FIRST_WAITS {
                 if let Some(open) = lock(&hub.terminals).1.get_mut(&id) {
                     open.first = Some(first);

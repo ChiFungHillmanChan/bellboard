@@ -638,7 +638,7 @@ fn shows(hub: &Hub, id: u32) -> Vec<String> {
 
 /// Says this in a terminal, also from another thread.
 fn say_in(hub: &Hub, id: u32, text: &str) -> Ending {
-    let said = say_to(hub, id, text).map(|()| Value::Null).map_err(Value::from);
+    let said = say_to(hub, id, text, false).map(|()| Value::Null).map_err(Value::from);
     Ending { said, shows: shows(hub, id) }
 }
 
@@ -1073,6 +1073,33 @@ fn a_message_and_the_command_for_the_phone_do_not_mix() {
     *lock(&saying) = Instant::now().checked_sub(PHONE_DECIDES);
     assert_eq!((phone(Step::Undo), phone(Step::Enter)), (Err("notAlone"), Err("notAlone")));
     assert_eq!(agent.keys(), format!("{undone}/remote-control"));
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+/// It is tried after each look of the board. A try that asked for another look would go on without a rest.
+#[test]
+fn a_first_message_that_has_to_wait_does_not_hurry_the_board() {
+    const COUNTS: Duration = Duration::from_secs(4);
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let (send, looks) = channel();
+    app.listen_any("beat", move |_| {
+        let _ = send.send(());
+    });
+    // Two of them, as each one's look would be a new try for the other.
+    let agents = ["claude", "codex"].map(|tool| Agent::new(&window, &place, tool, "newer", Some("hello")));
+    agents.iter().for_each(|agent| drop(agent.key(Lamp::Idle)));
+    looks.try_iter().for_each(drop);
+    let began = Instant::now();
+    std::thread::sleep(COUNTS);
+    let (looks, time) = (looks.try_iter().count(), began.elapsed());
+    // One a second, and some more because something has happened.
+    assert!(looks as u64 <= time.as_secs() + 4, "{looks} looks in {time:?}");
+    for agent in &agents {
+        // Not `keys`: a key would close the list, and then the message is typed.
+        assert_eq!(agent.file("keys"), "", "a list to choose from stands there all the time");
+    }
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
 }
