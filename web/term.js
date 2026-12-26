@@ -18,8 +18,9 @@ export const SHELL = "shell";
  *  (who reads it now), `answers` (what its tool asks the terminal is answered here), `left` (a promise:
  *  the page has left it, and nothing more comes) and `moving` (null, or: once it is drawn, it is brought to this
  *  `line`; Infinity is its end, and null where the user has scrolled to since). For the next picture: `up` (how
- *  far from the end the user was reading), `told` (the last that its tool heard of being in front) and `old`
- *  (it has ended, and its last words are not in the picture). */
+ *  far from the end the user was reading, from the moment when that picture comes until it is drawn; or null),
+ *  `told` (the last that its tool heard of being in front) and `old` (it has ended, and its last words are not in
+ *  the picture). */
 export const terminals = new Map();
 /** What a terminal sends when it comes to the front, and when it is not there any more. */
 const FRONT = "\x1b[I", AWAY = "\x1b[O";
@@ -56,7 +57,7 @@ function create(about) {
     const key = event.key.toLowerCase();
     return !(key === "v" || (key === "c" && term.hasSelection()));
   });
-  const entry = { term, box, plain: about.tool === SHELL, ended: false, closing: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, answers: false, left: Promise.resolve(), moving: null, up: 0, told: null, old: false, ...about };
+  const entry = { term, box, plain: about.tool === SHELL, ended: false, closing: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, answers: false, left: Promise.resolve(), moving: null, up: null, told: null, old: false, ...about };
   // One that was made out of sight cannot be measured before it is drawn for the first time.
   const first = term.onRender(() => { if (size(entry)) { first.dispose(); fit(); } });
   return entry;
@@ -104,6 +105,13 @@ export function fit() {
 function isAtEnd({ term }) {
   const { baseY, viewportY } = term.buffer.active;
   return baseY === viewportY;
+}
+
+/** How far from its end the user reads a terminal. One that is still to be brought to its end, or to a line, counts
+ *  as being there. */
+function above({ term, moving }) {
+  const { baseY, viewportY } = term.buffer.active, line = moving?.line ?? viewportY;
+  return line === Infinity ? 0 : baseY - line;
 }
 
 /** Keeps a terminal at its end, or at this line, once it is drawn. One that comes on the screen learns its new
@@ -190,6 +198,9 @@ function attach(id, entry) {
   entry.drawn = new Promise((done) => { entry.settle = done; });
   const { settle } = entry;
   const output = entry.output = channel(id, (all) => {
+    // Only now: until this moment the user can scroll the old picture. If the last one was never drawn to its end,
+    // they were reading in the one before.
+    entry.up ??= above(entry);
     // First comes all that there is. The old picture stays until then, so nothing flickers.
     output.take = (bytes) => draw(entry, output, bytes);
     entry.term.write("\x1bc"); // `reset()`, but after what still waits to be drawn
@@ -214,11 +225,13 @@ function attach(id, entry) {
 }
 
 function drawn(id, entry) {
+  const { up } = entry;
   entry.live = true;
+  entry.up = null;
   fit();
-  if (entry.up) {
-    entry.term.scrollLines(-entry.up);
-    bring(entry, entry.term.buffer.active.baseY - entry.up); // in another size, that was not the right line yet
+  if (up) {
+    entry.term.scrollLines(-up);
+    bring(entry, entry.term.buffer.active.baseY - up); // in another size, that was not the right line yet
   } else bring(entry);
   tell(id, entry, id === seen() && document.hasFocus() && document.activeElement === entry.term.textarea);
 }
@@ -226,8 +239,6 @@ function drawn(id, entry) {
 function detach(id, entry) {
   const { output } = entry;
   if (entry.live) {
-    const { baseY, viewportY } = entry.term.buffer.active;
-    entry.up = baseY - viewportY;
     tell(id, entry, false); // the text field loses the focus only later, or not at all
     // A tool that begins to listen while the page is away hears from the app that it is not in front.
     if (!entry.term.modes.sendFocusMode) entry.told = null;
@@ -241,7 +252,8 @@ function detach(id, entry) {
 
 /** The page was too slow for this terminal: the app does not wait for it any more, or xterm takes nothing more. It
  *  gets a new picture, with what the terminal wrote last. What still comes through the old channel is in that too.
- *  The user has not left, so its tool hears nothing of this. */
+ *  The user has not left, so its tool does not hear that it is not in front. One that listens hears once more with
+ *  the new picture whether it is: if it began to listen in between, the app has told it that it is not. */
 export function behind(id) {
   const entry = terminals.get(id);
   if (!entry) return early.add(id);
@@ -250,10 +262,6 @@ export function behind(id) {
   if (!output) return; // nobody sees it
   output.take = () => {};
   output.heard = Infinity; // nobody waits for the rest
-  if (entry.live) {
-    const { baseY, viewportY } = entry.term.buffer.active;
-    entry.up = baseY - viewportY;
-  }
   entry.output = entry.told = null;
   entry.live = false;
   if (!entry.ended) entry.left = entry.left.then(() => leave(id, entry, output));

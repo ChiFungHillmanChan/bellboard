@@ -1173,6 +1173,130 @@ try {
     const before = await place();
     await again();
     await until(async () => assert.deepEqual(await place(), before));
+    // The page is too slow for the new picture too: that one is not drawn yet, and nobody has read in it.
+    await run(`const attach = replies.terminal_attach; replies.terminal_attach = async (asked) => { replies.terminal_attach = attach; await attach(asked); delete pages[1]; on["terminal-behind"]({ payload: 1 }); }`);
+    await again();
+    assert.equal((await attachings()).filter((what) => what === "attach 1").length, 2);
+    await until(async () => assert.deepEqual(await place(), before));
+  });
+
+  /** The app has given the page up for the first terminal. The new picture comes only after `comes()`. */
+  const givenUp = () => run(`const leaves = replies.terminal_detach; replies.terminal_detach = (asked) => new Promise((done) => { window.comes = () => { replies.terminal_detach = leaves; done(leaves(asked)); }; }); delete pages[1]; on["terminal-behind"]({ payload: 1 })`);
+  /** The first terminal with 300 lines, on the screen and at its end. */
+  const longOne = async () => {
+    await run(`openedByApp(1); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 })`);
+    await choose(0);
+    await until(async () => assert.match((await place()).text, /line 299$/));
+    await atRest(1);
+  };
+
+  for (const what of ["a key", "a turn down"]) await scene(`who goes back to the end before the new picture is there follows the tool: ${what}`, async () => {
+    await longOne();
+    await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
+    await until(async () => assert.equal((await place()).up, 100));
+    await givenUp();
+    if (what === "a key") {
+      await run(`(await import("/term.js")).terminals.get(1).term.focus()`);
+      await terminalHasKeys();
+      await press("a");
+    }
+    await until(async () => { if (what === "a turn down") await turn(600); assert.equal((await place()).up, 0, "the user is at the end"); });
+    await run(`comes()`);
+    await atRest(1);
+    assert.equal((await place()).up, 0, "and still is");
+    await writes("later\n");
+    await until(async () => assert.match((await place()).text, /later$/, "and follows the tool"));
+  });
+
+  await scene("who scrolls up before the new picture is there stays there", async () => {
+    await longOne();
+    await givenUp();
+    await turn(-600);
+    const before = await until(async () => { const now = await place(); assert.ok(now.up > 0, "it is scrolled"); return now; });
+    await run(`comes()`);
+    await atRest(1);
+    await until(async () => assert.deepEqual(await place(), before));
+  });
+
+  // Nobody has scrolled. That the terminal stands above its end for a moment is not where the user reads.
+  for (const what of ["the page is too slow for it", "the user goes away and comes back"]) await scene(`a terminal that is not drawn yet gets to its end also when ${what}`, async () => {
+    await twoDrawnLate();
+    await backBeforeItIsDrawn(600);
+    await writes("more\n", "and more\nand more\n");
+    await until(async () => assert.ok((await place()).up > 0, "it stands above its end"));
+    await run(`calls.length = 0`);
+    if (what.startsWith("the page")) await run(`delete pages[1]; on["terminal-behind"]({ payload: 1 })`);
+    else {
+      await choose(1);
+      await moved(["attach 2", "detach 1"]);
+      await choose(0);
+    }
+    await until(async () => assert.ok((await attachings()).includes("attach 1") && await run(`return (await import("/term.js")).isLive(1)`)));
+    await run(`draw()`);
+    await atRest(1);
+    assert.equal((await place()).up, 0, "at its end once it is drawn");
+    await writes("later\n");
+    await until(async () => assert.match((await place()).text, /later$/, "and it follows its tool"));
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("where the user was reading is found again when the page is too slow before the terminal is drawn", async () => {
+    await twoDrawnLate();
+    await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
+    await until(async () => assert.match((await place()).text, /line 200$/));
+    await backBeforeItIsDrawn(600);
+    const now = await place(), line = now.line + now.up - 100; // the row and the number of a line are the same here
+    await writes("more\n", "and more\nand more\n");
+    await run(`calls.length = 0; delete pages[1]; on["terminal-behind"]({ payload: 1 })`);
+    await until(async () => assert.ok((await attachings()).includes("attach 1") && await run(`return (await import("/term.js")).isLive(1)`)));
+    await run(`draw()`);
+    await atRest(1);
+    await until(async () => { const { text } = await place(); assert.ok(text.startsWith(`line ${line}line`), `${line}: ${text.slice(0, 9)}`); });
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("who has scrolled up before the terminal is drawn stays there also when the page is too slow for it", async () => {
+    await twoDrawnLate();
+    await backBeforeItIsDrawn();
+    await turn(-600);
+    const { up } = await until(async () => { const now = await place(); assert.ok(now.up > 0, "it is scrolled"); return now; });
+    await run(`calls.length = 0; delete pages[1]; on["terminal-behind"]({ payload: 1 })`);
+    await until(async () => assert.ok((await attachings()).includes("attach 1") && await run(`return (await import("/term.js")).isLive(1)`)));
+    await run(`draw()`);
+    await atRest(1);
+    assert.equal((await place()).up, up);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("a card shows no menu from a picture that the page was too slow for", async () => {
+    await run(`openedByApp(1, "codex"); show(0, "${menu}"); push({ id: "C", tool: "codex", terminal: 1 })`);
+    await choose(0);
+    await atRest(1);
+    await givenUp();
+    await run(`${another}; ${codex(4)}`); // it asks something else by now
+    const card = () => run(`return $$(".ask").map((n) => n.textContent)`);
+    await until(async () => assert.equal((await card()).length, 1));
+    assert.doesNotMatch((await card())[0], /rm -rf dist/);
+    await run(`comes()`);
+    await until(async () => assert.match((await card())[0], /git push --force/));
+  });
+
+  await scene("a tool that begins to listen while the page is given up hears that its terminal is in front", async () => {
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const heard = () => run(`return calls.filter(([c]) => c === "terminal_type").map(([, { text }]) => text)`);
+    await run(`openedByApp(1); push({ id: "A", terminal: 1 })`);
+    await choose(0);
+    await terminalHasKeys();
+    await run(`show(0, "\\u001b[?1004hfirst")`);
+    await until(async () => assert.equal((await heard()).at(-1), "\u001b[I"));
+    // One tool ends and another begins in the same terminal. The app tells that one that it is not in front.
+    await run(`show(0, "\\u001b[?1004l")`);
+    await until(async () => assert.ok(await run(`return !(await import("/term.js")).terminals.get(1).term.modes.sendFocusMode`)));
+    await givenUp();
+    await run(`show(0, "\\u001b[?1004h-second"); calls.length = 0; comes()`);
+    await onScreen("first-second");
+    await until(async () => assert.deepEqual(await heard(), ["\u001b[I"], "it is in front"));
+    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
   });
 
   // Which of the page's next calls of `write` are refused. The third one asks whether all is drawn, and is made
