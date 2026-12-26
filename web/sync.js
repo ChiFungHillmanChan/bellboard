@@ -1,6 +1,7 @@
 /** One element per item, matched by key and updated in place, so scrolling, focus, text
  *  selection and open lists survive a refresh every second. */
 export function sync(box, items, key, create, update) {
+  const has = box.ownerDocument?.activeElement;
   const wanted = new Set(items.map(key));
   const old = new Map();
   // Remove first: otherwise every row below a removed one would be moved, and lose focus.
@@ -23,4 +24,6 @@ export function sync(box, items, key, create, update) {
     if (node !== place) box.insertBefore(node, place);
     previous = node;
   }
+  // A browser takes the focus from what is moved.
+  if (has && has !== box.ownerDocument.activeElement && box.contains(has)) has.focus({ preventScroll: true });
 }
