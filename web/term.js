@@ -283,9 +283,10 @@ export function showTerminal(id, takesKeys = true) {
   if (id !== null) requestAnimationFrame(() => {
     fit();
     // What is being typed in a search or in the message box must not go to an agent, nor a key that is
-    // meant for Settings. A field that has just been hidden has the focus for one more moment.
+    // meant for Settings. A field that has just been hidden, or can no longer be written in because the agent
+    // asks something, has the focus for one more moment.
     const has = document.activeElement;
-    const typing = has?.matches("input, select, #say-text") && has.offsetWidth > 0;
+    const typing = has?.matches("input, select, #say-text") && has.offsetWidth > 0 && !has.disabled;
     if (shown === id && !settingsOpen() && !typing && (takesKeys || has === document.body)) terminals.get(id)?.term.focus();
   });
 }

@@ -80,11 +80,9 @@ async function stop(s) {
   const answer = await confirmed({ title: t(`confirm.${words}H`, nameOf(s)), text: t(`confirm.${words}`), yes: t(words), check: outside ? t("confirm.window") : null });
   if (!answer) return;
   trouble = null;
-  const closing = (is) => { if (shell && terminals.has(s.terminal)) terminals.get(s.terminal).closing = is; };
-  const run = (force) => {
-    closing(true); // it may have ended before the answer comes
-    return invoke("stop", { key: s.key, remove: stalled, force, window: answer.checked }).catch((error) => { closing(false); throw error; });
-  };
+  // The app never refuses to close a shell, and it may have ended before the answer comes.
+  if (shell && terminals.has(s.terminal)) terminals.get(s.terminal).closing = true;
+  const run = (force) => invoke("stop", { key: s.key, remove: stalled, force, window: answer.checked });
   try {
     await run(false);
   } catch (error) {
@@ -210,7 +208,8 @@ function closeTab(id, byKeys = false) {
   const { terminal, sub } = side.current;
   invoke("terminal_close", { id });
   if (terminal === id && next === undefined) side.close();
-  else if (terminal === id) side.open(runsIn(next), next, false);
+  // The button that has the keys may be "Stop" of the next one now.
+  else if (terminal === id) side.open(runsIn(next), next, !byKeys);
   else if (!sub) showTerminal(terminal, false); // the button that was clicked is gone, and had the keys
   forget(id);
   renderAwake();
@@ -291,6 +290,10 @@ async function readMenu(s) {
   }
 }
 
+/** Whether a click on a card may type the answer. A plain terminal is the user's own: the card shows what is
+ *  asked there, and they answer it in the terminal. */
+const typesFor = (s) => Boolean(s.terminal) && !terminals.get(s.terminal)?.plain;
+
 function createAsk(s) {
   const parts = { wait: el("span", "age"), name: el("b"), tool: el("span", "tag"), what: el("span", "small"), body: el("div", "ask-body"), actions: el("div", "ask-actions") };
   const node = el("article", "ask", el("div", "line", el("span", "lamp"), parts.name, parts.tool, parts.what, parts.wait), parts.body, parts.actions);
@@ -308,9 +311,10 @@ function updateAsk(node, s) {
   put(p.what, ask?.kind === "permission" ? t("ask.permission", ask.tool) : ask ? "" : says?.need ? t(`ask.need.${says.need}`) : t(here ? "ask.otherHere" : "ask.other"));
   put(p.wait, s.since ? t("waitingFor", span(Date.now() - s.since)) : "");
   const menu = menuFor(s);
-  const direct = here && ask?.simple;
+  const types = typesFor(s);
+  const direct = types && ask?.simple;
   // Built again only when it asks something else, so a button is never replaced under the mouse.
-  const now = JSON.stringify([ask ?? [says, menu, s.doing?.text], here, lang, s.pid]);
+  const now = JSON.stringify([ask ?? [says, menu, s.doing?.text], here, types, lang, s.pid]);
   if (node.dataset.now === now) return;
   node.dataset.now = now;
   const words = (cls, text) => { const n = el("div", cls); put(n, text); return n; };
@@ -322,7 +326,7 @@ function updateAsk(node, s) {
     p.body.append(words("request", menu.text));
     const list = el("div", "choices");
     menu.choices.forEach((label, i) => {
-      const node = act("choice", "", (live) => live.says?.number === says.number && pick(live, menu, i + 1));
+      const node = types ? act("choice", "", (live) => live.says?.number === says.number && pick(live, menu, i + 1)) : el("div", "choice");
       node.replaceChildren(words("", label));
       list.append(node);
     });
@@ -758,6 +762,7 @@ $("new-form").addEventListener("submit", async (event) => {
   if (!chosen) return put($("new-error"), t("launchError.noTool"));
   const typed = $("folder").value.trim();
   $("new-start").disabled = true;
+  let undo = () => {};
   try {
     const folder = typed.startsWith("~") ? state.home + typed.slice(1) : typed;
     const own = HAS_ACCOUNTS.includes(chosen);
@@ -767,8 +772,16 @@ $("new-form").addEventListener("submit", async (event) => {
     if (goesOutside()) await invoke("launch", { tool: chosen, folder: typed, account: name });
     else {
       $("new").close(); // the terminal has to be visible to know its size
-      closeSettings();
       const about = { tool: chosen, account: name, folder };
+      const [settings, has] = [settingsOpen(), document.activeElement];
+      undo = () => {
+        if (side.current.starting !== about) return; // the user has gone somewhere else by now
+        side.goBack();
+        if (settings) openSettings();
+        render();
+        has.focus(); // the dialog gives the keys back to that when it closes
+      };
+      closeSettings();
       side.prepare(about);
       render(); // whatever stands above and under it has its place before it is measured
       const first = hasFirst() && $("first").value.trim() ? $("first").value : null;
@@ -784,8 +797,8 @@ $("new-form").addEventListener("submit", async (event) => {
     localStorage.setItem("tool", chosen);
     $("new").close();
   } catch (code) {
+    undo();
     if (!$("new").open) $("new").showModal();
-    if (side.current.starting) side.close();
     render();
     const key = `launchError.${code}`;
     put($("new-error"), t(key) === key ? t("launchError.failed") : t(key));

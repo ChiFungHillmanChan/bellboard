@@ -125,8 +125,11 @@ const resize = async (width, height = 820) => {
 };
 const called = (name) => run(`await wait(150); return calls.filter(([c]) => c === "${name}").map(([, args]) => args)`);
 
+const words = process.argv[2] ?? "";
+let played = 0;
 async function scene(name, play) {
-  if (!name.includes(process.argv[2] ?? "")) return;
+  if (!name.includes(words)) return;
+  played++;
   await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
   for (let i = 0; i < 100 && !(await run(`return Boolean(window.on?.["quit-asked"])`).catch(() => false)); i++) await new Promise((done) => setTimeout(done, 50));
   await play();
@@ -1017,7 +1020,7 @@ try {
     await press("x");
     assert.deepEqual(await sayBox(), ["x", true, hint], "it was read");
     await strike("Backspace", 8);
-    const codes = [["asking", /asking a question/], ["tooLong", /at most 20,000 characters/], ["oneLine", /one line/], ["gone", /no longer there/], ["notHere", /Move it here/],
+    const codes = [["asking", /asking a question/], ["inShell", /^You opened this terminal for yourself, so Bellboard types nothing in it/],["tooLong", /at most 20,000 characters/], ["oneLine", /one line/], ["gone", /no longer there/], ["notHere", /Move it here/],
       ["taken", /^Something else is already typed on the input line in the terminal\. Send it or clear it there first\.$/],
       ["noLine", /^The terminal does not show an input line right now, so nothing was typed\. Look at the terminal\.$/]];
     for (const [why, words] of codes) {
@@ -1506,17 +1509,32 @@ try {
     await run(`on["terminal-ended"]({ payload: 1 })`);
     await isTabs([["B", "idle", true]], "the user has closed it, so nothing of it stays");
     assert.deepEqual(await called("terminal_close"), [{ id: 1 }], "nor in the app");
+    await until(async () => assert.equal(await focused(), "terminal", "the keys go to the one that came, not to its Stop button"));
+    await press("l");
+    assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), [[2, "l"]]);
     // One that ends by itself, as after "exit", stays like any other.
     await run(`openedByApp(3, "shell"); push(plain(3), { id: "B", terminal: 2 }); on["terminal-ended"]({ payload: 3 }); push({ id: "B", terminal: 2 })`);
     await isTabs([["shop", "ended", false], ["B", "idle", true]]);
-    // So does one that the user wanted to close, but did not want to force.
-    await run(`replies.stop = async () => { throw "stillRunning"; }; openedByApp(4, "shell"); push(plain(4), { id: "B", terminal: 2 }); $$(".row .end")[0].click()`);
-    for (const [title, answer] of [['Close "shop"?', "#confirm-yes"], ["It does not respond", '#confirm button[value=""]']]) {
-      await until(async () => assert.deepEqual(await run(`return [$$("#confirm")[0].open, $$("#confirm-h")[0].textContent]`), [true, title]));
-      await click(answer);
-    }
-    await run(`on["terminal-ended"]({ payload: 4 }); push({ id: "B", terminal: 2 })`);
-    await isTabs([["shop", "ended", false], ["shop", "ended", false], ["B", "idle", true]]);
+  });
+
+  await scene("what an agent asks in a plain terminal is answered there, and not from the board", async () => {
+    await run(`for (const id of [1, 2, 3]) openedByApp(id, "shell"); openedByApp(4); show(2, "${menu}"); show(3, "Bash command\\n npm test\\n1. Yes");
+      push({ id: "A", terminal: 1, since: 1, ...asks("ta", "Bash", "npm test") },
+        { id: "Q", terminal: 2, since: 2, status: "waiting", ask: { id: "tq", kind: "question", tool: "", text: "", shown: "", simple: true, questions: [{ text: "Which colour?", multi: false, choices: [{ label: "Red", description: "" }, { label: "Blue", description: "" }] }] } },
+        { id: "C", tool: "codex", terminal: 3, since: 3, status: "waiting", says: { state: "blocked", need: "permission", text: "", number: 4 } },
+        { id: "B", terminal: 4, since: 4, ...asks("tb", "Bash", "npm test") })`);
+    const cards = () => run(`return $$(".ask").map((n) => [n.querySelector("b").textContent, [...n.querySelectorAll(".request, .question, .choice")].map((one) => one.textContent), [...n.querySelectorAll("button")].map((one) => one.textContent)])`);
+    await until(async () => assert.deepEqual(await cards(), [
+      ["A", ["npm test"], ["Answer here"]],
+      ["Q", ["Which colour?", "Red", "Blue"], ["Answer here"]],
+      ["C", ["Would you like to run the following command?\n$ rm -rf dist", "Yes, proceed", "No, and tell Codex what to do differently"], ["Answer here"]],
+      ["B", ["npm test"], ["Allow once", "Refuse", "Answer here"]],
+    ], "the question is there, and one way to answer it"));
+    await run(`await wait(700); $$(".ask button")[0].click()`);
+    await until(async () => assert.equal(await focused(), "terminal"));
+    assert.equal(await run(`return $$("#side-name")[0].textContent`), "A");
+    await press("1");
+    assert.deepEqual([(await called("terminal_type")).map((c) => [c.id, c.text]), await called("answer"), await called("pick")], [[[1, "1"]], [], []], "the user has typed it");
   });
 
   await scene("every terminal of this window is in the strip, and a click shows it", async () => {
@@ -1686,6 +1704,51 @@ try {
     await run(`localStorage.clear()`);
   });
 
+  await scene("a folder that is not there costs nobody their place", async () => {
+    await run(`${team} openedByApp(1); openedByApp(2); push({ id: "B", terminal: 2 }, withSubs("A", 1))`);
+    const tries = async () => {
+      await run(`replies.open_here = () => Promise.reject("noFolder"); $$("#new-error")[0].textContent = ""; $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shpo"; $$("#new-start")[0].click()`);
+      await until(async () => assert.match(await run(`return $$("#new")[0].open && $$("#new-error")[0].textContent`), /was not found/));
+    };
+    const side = () => run(`await wait(50); return $$("#side")[0].hidden ? null : [$$("#side-name")[0].textContent, $$("#side-state")[0].textContent]`);
+    await tries();
+    assert.equal(await side(), null, "there was nothing");
+    await click("#new-cancel");
+    await choose(1);
+    await click("#side-wide");
+    await until(async () => assert.equal(await focused(), "terminal"));
+    await tries();
+    const place = [[true, false, true], ["A", "Idle"], [["B", "idle", false], ["A", "idle", true]]];
+    assert.deepEqual([await inWhole(), await side(), await tabs()], place, "what was there stands behind the dialog");
+    await click("#new-cancel");
+    assert.deepEqual([await inWhole(), await side(), await tabs()], place, "and is there without it");
+    await until(async () => assert.equal(await focused(), "terminal"));
+    await press("x");
+    assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), [[1, "x"]], "one can go on typing");
+    await run(`$$("#say-text")[0].focus()`);
+    await press("ab");
+    await tries();
+    await click("#new-cancel");
+    assert.deepEqual([await focused(), (await sayBox())[0]], ["say-text", "ab"], "or on writing, and not to the terminal");
+    // The conversation of a subagent, and Settings, are places too.
+    await click("#side-subs-line");
+    await click("#side-subs-list .pick");
+    const reads = await until(async () => { const now = await under(); assert.equal(now[0], "to x1"); return now; });
+    await tries();
+    await until(async () => assert.deepEqual(await under(), reads));
+    assert.equal(await run(`$$("#new-cancel")[0].click(); return $$("#side-back")[0].textContent`), "Back to A");
+    await click("#side-back");
+    await run(`on["settings-asked"]({ payload: "accounts" })`);
+    await tries();
+    await click("#new-cancel");
+    assert.deepEqual(await settingsAt(), [true, "accounts"]);
+    // Who has gone somewhere else by then stays there.
+    await click("#settings-done");
+    await run(`replies.open_here = () => new Promise((_, no) => { window.finish = () => no("noFolder"); }); $$("[data-new]")[0].click(); await wait(50); $$("#new-start")[0].click(); await wait(50); $$("#side-tabs [role=tab]")[0].click(); finish()`);
+    await until(async () => assert.equal(await run(`return $$("#new")[0].open`), true));
+    assert.deepEqual(await side(), ["B", "Idle"]);
+  });
+
   for (const mac of [true, false]) await scene(`the shortcuts, ${mac ? "on a Mac" : "on Windows"}`, async () => {
     await as(mac);
     const key = shortcutOn(mac);
@@ -1742,6 +1805,22 @@ try {
     assert.deepEqual((await called("terminal_type")).map((c) => c.text), ["\u0003", "\u000c", "\u000e", "\u0012", "\u0014"]);
     assert.equal(await open(), false, "nor does the window do something else with them");
     assert.deepEqual((await tabs())[0], ["A", "idle", true]);
+    await send("Emulation.setUserAgentOverride", { userAgent: "" });
+  });
+
+  await scene("a shortcut from the message box leads to the terminal of an agent that waits", async () => {
+    await as(true);
+    await inTerminals("A", "B");
+    await run(`$$("#say-text")[0].focus()`);
+    await press("ab");
+    await run(`push({ id: "A", terminal: 1 }, { id: "B", terminal: 2, status: "waiting" })`);
+    assert.equal(await focused(), "say-text", "the news about B takes nothing away");
+    await shortcutOn(true)("nth:2");
+    await isTabs([["A", "idle", false], ["B", "waiting", true]]);
+    assert.deepEqual((await sayBox()).slice(0, 2), ["", false], "one cannot write to it now");
+    await until(async () => assert.equal(await focused(), "terminal", "so the keys go to its terminal"));
+    await press("1");
+    assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), [[2, "1"]], "and the answer arrives");
     await send("Emulation.setUserAgentOverride", { userAgent: "" });
   });
 
@@ -1930,5 +2009,6 @@ server.close();
 server.closeAllConnections();
 rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 if (failed) throw failed;
+assert.ok(played, `no scene has "${words}" in its name`);
 console.log("page test passed");
 process.exit(0);

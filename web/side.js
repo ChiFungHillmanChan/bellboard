@@ -28,11 +28,22 @@ export const isPlain = () => Boolean(terminals.get(current.terminal)?.plain) || 
 /** Whether a session that runs somewhere else, or ended before, can go on in a terminal here. */
 export const canMove = (session) => Boolean(session?.sessionId) && ["claude", "codex", "antigravity"].includes(session.tool) && lampOf(session) !== "stalled";
 
+let before = null; // what was shown when `prepare` was called
 /** Makes room for a terminal that is about to start, once the page is drawn: its size has to be known first.
  *  `session`: what goes on in it, if it is nothing new. */
 export function prepare(starting, session = null) {
+  before = { ...current };
   open(session, null);
   current.starting = starting;
+}
+
+/** Nothing has come of that. Shows again what was there before. */
+export function goBack() {
+  const { key, sub } = before;
+  const terminal = terminals.has(before.terminal) ? before.terminal : null; // `forgetOld` may have taken it
+  if (key === null && terminal === null) return close();
+  open(key && { key }, terminal);
+  if (sub) openSub(sub);
 }
 
 export function open(session, terminal = session?.terminal ?? null, takesKeys = true) {
@@ -70,11 +81,12 @@ export function toggleList() {
   if (!listed.delete(current.key)) listed.add(current.key);
 }
 
-/** Shows the conversation of a subagent until `closeSub`, or until something else is opened. */
+/** Shows the conversation of a subagent until `closeSub`, or until something else is opened. One that was shown
+ *  before knows whose it is. */
 export function openSub(sub) {
   if (current.sub?.id === sub.id) return;
   if (!current.sub) behind = { ...talk, top: atEnd() ? null : $("talk").scrollTop };
-  current.sub = { ...sub, key: current.key, agent: $("side-name").textContent };
+  current.sub = { key: current.key, agent: $("side-name").textContent, ...sub };
   turnTo(nothing());
   showTerminal(null);
   readTalk();
