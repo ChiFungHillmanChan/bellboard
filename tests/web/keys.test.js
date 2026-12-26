@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { shortcut } from "../../web/keys.js";
+import { keysOf, shortcut } from "../../web/keys.js";
 
 const key = (key, mods = {}) => ({ key, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...mods });
 const cmd = { metaKey: true };
@@ -56,10 +56,25 @@ test("a keyboard that writes something else finds them where they are", () => {
   assert.equal(shortcut(key("е", { ...cmd, code: "KeyT" }), true), "new", "Cyrillic");
   assert.equal(shortcut(key("Ü", { ...cmd, shiftKey: true, code: "BracketLeft" }), true), "prev", "German, which has no bracket there");
   assert.equal(shortcut(key("】", { ...cmd, shiftKey: true, code: "BracketRight" }), true), "next");
+  // Many keyboards have another sign there, which is as plain as a letter.
+  for (const [where, prev, next] of [["German", "Ü", "*"], ["Swedish", "Å", "^"], ["Italian", "È", "*"], ["Spanish", "^", "*"], ["Spanish, a dead key", "Dead", "+"], ["French", "Dead", "$"]]) {
+    for (const [mods, mac] of [[{ ...cmd, shiftKey: true }, true], [both, false]]) {
+      assert.equal(shortcut(key(prev, { ...mods, code: "BracketLeft" }), mac), "prev", where);
+      assert.equal(shortcut(key(next, { ...mods, code: "BracketRight" }), mac), "next", where);
+    }
+  }
+  assert.equal(shortcut(key("L", { ...both, code: "BracketRight" }), false), "say", "a letter that has a meaning keeps it there too");
+  assert.equal(shortcut(key("+", { ...cmd, shiftKey: true, code: "Equal" }), true), null, "and the same sign means nothing elsewhere");
   assert.equal(shortcut(key("&", { ...cmd, code: "Digit1" }), true), "nth:1", "French, where a digit needs Shift");
   // The letter counts before the place: on a Dvorak keyboard "t" is where others have "k".
   assert.equal(shortcut(key("t", { ...cmd, code: "KeyK" }), true), "new");
   assert.equal(shortcut(key("y", { ...cmd, code: "KeyT" }), true), null);
+});
+
+test("the keys are written as they are pressed", () => {
+  const written = (mac) => ["new", "wide", "next", "prev", "say", "nth:1", "nth:9"].map((what) => keysOf(what, mac));
+  assert.deepEqual(written(true), ["⌘T", "⇧⌘↩", "⇧⌘]", "⇧⌘[", "⌘L", "⌘1", "⌘9"]);
+  assert.deepEqual(written(false), ["Ctrl+Shift+T", "Ctrl+Shift+Enter", "Ctrl+Shift+]", "Ctrl+Shift+[", "Ctrl+Shift+L", "Ctrl+Shift+1", "Ctrl+Shift+9"]);
 });
 
 test("no shortcut while a character is chosen", () => {

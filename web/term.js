@@ -42,9 +42,10 @@ function create(about) {
   $("terms").append(box);
   const term = new window.Terminal({ theme, fontFamily: font, fontSize: 12.5, scrollback: 8000, cursorBlink: false, allowProposedApi: true });
   term.open(box);
-  // Windows has one key for "copy" and "stop": it copies when something is selected.
   term.attachCustomKeyEventHandler((event) => {
-    if (isOurs(event)) return false;
+    // Once nothing runs there any more, the Tab key leads out of it.
+    if (isOurs(event) || (entry.ended && event.key === "Tab")) return false;
+    // Windows has one key for "copy" and "stop": it copies when something is selected.
     if (mac || !event.ctrlKey || event.altKey || event.type !== "keydown") return true;
     const key = event.key.toLowerCase();
     return !(key === "v" || (key === "c" && term.hasSelection()));

@@ -1436,6 +1436,8 @@ try {
   /** The strip of terminals: the name and the state of each, and whether it is the one on the screen. */
   const tabs = () => run(`return $$("#side-tabs")[0].checkVisibility() ? $$("#side-tabs [role=tab]").map((n) => [n.textContent, n.dataset.state, n.getAttribute("aria-selected") === "true"]) : null`);
   const isTabs = (expected, why) => until(async () => assert.deepEqual(await tabs(), expected, why));
+  /** The shortcut of a terminal in the strip, as it is written on this computer. */
+  const nth = (n) => (process.platform === "darwin" ? "⌘" : "Ctrl+Shift+") + n;
   /** The page as it is on a Mac, or on Windows, whatever this computer is. */
   const as = async (mac) => {
     await send("Emulation.setUserAgentOverride", mac ? { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel" } : { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32" });
@@ -1467,10 +1469,14 @@ try {
     assert.deepEqual(await rows(), [true, true, true, true, true]);
     const words = () => run(`return $$("#launch-hint")[0].textContent + $$("#phone-hint")[0].textContent`);
     const before = await words();
+    const title = () => run(`return $$("#new-h")[0].textContent`);
+    assert.equal(await title(), "New agent");
     // What was chosen for an agent does not count for it.
     await run(`$$("#phone")[0].click(); $$("#outside")[0].click(); $$("#first")[0].value = "fix it"; $$("#tools input")[2].click()`);
     assert.deepEqual(await rows(), [false, false, false, false, true]);
     assert.ok(![before, ""].includes(await words()), "it says something else");
+    assert.equal(await title(), "New terminal");
+    assert.deepEqual(await run(`return [$$(".bar [data-new]")[0], $$("#empty [data-new]")[0]].map((n) => [n.textContent, n.getAttribute("aria-label")])`), [["New agent", "New agent or terminal"], ["New agent or terminal", null]], "the buttons that lead there say so too");
     await run(`$$("#new-start")[0].click()`);
     const [asked] = await until(async () => { const list = await called("open_here"); assert.equal(list.length, 1); return list; });
     assert.deepEqual([asked.what, await called("launch"), await called("add_account")], [{ shell: { folder: "/w/shop" } }, [], []]);
@@ -1498,7 +1504,13 @@ try {
     await run(`calls.length = 0; push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
     await isTabs([["A", "idle", true], ["B", "idle", false]]);
     assert.deepEqual([await side(), await called("terminal_size")], [[false, false, false, false, "Stop"], []]);
-    await run(`both()`);
+    // Nor does the terminal move when the menu of the accounts comes, which is a little higher than a button.
+    const top = () => run(`return [$$("#side-account")[0].checkVisibility(), $$("#terms")[0].getBoundingClientRect().top]`);
+    const [, stood] = await top();
+    await run(`const usual = { id: "claude", tool: "claude", name: "", chosen: true, signedIn: true, plan: "", email: "", limits: [], at: 1 };
+      madeAccounts = [usual, { ...usual, id: "claude:work", name: "work", chosen: false }]; push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    assert.deepEqual(await top(), [true, stood]);
+    await run(`madeAccounts = []; both()`);
     await isTabs([["shop", "open", true], ["B", "idle", false]]);
     await click("#side-stop");
     assert.deepEqual(await run(`return ["#confirm-h", "#confirm-yes"].map((what) => $$(what)[0].textContent)`), ['Close "shop"?', "Close"]);
@@ -1547,7 +1559,7 @@ try {
     const places = await run(`const box = (n) => n.getBoundingClientRect(), all = $$("#side-tabs [role=tab]");
       return { top: Math.round(box($$("#side-tabs")[0]).top - box($$("#side")[0]).top), under: box($$("#side-tabs")[0]).bottom <= box($$(".side-head")[0]).top, lines: new Set(all.map((n) => box(n).top)).size,
         lamps: all.map((n) => getComputedStyle(n.querySelector(".lamp")).backgroundColor === getComputedStyle($$(".ask .lamp")[0]).backgroundColor), said: all[1].getAttribute("aria-label"), title: all[1].title, others: $$("#side-tabs [role=tab] + button").filter((n) => n.checkVisibility()).length }`);
-    assert.deepEqual(places, { top: 0, under: true, lines: 1, lamps: [false, true, false], said: "<b>A</b>, Waiting for you", title: "<b>A</b>\nClaude Code · Waiting for you\n/w/shop", others: 0 });
+    assert.deepEqual(places, { top: 0, under: true, lines: 1, lamps: [false, true, false], said: "<b>A</b>, Waiting for you", title: `<b>A</b>\nClaude Code · Waiting for you\n/w/shop\n${nth(2)}`, others: 0 });
     await click("#side-tabs .tab:nth-child(2) [role=tab]");
     await moved(["attach 1"]);
     await isTabs([["B", "idle", false], ["<b>A</b>", "waiting", true], ["C", "working", false]]);
@@ -1595,18 +1607,33 @@ try {
     await isTabs([["A", "ended", false], ["B", "idle", true], ["C", "idle", false]]);
     const ended = "#side-tabs [data-state=ended]";
     assert.deepEqual(await run(`const n = $$("${ended}")[0]; return [n.title, n.getAttribute("aria-label"), n.querySelector(".lamp").checkVisibility(), n.nextElementSibling.getAttribute("aria-label"), $$("#side-tabs [role=tab] + button").filter((b) => b.checkVisibility()).length]`),
-      ["A\nClaude Code · Ended\n/w/shop", "A, Ended", false, "Close A", 1]);
+      [`A\nClaude Code · Ended\n/w/shop\n${nth(1)}`, "A, Ended", false, "Close A", 1]);
     await moved([], "nobody has asked for its last words");
     await click(ended);
     await moved(["attach 1", "detach 2"]);
     await onScreen("bye");
     await press("x");
     assert.deepEqual([await called("terminal_type"), await sayBox(), await run(`return ["#side-name", "#side-tool", "#side-state", "#side-folder"].map((what) => $$(what)[0].textContent)`)], [[], null, ["A", "Claude Code", "Ended", "/w/shop"]], "nothing can be typed there");
+    // It has no use for the Tab key any more, which leads to its chip and to what closes it.
+    const stops = [];
+    for (let i = 0; i < 12 && !(await run(`return document.activeElement.matches("${ended}")`)); i++) {
+      await strike("Tab", 9, SHIFT);
+      stops.push(await focused());
+    }
+    assert.ok(await run(`return document.activeElement.matches("${ended}")`), `Shift and Tab led to ${stops.join(", ")}`);
+    await click(ended);
+    await until(async () => assert.equal(await focused(), "terminal"));
+    await strike("Tab", 9);
+    assert.notEqual(await focused(), "terminal", "and forward too");
     await click(`${ended} + button`);
     assert.deepEqual(await called("terminal_close"), [{ id: 1 }], "the app forgets it too");
     await isTabs([["B", "idle", true], ["C", "idle", false]], "the next one is shown");
+    assert.deepEqual(await run(`return $$("#side-tabs [role=tab]").map((n) => n.title.split("\\n").at(-1))`), [nth(1), nth(2)], "and each has the number of its place");
     await moved(["attach 2"]);
     await until(async () => assert.equal(await focused(), "terminal", "and one can type there"));
+    await strike("Tab", 9);
+    await strike("Tab", 9, SHIFT);
+    assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), [[2, "\t"], [2, "\u001b[Z"]], "a program that runs has all keys");
     // Closing one that is not on the screen changes nothing else.
     await run(`on["terminal-ended"]({ payload: 3 }); push({ id: "B", terminal: 2 }); calls.length = 0`);
     await isTabs([["B", "idle", true], ["C", "ended", false]]);
@@ -1642,6 +1669,7 @@ try {
     await run(`calls.length = 0; for (let id = 2; id <= 14; id++) openedByApp(id); many(14)`);
     const all = await at();
     assert.deepEqual(all, { ...one, slides: true, right: "more" }, "one line of the same height, so the terminal hears nothing");
+    assert.deepEqual(await run(`return $$("#side-tabs [role=tab]").slice(7, 11).map((n) => n.title.split("\\n").at(-1))`), [nth(8), nth(9), "/w/shop", "/w/shop"], "there are nine such keys");
     assert.deepEqual(await called("terminal_size"), []);
     // Who waits out of sight has a mark there, and a click on that leads to them. Whoever can be seen needs none.
     const marks = await run(`const list = $$("#side-tabs [role=tablist]")[0].getBoundingClientRect(), found = [];
@@ -1757,7 +1785,13 @@ try {
       await key(what);
       await until(async () => assert.equal(await run(`return $$("#side-tabs [aria-selected=true]")[0]?.textContent`), name, why));
     };
+    const lastLine = `(n) => n.title.split("\\n").at(-1)`;
     await goes("next", "A", "nothing was chosen yet");
+    // Who points at something learns its keys.
+    const written = (name) => (mac ? name.replace("Shift+", "⇧").replace("Cmd+", "⌘") : `Ctrl+Shift+${name.split("+").at(-1)}`);
+    assert.deepEqual(await run(`return $$("#side-tabs [role=tab]").map(${lastLine})`), ["Cmd+1", "Cmd+2", "Cmd+3"].map(written));
+    assert.equal(await run(`return $$("#side-tabs [data-new]")[0].title`), `New agent or terminal (${written("Cmd+T")})\nNext terminal (${written("Shift+Cmd+]")})\nPrevious terminal (${written("Shift+Cmd+[")})`);
+    assert.equal(await run(`return $$("#say-text")[0].title`), `Message to A (${written("Cmd+L")})`);
     await until(async () => assert.equal(await focused(), "terminal"));
     for (const [what, name] of [["next", "B"], ["next", "shop"], ["next", "A"], ["prev", "shop"], ["prev", "B"], ["nth:3", "shop"], ["nth:1", "A"], ["nth:9", "A"], ["nth:2", "B"]]) await goes(what, name);
     assert.equal(await focused(), "terminal");
@@ -1780,6 +1814,20 @@ try {
     await goes("prev", "B");
     await key("say");
     assert.equal(await focused(), "say-text");
+    // The older key for something new is another one on each system. On a Mac, Ctrl+N goes to the next line.
+    await chord("n", "KeyN", 78, CTRL);
+    assert.equal(await open(), !mac);
+    if (!mac) await strike("Escape", 27);
+    await chord("n", "KeyN", 78, CMD);
+    assert.equal(await open(), mac);
+    if (mac) await strike("Escape", 27);
+    assert.equal(await focused(), "say-text");
+    await run(`on["quit-asked"]({ payload: 1 })`);
+    await until(async () => assert.equal(await run(`return $$("#confirm")[0].open`), true));
+    await chord("n", "KeyN", 78, mac ? CMD : CTRL);
+    assert.equal(await open(), false, "a question comes first");
+    await strike("Escape", 27);
+    await until(async () => assert.equal(await focused(), "say-text"));
     await press("ab");
     await goes("nth:1", "A");
     assert.equal(await focused(), "say-text", "who types there goes on there");

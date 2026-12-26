@@ -27,9 +27,9 @@ function createTab({ id }) {
   return node;
 }
 
-/** `sessions`: { id, name, tool, folder, state, says } of each terminal: `state` is that of its lamp or "ended",
- *  and `says` the words for it. `chosen`: the id of the one on the screen. `byKeys`: whether it was closed with
- *  the keyboard. */
+/** `sessions`: { id, name, tool, folder, state, says, keys } of each terminal: `state` is that of its lamp or
+ *  "ended", `says` the words for it, and `keys` its shortcut, if it has one. `chosen`: the id of the one on the
+ *  screen. `onClose` also hears whether it was closed with the keyboard. */
 export function drawTabs(root, sessions, chosen, { onPick, onClose, t }) {
   const [list] = root.children;
   root.hidden = !sessions.length;
@@ -39,12 +39,12 @@ export function drawTabs(root, sessions, chosen, { onPick, onClose, t }) {
   root.drawn = now;
   root.close = onClose;
   list.setAttribute("aria-label", t("tabs.label"));
-  sync(list, sessions, ({ id }) => `tab:${id}`, createTab, (node, { id, name, tool, folder, state, says }) => {
+  sync(list, sessions, ({ id }) => `tab:${id}`, createTab, (node, { id, name, tool, folder, state, says, keys }) => {
     const [tab, close] = node.children;
     tab.dataset.state = state;
     tab.setAttribute("aria-selected", String(id === chosen));
     put(tab.lastElementChild, name);
-    tab.title = [name, [tool, says].filter(Boolean).join(" · "), folder].filter(Boolean).join("\n");
+    tab.title = [name, [tool, says].filter(Boolean).join(" · "), folder, keys].filter(Boolean).join("\n");
     tab.setAttribute("aria-label", [name, says].filter(Boolean).join(", "));
     tab.onclick = () => onPick(id);
     close.hidden = state !== "ended";

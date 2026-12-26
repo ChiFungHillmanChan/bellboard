@@ -314,8 +314,8 @@ button.choice:hover { border-color: var(--accent); }
 /* The way back to the board says what it is. */
 [data-wide] #side-wide { padding: 0 12px; }
 [data-wide] #side-wide svg { display: none; }
-/* As high without a button as with one: what is under it keeps its size when a tool starts or ends. */
-.side-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 31px; margin-top: 6px; }
+/* As high without a button or a menu as with one: what is under it keeps its size when a tool starts or ends. */
+.side-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; margin-top: 6px; }
 /* In a low window the terminal needs the room more. The name still says the folder to who points at it. */
 @media (max-height: 560px) {
   .side-head { gap: 0; padding: 6px 18px 7px; }

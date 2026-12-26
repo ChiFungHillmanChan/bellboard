@@ -12,7 +12,7 @@
 <header class="bar" data-tauri-drag-region>
   <div class="counts" id="counts" role="group" data-tauri-drag-region></div>
   <button type="button" class="usage" id="usage" hidden></button>
-  <button type="button" class="btn go" data-new data-t="newAgent"></button>
+  <button type="button" class="btn go" data-new data-t="newAgent" data-label="tabs.add" data-keys="new"></button>
   <button type="button" class="btn" id="open-settings" data-t="settings" aria-expanded="false" aria-controls="settings"></button>
 </header>
 
@@ -34,7 +34,7 @@
         <div class="empty" id="empty" hidden>
           <h2 id="empty-text"></h2>
           <p class="small" id="empty-hint" data-t="boardEmptyHint"></p>
-          <button type="button" class="btn go" data-new data-t="newAgent"></button>
+          <button type="button" class="btn go" data-new data-t="tabs.add"></button>
           <p class="small" id="empty-folder"></p>
         </div>
         <div class="empty" id="no-match" hidden>
@@ -53,7 +53,7 @@
   </div>
 
   <aside id="side" hidden>
-    <div class="tabs" id="side-tabs" hidden><div class="tabs-list" role="tablist"></div><button type="button" class="btn icon" data-new data-label="tabs.add" data-keys="new">+</button></div>
+    <div class="tabs" id="side-tabs" hidden><div class="tabs-list" role="tablist"></div><button type="button" class="btn icon" data-new data-label="tabs.add" data-keys="new" data-more="next prev">+</button></div>
     <div class="side-head">
       <div class="side-title"><span class="lamp"></span><h2 id="side-name"></h2><span class="tag" id="side-tool"></span><span class="state" id="side-state"></span>
         <button type="button" class="btn icon" id="side-wide" data-label="wide" data-keys="wide"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7 1h4v4M5 11H1V7M11 1 7.5 4.5M1 11l3.5-3.5"/></svg><span></span></button>
@@ -86,7 +86,7 @@
 
 <dialog id="new" aria-labelledby="new-h">
   <form id="new-form">
-    <h2 id="new-h" data-t="newAgent"></h2>
+    <h2 id="new-h"></h2>
     <fieldset>
       <legend data-t="toolL"></legend>
       <div class="tools" id="tools"></div>

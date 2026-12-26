@@ -180,10 +180,11 @@ function renderTabs() {
   const runs = new Map(sessions().filter((s) => s.terminal).map((s) => [s.terminal, s]));
   strip = inOrder([...runs.keys()], [...terminals.keys()], strip);
   const one = (id, about, s) => ({ id, name: nameOf(s ?? { ...about, cwd: about.folder ?? "" }), tool: toolOf(s ?? about), folder: shortPath(s?.cwd ?? about.folder ?? "", state?.home ?? "") });
-  const tabs = strip.map((id) => {
+  const tabs = strip.map((id, i) => {
     const [about, s] = [terminals.get(id), runs.get(id)];
-    if (about.ended) return { ...one(id, about), state: "ended", says: t("ended") };
-    return { ...one(id, about, s), state: s ? lampOf(s) : "gone", says: s ? t(`state.${s.status === "shell" ? "shell" : lampOf(s)}`) : "" };
+    const keys = i < 9 ? keysOf(`nth:${i + 1}`, mac) : "";
+    if (about.ended) return { ...one(id, about), keys, state: "ended", says: t("ended") };
+    return { ...one(id, about, s), keys, state: s ? lampOf(s) : "gone", says: s ? t(`state.${s.status === "shell" ? "shell" : lampOf(s)}`) : "" };
   });
   const { starting, terminal } = side.current;
   if (starting) tabs.push({ ...one(STARTING, starting), state: "gone", says: t("starting") });
@@ -546,10 +547,13 @@ function render() {
   $("tool-filter").hidden = used.length < 2;
   $("search").placeholder = t("search");
   $("search").setAttribute("aria-label", t("search"));
+  const withKeys = (text, what) => `${text} (${keysOf(what, mac)})`;
   for (const node of document.querySelectorAll("[data-label]")) {
-    const { label, keys } = node.dataset;
+    const { label, keys, more } = node.dataset;
     node.setAttribute("aria-label", t(label));
-    node.title = keys ? `${t(label)} (${keysOf(keys, mac)})` : t(label);
+    // `more`: shortcuts for what has no button of its own.
+    const lines = (more?.split(" ") ?? []).map((what) => withKeys(t(`tabs.${what}`), what));
+    node.title = [keys ? withKeys(t(label), keys) : t(label), ...lines].join("\n");
   }
   // Who has waited longest comes first, and a new one never pushes the others down.
   const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
@@ -578,6 +582,7 @@ function render() {
   $("side-phone").hidden = !open?.terminal || side.isPlain() || !PHONE.includes(open.tool) || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason);
+  $("say-text").title = withKeys($("say-text").placeholder, "say");
   renderNew();
   renderSettings();
 }
@@ -708,6 +713,7 @@ const goesOutside = () => $("outside").checked && chosen !== SHELL;
 
 function renderNew() {
   if (!$("new").open || !state) return;
+  put($("new-h"), t(chosen === SHELL ? "newTerminal" : "newAgent"));
   sync($("tools"), state.tools.filter((tool) => tool.installed), (tool) => tool.id, createTool, (node, tool) => {
     const [input, name] = node.children;
     input.checked = tool.id === chosen;
@@ -809,9 +815,9 @@ document.addEventListener("click", (event) => {
   if (event.target.closest?.("[data-new]")) openNew();
 });
 document.addEventListener("keydown", (event) => {
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") { event.preventDefault(); openNew(); }
-  // A dialog comes first, and a terminal keeps this key to itself.
-  if (document.querySelector("dialog[open]")) return;
+  if (document.querySelector("dialog[open]")) return; // it comes first
+  // A terminal keeps Escape and Ctrl+N to itself. On a Mac, Ctrl+N goes to the next line of a text.
+  if ((mac ? event.metaKey : event.ctrlKey) && event.key.toLowerCase() === "n") { event.preventDefault(); openNew(); }
   if (event.key === "Escape" && settingsOpen()) leaveSettings();
   const what = shortcut(event, mac);
   if (!what || (mac && what === "settings")) return; // on a Mac the app's own menu has that one
