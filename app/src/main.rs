@@ -19,7 +19,8 @@ use bellboard_core::signals::Listener;
 use bellboard_core::single;
 use bellboard_core::status::State as Said;
 use bellboard_core::status_line;
-use bellboard_core::talk::{read_talk, Turn};
+use bellboard_core::subagents::record_of;
+use bellboard_core::talk::{read_sub_talk, read_talk, Turn};
 use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, TOOLS};
 use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo};
 use bellboard_core::usage::Usage;
@@ -641,13 +642,23 @@ fn show(hub: State<Hub>, key: &str) -> Result<(), &'static str> {
     if place.is_some_and(|p| p.show()) { Ok(()) } else { Err("noWindow") }
 }
 
-/// The conversation, or nothing when it is still as it was at `seen`.
+/// The file with the conversation of a session, or of one of its subagents.
+fn record_for(s: &Session, sub: Option<&str>) -> Option<PathBuf> {
+    match sub {
+        None => s.record.clone(),
+        Some(id) if s.tool == CLAUDE => record_of(s.record.as_deref()?, id),
+        Some(id) => s.subagents.iter().find(|a| a.id == id)?.record.clone(),
+    }
+}
+
+/// The conversation, or nothing when it is still as it was at `seen`. `sub`: that of this subagent.
 #[tauri::command(async)]
-fn talk(hub: State<Hub>, key: &str, seen: Option<Stamp>) -> Option<(Stamp, Vec<Turn>)> {
+fn talk(hub: State<Hub>, key: &str, seen: Option<Stamp>, sub: Option<&str>) -> Option<(Stamp, Vec<Turn>)> {
     let s = hub.session_or_past(key)?;
-    let path = s.record?;
+    let path = record_for(&s, sub)?;
     let now = stamp(&path).filter(|now| Some(*now) != seen)?;
-    Some((now, read_talk(s.tool, &path)))
+    let read = if sub.is_some() { read_sub_talk } else { read_talk };
+    Some((now, read(s.tool, &path)))
 }
 
 /// The conversations from before, newest first.

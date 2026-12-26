@@ -1,7 +1,7 @@
 //! The app's own commands, called the way the page calls them, with a stand-in for `claude`.
 
 use super::*;
-use bellboard_core::types::AccountInfo;
+use bellboard_core::types::{AccountInfo, Subagent};
 use bellboard_core::usage::Limit;
 use serde_json::json;
 use std::fs;
@@ -623,6 +623,52 @@ fn typing() -> (Place, App<MockRuntime>, WebviewWindow<MockRuntime>) {
     fs::write(place.base.join("bin/codex"), TYPING_STAND_IN).unwrap();
     let (app, window) = started();
     (place, app, window)
+}
+
+/// The page says only which subagent. Which file that is, and of which session, is looked up here.
+#[test]
+fn the_conversation_of_a_subagent_is_read_from_its_own_file() {
+    let place = place(COUNTING_STAND_IN);
+    let (config, work) = (place.base.join("config"), place.base.join("work"));
+    let project = config.join("projects/any");
+    fs::create_dir_all(project.join("s1/subagents/workflows/run1")).unwrap();
+    // As Claude Code writes them: in the file of a subagent every line has this mark.
+    let line = |who: &str, text: &str, beside: bool| format!("{}\n", json!({ "type": who, "isSidechain": beside, "message": { "content": [{ "type": "text", "text": text }] } }));
+    fs::write(project.join("s1.jsonl"), line("user", "the session's own", false)).unwrap();
+    fs::write(project.join("s2.jsonl"), line("user", "another session", false)).unwrap();
+    let abc = project.join("s1/subagents/agent-abc.jsonl");
+    fs::write(&abc, line("user", "look for it", true) + &line("assistant", "Found it.", true)).unwrap();
+    fs::write(project.join("s1/subagents/workflows/run1/agent-w1.jsonl"), line("assistant", "Checked.", true)).unwrap();
+    // Any program that runs is enough for a session to be on the board.
+    let mut program = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let status = json!({ "pid": program.id(), "sessionId": "s1", "cwd": work, "status": "busy" });
+    fs::write(config.join("sessions").join(format!("{}.json", program.id())), status.to_string()).unwrap();
+
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    until("it is on the board with its subagents", || hub.session("claude:s1").filter(|s| s.subagent_total == 2));
+    let talk = |seen: &Value, sub: Value| call(&window, "talk", json!({ "key": "claude:s1", "seen": seen, "sub": sub })).unwrap();
+    let texts = |answer: &Value| answer[1].as_array().unwrap().iter().map(|turn| turn["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let first = talk(&Value::Null, json!("abc"));
+    assert_eq!(texts(&first), ["look for it", "Found it."]);
+    assert_eq!(talk(&first[0], json!("abc")), Value::Null, "nothing was added");
+    let more = fs::read_to_string(&abc).unwrap() + &line("assistant", "And one more.", true);
+    fs::write(&abc, more).unwrap();
+    assert_eq!(texts(&talk(&first[0], json!("abc"))), ["look for it", "Found it.", "And one more."]);
+    assert_eq!(texts(&talk(&Value::Null, json!("w1"))), ["Checked."], "one of a workflow");
+    assert_eq!(texts(&talk(&Value::Null, Value::Null)), ["the session's own"]);
+    for id in ["none", "", "../../s2", "run1/w1"] {
+        assert_eq!(talk(&Value::Null, json!(id)), Value::Null, "{id:?}");
+    }
+
+    // Codex keeps them among its other records, so there the list knows the file.
+    let mut codex = hub.session("claude:s1").unwrap();
+    codex.tool = CODEX;
+    codex.subagents[0] = Subagent { id: "c1".into(), record: Some("/w/c1.jsonl".into()), ..codex.subagents[0].clone() };
+    assert_eq!(record_for(&codex, Some("c1")), Some("/w/c1.jsonl".into()));
+    assert_eq!((record_for(&codex, Some("abc")), record_for(&codex, None)), (None, codex.record.clone()));
+    program.kill().unwrap();
+    program.wait().unwrap();
 }
 
 type Pieces = Arc<Mutex<Vec<Vec<u8>>>>;
