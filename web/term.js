@@ -196,8 +196,9 @@ export function showTerminal(id) {
   attend();
   if (id !== null) requestAnimationFrame(() => {
     fit();
-    // What is being typed in a search must not go to an agent, nor a key that is meant for Settings.
-    if (shown === id && !settingsOpen() && !document.activeElement?.matches("input, select")) terminals.get(id)?.term.focus();
+    // What is being typed in a search or in the message box must not go to an agent, nor a key that is
+    // meant for Settings.
+    if (shown === id && !settingsOpen() && !document.activeElement?.matches("input, select, #say-text")) terminals.get(id)?.term.focus();
   });
 }
 

@@ -1,0 +1,108 @@
+// The message box under a terminal. What is typed here is given to the app as it is. The app types it on
+// the agent's own input line, and presses Enter only when it stands alone there (`say_to` in Rust).
+import { $, put } from "./dom.js";
+import { lampOf } from "./format.js";
+import { canMove, current, isOpen } from "./side.js";
+import { terminals } from "./term.js";
+
+const { invoke } = window.__TAURI__.core;
+const box = $("say-text");
+/** What belongs to each terminal, by its number: an agent gets its key a moment later, and can change
+ *  it. `last`: the last message to it. `first`: the one it was opened with. `note`: why a message was not
+ *  sent. */
+const kept = new Map();
+const of = (id) => {
+  if (!kept.has(id)) kept.set(id, { draft: "", last: "", first: "", note: null });
+  return kept.get(id);
+};
+let shown = null; // the terminal whose draft is in the box
+let key = null; // the session that gets what is typed, while it can
+let held = null; // the terminal whose box had the keys when it was closed
+let again = () => {};
+
+/** The height of the box comes from a copy of its text (see `.grow`): to measure it, the terminal above
+ *  would have to move. */
+function changed() {
+  box.parentElement.dataset.text = box.value;
+  $("say-send").disabled = !key || !box.value.trim();
+}
+
+function fill(text) {
+  box.value = text;
+  changed();
+}
+
+/** `session`: what runs in the terminal that is shown, or what is shown without one. `reason`: the words
+ *  for a code. */
+export function drawCompose(session, name, t, reason) {
+  again = () => drawCompose(session, name, t, reason);
+  for (const id of kept.keys()) if (!terminals.has(id)) kept.delete(id);
+  const id = current.terminal;
+  const lamp = session && lampOf(session);
+  $("say").hidden = !isOpen() || Boolean(terminals.get(id)?.ended) || (id === null && !current.starting && (!canMove(session) || session.past));
+  if (shown !== id) {
+    shown = id;
+    fill(id === null ? "" : of(id).draft);
+  }
+  // It has its room from the start, so that a new terminal gets the size that it keeps.
+  const closed = id === null && !current.starting ? reason("notHere") : !session || id === null ? t("starting") : lamp === "waiting" ? reason("asking") : null;
+  key = closed === null ? session.key : null;
+  if (box.disabled !== Boolean(closed)) {
+    if (closed) held = document.activeElement === box ? id : null;
+    box.disabled = Boolean(closed);
+    // The user goes on where the question came, but not if they have gone somewhere else.
+    if (!closed && held === id && document.activeElement === document.body) box.focus();
+  }
+  const one = id === null ? null : of(id);
+  // Someone has pressed Enter in the terminal since. After a question it goes on without that.
+  if (one?.note?.lamp === "idle" && lamp === "working") one.note = null;
+  if (one?.note) one.note.lamp = lamp;
+  const note = one?.note;
+  put($("say-note"), closed ?? (!note ? t("say.hint") : note.first && note.code !== "unsent" ? t("say.first", reason(note.code)) : reason(note.code)));
+  $("say").classList.toggle("alert", closed === null ? Boolean(note) : lamp === "waiting" && id !== null);
+  box.placeholder = t("say.to", name);
+  box.setAttribute("aria-label", box.placeholder);
+  changed();
+}
+
+/** The app did not send it. What is not in the terminal now comes back to the box. */
+function refused(id, code, text, first = false) {
+  const one = of(id);
+  one.note = { code, first };
+  if (code !== "unsent" && text) one.draft = [text, one.draft].filter(Boolean).join("\n");
+  if (id === shown) fill(one.draft);
+  again();
+}
+
+async function send() {
+  const [id, text] = [shown, box.value];
+  if (!key || !text.trim()) return;
+  Object.assign(of(id), { draft: "", last: text, note: null });
+  fill("");
+  const sent = invoke("say", { key, text });
+  again();
+  await sent.catch((code) => refused(id, code, text));
+}
+
+/** A new agent was opened with a message that waits for it. */
+export const began = (id, text) => { if (text) Object.assign(of(id), { first: text, last: text }); };
+/** That message was not sent. The user may have sent another one since. */
+export const firstUnsent = (id, code) => refused(id, code, of(id).first, true);
+
+$("say-send").addEventListener("click", () => { send(); box.focus(); });
+box.addEventListener("input", () => {
+  Object.assign(of(shown), { draft: box.value, note: null });
+  again();
+});
+box.addEventListener("keydown", (event) => {
+  // Keys that choose a character. For the Enter that ends it, WebKit says so only with this number.
+  if (event.isComposing || event.keyCode === 229) return;
+  if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    send();
+  } else if (event.key === "ArrowUp" && !box.value && of(shown).last) {
+    event.preventDefault();
+    fill(of(shown).draft = of(shown).last);
+    box.setSelectionRange(box.value.length, box.value.length);
+  }
+});

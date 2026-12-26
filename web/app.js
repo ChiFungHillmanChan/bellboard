@@ -1,4 +1,5 @@
 import { awake, setBeat } from "./awake.js";
+import { began, drawCompose, firstUnsent } from "./compose.js";
 import { $, button, confirmed, createMeter, el, put, putMeter } from "./dom.js";
 import { daysAgo, duration, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
@@ -57,11 +58,12 @@ $("clear").addEventListener("click", () => {
 });
 
 // ---- what can be done with a session
-let trouble = null; // { key, text }: shown in the open view, or at the top
+let trouble = null; // { key, text }: shown in the open view, or at the top. `boxed`: the message box says it too
 let past = null; // conversations from before, once they have been asked for
 const find = (key) => sessions().find((s) => s.key === key) ?? past?.find((s) => s.key === key);
 const HAS_ACCOUNTS = ["claude", "codex"]; // the makers that have a way to use several accounts
 const PHONE = ["claude", "antigravity"]; // the makers whose own phone app takes over a session
+const TELLS = ["claude", "codex", "antigravity"]; // the tools that say when they wait for the user
 function fail(key, error) {
   trouble = { key, text: reason(error) };
   render();
@@ -462,6 +464,7 @@ function render() {
   });
 
   const source = state?.source;
+  if (trouble?.boxed && trouble.key === side.current.key) trouble = null;
   const notice = failure ?? (trouble && trouble.key !== side.current.key ? trouble.text : null) ?? (source === "none" ? [t("sourceNone"), state.lastError].filter(Boolean).join(" ") : source === "cli" ? t("sourceCli") : "");
   $("notice").hidden = !notice;
   put($("notice"), notice);
@@ -499,9 +502,11 @@ function render() {
   for (const key of opened) if (!all.some((s) => s.key === key)) opened.delete(key);
   if (state) side.render(state, past ? [...all, ...past] : all, t, toolOf);
   const open = all.find((s) => s.key === side.current.key);
-  renderSideAccount(open ?? past?.find((p) => p.key === side.current.key));
+  const viewed = open ?? past?.find((p) => p.key === side.current.key);
+  renderSideAccount(viewed);
   $("side-phone").hidden = !open?.terminal || !PHONE.includes(open.tool) || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
+  drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason);
   renderNew();
   renderSettings();
 }
@@ -624,6 +629,9 @@ function createTool(tool) {
   return node;
 }
 
+/** Only a terminal of this window can be typed to, and only once its tool says that it waits. */
+const hasFirst = () => TELLS.includes(chosen) && !$("outside").checked;
+
 function renderNew() {
   if (!$("new").open || !state) return;
   sync($("tools"), state.tools.filter((tool) => tool.installed), (tool) => tool.id, createTool, (node, tool) => {
@@ -638,6 +646,7 @@ function renderNew() {
   $("account").value = account;
   $("account-name").hidden = account !== ANOTHER;
   put($("account-hint"), account === ANOTHER ? t("accounts.addHint", `~/.${chosen}-${$("account-name").value.trim() || "work"}`) : "");
+  $("first-row").hidden = !hasFirst();
   $("phone-check").hidden = !PHONE.includes(chosen);
   $("phone-check").querySelector("input").disabled = $("outside").checked;
   put($("phone-hint"), PHONE.includes(chosen) ? ($("phone").checked ? t(`confirm.phone.${chosen}`) : "") : chosen === "codex" ? t("phoneCodex") : "");
@@ -688,7 +697,10 @@ $("new-form").addEventListener("submit", async (event) => {
       $("new").close(); // the terminal has to be visible to know its size
       closeSettings();
       side.prepare();
-      const id = await openHere({ new: { tool: chosen, folder: typed, account: name, phone: $("phone").checked && PHONE.includes(chosen) } }, { tool: chosen, account: name, folder });
+      const first = hasFirst() && $("first").value.trim() ? $("first").value : null;
+      const id = await openHere({ new: { tool: chosen, folder: typed, account: name, phone: $("phone").checked && PHONE.includes(chosen), first } }, { tool: chosen, account: name, folder });
+      began(id, first);
+      if (first) $("first").value = "";
       if (side.current.starting && side.current.key === null) side.open(null, id);
       render();
     }
@@ -720,7 +732,7 @@ document.addEventListener("keydown", (event) => {
 addEventListener("keydown", (event) => {
   if (event.key === "F5" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) event.preventDefault();
 });
-addEventListener("contextmenu", (event) => { if (!event.target.closest?.("input")) event.preventDefault(); });
+addEventListener("contextmenu", (event) => { if (!event.target.closest?.("input, textarea:not(.xterm-helper-textarea)")) event.preventDefault(); });
 
 /** For everything that comes by itself, over and over. What it brought is drawn when the page is seen again. */
 const renderAwake = () => { if (awake()) render(); };
@@ -737,6 +749,13 @@ await listen("beat", ({ payload }) => {
 });
 await listen("settings-asked", ({ payload }) => showSettings(payload));
 await listen("terminal-opened", ({ payload }) => adopt(payload));
+await listen("first-unsent", ({ payload: { key, id, why } }) => {
+  firstUnsent(id, why);
+  // Said where the user looks now: they think that it works.
+  const s = side.current.terminal !== id && find(key);
+  if (s) trouble = { key, text: `${nameOf(s)}: ${why === "unsent" ? reason(why) : t("say.first", reason(why))}`, boxed: true };
+  renderAwake();
+});
 await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); renderAwake(); });
 await listen("quit-asked", async ({ payload }) => {
   invoke("heard");

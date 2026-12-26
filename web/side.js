@@ -12,6 +12,9 @@ let asking = false;
 
 export const isOpen = () => current.key !== null || current.terminal !== null || current.starting;
 
+/** Whether a session that runs somewhere else, or ended before, can go on in a terminal here. */
+export const canMove = (session) => Boolean(session?.sessionId) && ["claude", "codex", "antigravity"].includes(session.tool) && lampOf(session) !== "stalled";
+
 /** Makes room for a terminal that is about to start: its size has to be known first. */
 export function prepare() {
   open(null, null);
@@ -113,7 +116,7 @@ export function render(state, sessions, t, toolOf) {
   put($("side-folder"), shortPath(folder ?? "", state.home));
   drawMeter($("side-meter"), session?.meter, t);
   $("side-show").hidden = !session?.pid || current.terminal !== null || Boolean(session.job);
-  $("side-here").hidden = !session?.sessionId || current.terminal !== null || current.starting || !["claude", "codex", "antigravity"].includes(session.tool) || lamp === "stalled";
+  $("side-here").hidden = current.terminal !== null || current.starting || !canMove(session);
   put($("side-here"), t(session?.past ? "goOn" : session?.job ? "openHere" : "continueHere"));
   $("side-here").classList.toggle("go", Boolean(session?.past));
   $("side-stop").hidden = over || Boolean(session?.past) || (current.starting && !session);

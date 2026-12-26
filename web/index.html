@@ -69,6 +69,11 @@
     </div>
     <div class="talk" id="talk" tabindex="0"></div>
     <div class="terms" id="terms"></div>
+    <div class="say" id="say" hidden>
+      <div class="grow"><textarea id="say-text" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="say-note"></textarea></div>
+      <button type="button" class="btn go" id="say-send" data-t="say.send"></button>
+      <p id="say-note" role="status"></p>
+    </div>
   </aside>
 </div>
 
@@ -88,6 +93,10 @@
     <label for="folder" data-t="folderL"></label>
     <input id="folder" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="~/projects/shop">
     <div class="chips" id="folders"></div>
+    <div id="first-row">
+      <label for="first" data-t="firstL"></label>
+      <textarea id="first" rows="2" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+    </div>
     <label class="check"><input type="checkbox" id="outside"><span data-t="outsideL"></span></label>
     <label class="check" id="phone-check"><input type="checkbox" id="phone"><span data-t="phoneL"></span></label>
     <p class="small" id="phone-hint"></p>
