@@ -726,16 +726,20 @@ try {
     await run(`beat(); look = { visible: false, front: false }; beat(); look = {}; beat()`);
     await moved([], "only once, and it is not left either: it is gone");
     await onScreen("a1-bye");
-    // This one was never on the screen. What it wrote is right only in the size that it had.
-    // In a narrower one both words would begin in the last column, and the second would cover the first.
-    await run(`show(2, "\\u001b[5;80Hthe\\u001b[5;95Hend\\r\\n"); on["terminal-ended"]({ payload: 3 })`);
+    // This one was never on the screen. What it wrote is right only in the 100 columns that it had: with
+    // fewer, whatever the font, the "b" and the "y" are both in the last one, and the "y" covers the "b".
+    await run(`show(2, "\\u001b[5;99Hb\\u001b[5;100Hye\\r\\n"); on["terminal-ended"]({ payload: 3 })`);
     await resize(1000);
     assert.deepEqual(await box(3), [100, 30]);
+    // The words come when the terminal has been on the screen for a moment without them.
+    await run(`const attach = replies.terminal_attach; replies.terminal_attach = async (asked) => { replies.terminal_attach = attach; await wait(200); return attach(asked); }`);
     await choose(2);
-    await until(async () => assert.match(await run(`return screenText()`), /the *end$/));
-    await until(async () => assert.ok((await box(3))[0] < 80, "and then it gets the size of the window"));
-    // It ends while nobody sees the window.
+    await onScreen("bye");
+    const [columns] = await until(async () => { const now = await box(3); assert.notEqual(now[0], 100, "and then it gets another size"); return now; });
     await choose(1);
+    // Each measures its characters in its own rows, so by rounding they can be one column apart.
+    await until(async () => assert.ok(Math.abs((await box(2))[0] - columns) <= 1, "that of the window, like one that runs"));
+    // It ends while nobody sees the window.
     await until(async () => assert.ok(await run(`return Boolean(pages[2])`)));
     await run(`look = { visible: false, front: false }; beat(); await wait(50); calls.length = 0; show(1, "b-bye"); on["terminal-ended"]({ payload: 2 }); push()`);
     await moved([], "nobody looks");
