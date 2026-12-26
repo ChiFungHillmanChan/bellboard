@@ -480,6 +480,8 @@ mod tests {
         let three = ["» a", "", "", "  b", "", "  c", "", "  model · /tmp/demo"];
         assert!(is(&three, "a\n\n\nb\n\nc"));
         assert!(!is(&three, "a\n\nb\n\nc"), "it ends after b, at a row that the text does not have");
+        let first = ["»", "  a", "", "  model · /tmp/demo"];
+        assert!(is(&first, "\na") && !is(&first, "\n\na"), "an empty line can stand beside the mark");
         let fewer = ["» a", "", "  b", "", "  c", "", "  model · /tmp/demo"];
         assert!(!is(&fewer, "a\n\n\nb\n\nc"), "one row less than the text has, so what is below the input is read too");
         assert!(is(&["› [Pasted Content 1234 chars]", "", "  model"], "a\n\nb"), "a note has no empty rows, whatever the text has");
