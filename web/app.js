@@ -9,7 +9,7 @@ import * as side from "./side.js";
 import { createSub, drawSubs, focusSub, subItems, subKey, updateSub } from "./subs.js";
 import { sync } from "./sync.js";
 import { drawTabs, focusTab, inOrder } from "./tabs.js";
-import { adopt, attend, ended, forget, isLive, look, menuOn, onScreen, openHere, remember, SHELL, showTerminal, terminals, typedAlone } from "./term.js";
+import { adopt, attend, behind, ended, forget, isLive, look, menuOn, onScreen, openHere, remember, SHELL, showTerminal, terminals, typedAlone } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -885,6 +885,7 @@ await listen("beat", ({ payload }) => {
 });
 await listen("settings-asked", ({ payload }) => showSettings(payload));
 await listen("terminal-opened", ({ payload }) => adopt(payload));
+await listen("terminal-behind", ({ payload }) => behind(payload));
 await listen("first-unsent", ({ payload: { key, id, why } }) => {
   firstUnsent(id, why);
   // Said where the user looks now: they think that it works.

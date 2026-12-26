@@ -20,8 +20,11 @@ if (shots) mkdirSync(shots, { recursive: true });
 // `calls`: what the page asked of the Rust side. `replies`: what that answers.
 const stub = `
 window.calls = []; window.on = {}; window.replies = {};
-class Channel { onmessage = () => {}; }
+// The Rust side knows a channel only by the number that it was made with.
+const channels = [];
+class Channel { onmessage = () => {}; id = channels.push(this) - 1; }
 window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }, core: { Channel, invoke: (command, args) => {
+  if (args?.output) args = { ...args, output: channels[args.output.id] ?? new Channel() };
   if (command !== "talk") calls.push([command, JSON.parse(JSON.stringify({ ...args, output: undefined }))]);
   const reply = replies[command] ? replies[command](args) : Promise.resolve(command === "get_state" ? [null, null] : null);
   if (command === "open_here") reply.then((id) => { pages[id] = args.output; }, () => {});
@@ -961,6 +964,7 @@ try {
   const place = () => run(`const { term } = (await import("/term.js")).terminals.get(1), { baseY, viewportY } = term.buffer.active; return { line: viewportY, up: baseY - viewportY, rows: term.rows, text: screenText() }`);
   /** Two terminals of a computer that draws late. The first one has 300 lines, and is on the screen. */
   const twoDrawnLate = async () => {
+    await resize(1280); // for pictures this has twice the pixels, and with that xterm measures everything anew
     await drawsLate();
     await run(`openedByApp(1); openedByApp(2); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
     await choose(0);
@@ -1092,6 +1096,139 @@ try {
     assert.equal((await place()).up, 0, "at the end again");
     await run(`show(0, "more\\n")`);
     await until(async () => assert.match(await run(`return screenText()`), /more$/, "and it follows its tool"));
+  });
+
+  /** How much the page has said that it has drawn of this terminal, each time that it said so. */
+  const drew = (id) => run(`return calls.filter(([c, args]) => c === "terminal_drawn" && args.id === ${id}).map(([, { bytes }]) => bytes)`);
+  /** 100 KiB of lines, as a terminal gets them. */
+  const many = `window.many = ("x".repeat(62) + "\\n").repeat(1600);`, MANY = 100 * 1024;
+
+  await scene("the page says how much it has drawn of a terminal, and begins anew with each picture", async () => {
+    await run(`${many} openedByApp(1); openedByApp(2); show(0, "one"); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await choose(0);
+    await run(`show(0, many)`);
+    await until(async () => assert.match(await run(`return screenText()`), /^x+$/));
+    await run(`await wait(200)`);
+    assert.deepEqual(await drew(1), [], "not for so little");
+    await run(`show(0, many)`);
+    await until(async () => assert.equal((await drew(1)).length, 1));
+    await run(`show(0, many); show(0, many)`);
+    const said = await until(async () => { const said = await drew(1); assert.ok(said.length > 1); return said; });
+    assert.deepEqual(said, [3 + 2 * MANY, 3 + 4 * MANY], "all that has come, each time");
+    // Nothing is said of what is still drawn when the page has left: the next word would be about another picture.
+    await run(`calls.length = 0; show(0, many); show(0, many); $$(".row .name")[1].click(); await (await import("/term.js")).terminals.get(1).left`);
+    assert.deepEqual(await drew(1), []);
+    await moved(["attach 2", "detach 1"]);
+    await choose(0);
+    await until(async () => assert.deepEqual(await drew(1), [3 + 6 * MANY], "the first piece is all that there was"));
+    await run(`show(0, many); show(0, many)`);
+    await until(async () => assert.deepEqual(await drew(1), [3 + 6 * MANY, 3 + 8 * MANY]));
+  });
+
+  await scene("what comes before a new terminal has its number is drawn and counted too", async () => {
+    await run(`${many} push({ id: "A", job: "a" }); replies.open_here = async ({ output }) => { for (const piece of [many, many, "end"]) output.onmessage(bytes(piece)); await wait(100); return 7; }; await bring(0)`);
+    await until(async () => assert.deepEqual(await drew(7), [2 * MANY - 2 * 1600])); // here the lines have no "\r"
+    await until(async () => assert.match(await run(`return screenText()`), /end$/));
+  });
+
+  await scene("a terminal that the page was too slow for is attached anew, once, and nothing is drawn twice", async () => {
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const typed = async () => (await called("terminal_type")).map((c) => c.text);
+    // The app has taken the first terminal away from the page. What it wrote since is only in the next picture.
+    const behind = `window.old = pages[1]; delete pages[1];`;
+    await run(`openedByApp(1); openedByApp(2); show(0, "\\u001b[?1004hone-"); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await choose(0);
+    await until(async () => assert.equal((await typed()).at(-1), "\u001b[I", "it is in front"));
+    await run(`show(0, "\\u001b[6n")`);
+    await until(async () => assert.equal((await typed()).at(-1), "\u001b[1;5R", "where the cursor is"));
+    await run(`calls.length = 0; ${behind} show(0, "two-"); old.onmessage(bytes("two-")); on["terminal-behind"]({ payload: 1 }); old.onmessage(bytes("late-\\u001b[6n")); await wait(100); old.onmessage(bytes("later-"))`);
+    await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
+    await onScreen("one-two-");
+    assert.deepEqual((await typed()).filter((text) => text !== "\u001b[I"), [], "nothing is answered again, and its tool does not hear that the user has gone");
+    assert.equal((await attachings()).filter((what) => what === "attach 1").length, 1);
+    await run(`calls.length = 0; old.onmessage(bytes("too late-")); show(0, "three")`);
+    await onScreen("one-two-three");
+    // Nobody sees the second one, and the page does not know the last one.
+    await run(`on["terminal-behind"]({ payload: 2 }); on["terminal-behind"]({ payload: 99 })`);
+    await moved([], "nothing to do");
+    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  });
+
+  await scene("a terminal that the page was too slow for stands at its end, or where the user was reading", async () => {
+    await run(`openedByApp(1); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 })`);
+    await choose(0);
+    await until(async () => assert.match((await place()).text, /line 299$/));
+    await atRest(1);
+    const again = async () => {
+      await run(`calls.length = 0; delete pages[1]; on["terminal-behind"]({ payload: 1 })`);
+      await until(async () => assert.ok((await attachings()).includes("attach 1")));
+      await atRest(1);
+    };
+    await again();
+    assert.equal((await place()).up, 0);
+    await writes("more\n");
+    await until(async () => assert.match((await place()).text, /more$/, "it follows its tool"));
+    await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
+    await until(async () => assert.match((await place()).text, /line 201$/));
+    const before = await place();
+    await again();
+    await until(async () => assert.deepEqual(await place(), before));
+  });
+
+  // Which of the page's next calls of `write` are refused. The third one asks whether all is drawn, and is made
+  // again. The fifth one begins the new picture, so that needs another one.
+  for (const refused of [[1], [1, 2, 4]]) await scene(`a terminal that takes no more is attached anew, and nothing is thrown, ${refused.length} x`, async () => {
+    await run(`openedByApp(1); show(0, "one-"); push({ id: "A", terminal: 1 })`);
+    await choose(0);
+    await onScreen("one-");
+    // As xterm does when too much waits. The app's channel would give nothing more to the page after that.
+    const thrown = await run(`const { term } = (await import("/term.js")).terminals.get(1), { write } = term;
+      let nth = 0; calls.length = 0;
+      term.write = (...what) => { if (${JSON.stringify(refused)}.includes(nth++)) throw new Error("write data discarded"); write.apply(term, what); };
+      try { for (const piece of ["\\u001b[6n", "two-", "three-"]) show(0, piece); return null; } catch (error) { return String(error); }`);
+    assert.equal(thrown, null);
+    await onScreen("one-two-three-", "all of it, and nothing twice");
+    await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
+    assert.equal((await attachings()).filter((what) => what === "attach 1").length, refused.includes(4) ? 2 : 1);
+    assert.deepEqual((await called("terminal_type")).map((c) => c.text), ["\u001b[1;5R"], "what was asked before is answered, once");
+    await run(`show(0, "four")`);
+    await onScreen("one-two-three-four");
+  });
+
+  await scene("a terminal that the page was too slow for as it ended shows its last words", async () => {
+    await run(`for (const id of [1, 2, 3]) { openedByApp(id); show(id - 1, "one-"); } push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }, { id: "C", terminal: 3 })`);
+    const behind = (id) => `on["terminal-behind"]({ payload: ${id} });`, ended = (id) => `on["terminal-ended"]({ payload: ${id} });`;
+    for (const [id, news] of [[1, behind(1) + ended(1)], [2, ended(2) + behind(2)]]) {
+      await choose(id - 1);
+      await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(${id})`)));
+      await run(`delete pages[${id}]; show(${id - 1}, "bye"); ${news}`);
+      await onScreen("one-bye", `${id}`);
+    }
+    // The user has gone to another one by then. It is attached once they come back.
+    await choose(2);
+    await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(3)`)));
+    await run(`delete pages[3]; ${ended(3)}`);
+    await choose(0);
+    await run(`calls.length = 0; show(2, "bye"); ${behind(3)}`);
+    await moved([]);
+    await choose(2);
+    await moved(["attach 3"]);
+    await onScreen("one-bye");
+  });
+
+  await scene("who reads a terminal that the page was too slow for gets the new picture", async () => {
+    await run(`openedByApp(1); openedByApp(2); show(0, "one"); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }); const attach = replies.terminal_attach;
+      replies.terminal_attach = async () => { replies.terminal_attach = attach; };
+      const { look, onScreen } = await import("/term.js"); window.read = null; look(1, () => { read = onScreen(1, "one"); })`);
+    await moved(["attach 1"], "nothing comes of the first picture");
+    await run(`on["terminal-behind"]({ payload: 1 })`);
+    await until(async () => assert.equal(await run(`return read`), true));
+  });
+
+  await scene("a new terminal that the page was too slow for before it had its number is attached anew", async () => {
+    await run(`push({ id: "A", job: "a" }); replies.open_here = async ({ output }) => { output.onmessage(bytes("one-")); on["terminal-behind"]({ payload: 7 }); written[7] = "one-two"; return 7; }; await bring(0)`);
+    await onScreen("one-two");
+    assert.equal((await attachings()).filter((what) => what === "attach 7").length, 1);
   });
 
   await scene("the phone command needs one look at its terminal, also when the user has gone to another one", async () => {

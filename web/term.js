@@ -23,6 +23,11 @@ export const SHELL = "shell";
 export const terminals = new Map();
 /** What a terminal sends when it comes to the front, and when it is not there any more. */
 const FRONT = "\x1b[I", AWAY = "\x1b[O";
+/** After how many bytes the page says how much of a terminal it has drawn. The app reads the terminal no faster
+ *  than that, so a program that writes more than the page can draw has to wait. */
+const DRAWN_EVERY = 128 * 1024;
+/** The page was too slow for these terminals before it knew their numbers: see `openHere`. */
+const early = new Set();
 let shown = null;
 let endings = 0;
 
@@ -149,27 +154,50 @@ export function attend() {
   }
 }
 
-/** A channel for what a terminal writes, piece by piece. `heard`: how many pieces have come. */
-function channel(take) {
+/** A channel for what the terminal with this number writes, piece by piece. `heard`: how many pieces have come,
+ *  `drawn`: how many bytes of them are drawn, and `told`: how many of those the app knows of. It has an `id` of its
+ *  own, by which the app finds it. */
+function channel(terminal, take) {
   const output = new Channel();
-  Object.assign(output, { take, heard: 0 });
-  output.onmessage = (bytes) => { output.heard++; output.take(new Uint8Array(bytes)); };
+  Object.assign(output, { terminal, take, heard: 0, drawn: 0, told: 0 });
+  output.onmessage = (bytes) => { output.heard++; hear(output, new Uint8Array(bytes)); };
   return output;
+}
+
+/** Nothing is ever thrown from here: the channel would keep all that comes later, and never give it to the page.
+ *  xterm throws when more waits to be drawn than it can hold. The page is too slow then. */
+function hear(output, bytes) {
+  try {
+    output.take(bytes);
+  } catch {
+    output.take = () => {}; // what comes next does not belong behind what was drawn last
+    if (terminals.get(output.terminal)?.output === output) behind(output.terminal);
+  }
+}
+
+function draw(entry, output, bytes, done) {
+  entry.term.write(bytes, () => {
+    output.drawn += bytes.length;
+    if (entry.output === output && output.drawn - output.told >= DRAWN_EVERY) {
+      output.told = output.drawn;
+      invoke("terminal_drawn", { id: output.terminal, bytes: output.drawn });
+    }
+    done?.();
+  });
 }
 
 function attach(id, entry) {
   entry.drawn = new Promise((done) => { entry.settle = done; });
   const { settle } = entry;
-  const output = entry.output = channel((all) => {
+  const output = entry.output = channel(id, (all) => {
     // First comes all that there is. The old picture stays until then, so nothing flickers.
-    output.take = (bytes) => entry.term.write(bytes);
+    output.take = (bytes) => draw(entry, output, bytes);
     entry.term.write("\x1bc"); // `reset()`, but after what still waits to be drawn
-    entry.term.write(all, () => {
+    draw(entry, output, all, () => {
       entry.answers = true;
-      if (entry.output === output) {
-        entry.old = false;
-        drawn(id, entry);
-      }
+      if (entry.output !== output) return; // whoever waits for the picture waits for the next one, or not any more
+      entry.old = false;
+      drawn(id, entry);
       settle();
     });
   });
@@ -211,13 +239,43 @@ function detach(id, entry) {
   else if (entry.old) output.take = () => {}; // it is asked for its last words again
 }
 
+/** The page was too slow for this terminal: the app does not wait for it any more, or xterm takes nothing more. It
+ *  gets a new picture, with what the terminal wrote last. What still comes through the old channel is in that too.
+ *  The user has not left, so its tool hears nothing of this. */
+export function behind(id) {
+  const entry = terminals.get(id);
+  if (!entry) return early.add(id);
+  if (entry.ended) entry.old = true; // its last words may be missing
+  const { output, settle } = entry;
+  if (!output) return; // nobody sees it
+  output.take = () => {};
+  output.heard = Infinity; // nobody waits for the rest
+  if (entry.live) {
+    const { baseY, viewportY } = entry.term.buffer.active;
+    entry.up = baseY - viewportY;
+  }
+  entry.output = entry.told = null;
+  entry.live = false;
+  if (!entry.ended) entry.left = entry.left.then(() => leave(id, entry, output));
+  attend();
+  if (entry.output) entry.drawn.then(settle); // whoever reads it waits for the new picture
+  else settle();
+}
+
 /** The app answers what a tool asks from the moment when it hears that the page leaves. What it had sent
  *  to the page before that is still drawn and answered here. */
 async function leave(id, entry, output) {
   const sent = await invoke("terminal_detach", { id }).catch(() => 0);
+  const moment = () => new Promise((done) => setTimeout(done, 20));
   // A long piece takes a longer way than this answer. One that is lost must not hold up the next picture.
-  for (let i = 0; i < 100 && output.heard < sent; i++) await new Promise((done) => setTimeout(done, 20));
-  await new Promise((done) => entry.term.write("", done));
+  for (let i = 0; i < 100 && output.heard < sent; i++) await moment();
+  // While too much waits to be drawn, xterm does not even take the question whether it is drawn.
+  for (let i = 0; i < 500; i++) {
+    try {
+      await new Promise((done) => entry.term.write("", done));
+      break;
+    } catch { await moment(); }
+  }
   entry.answers = false;
   output.take = () => {}; // whatever still comes is in the next picture too
 }
@@ -282,13 +340,14 @@ export async function openHere(what, about) {
   // It is attached from its first word, so there is nothing to bring up to date. The first ones wait until
   // the terminal has its number: its tool may ask something in them.
   const first = [];
-  const output = entry.output = channel((bytes) => first.push(bytes));
+  const output = entry.output = channel(null, (bytes) => first.push(bytes));
   entry.live = entry.answers = true;
   try {
-    const id = await invoke("open_here", { what, cols, rows, output });
+    const id = output.terminal = await invoke("open_here", { what, cols, rows, output });
     add(id, entry);
-    output.take = (bytes) => entry.term.write(bytes);
-    first.forEach(output.take);
+    output.take = (bytes) => draw(entry, output, bytes);
+    first.forEach((bytes) => hear(output, bytes));
+    if (early.delete(id)) behind(id);
     setTimeout(attend); // the caller shows it now, or the user looks at something else
     return id;
   } catch (error) {
