@@ -100,8 +100,10 @@ impl Listener {
         if last.is_some_and(|(last, _)| last == pid) {
             return;
         }
-        // When it began is known in whole seconds. While the one before it was still there it had not.
-        let from = last.map_or(began, |(_, seen)| began.max(seen));
+        // When it began is known in whole seconds. If the one before it was still there in that second, what came
+        // up to then was most likely the word of that one. Later than that says nothing: an agent that was put
+        // aside with Ctrl+Z can be there long after the next one has begun.
+        let from = last.map_or(began, |(_, seen)| began.max(seen.min(began + 999)));
         self.records.forget_before(from);
         self.reported = self.reported.filter(|at| *at >= from);
         self.call = self.call.take().filter(|(at, _)| *at >= from);
@@ -288,6 +290,17 @@ mod tests {
         l.runs(30_700, Some((10, 20_000)));
         l.runs(31_500, Some((11, 30_000)));
         assert_eq!(says(&l), None);
+    }
+
+    /// One is put aside with Ctrl+Z, another one is started, and then the first one is ended.
+    #[test]
+    fn an_agent_that_began_beside_the_one_before_it_keeps_its_question() {
+        let mut l = Listener::default();
+        l.runs(9_000, Some((7, 5_000)));
+        l.hear(b"\x1b]7501;state=blocked:app=codex:kind=permission\x1b\\", 15_000);
+        l.runs(20_000, Some((7, 5_000)));
+        l.runs(23_000, Some((8, 10_000)));
+        assert_eq!(says(&l).map(|says| says.0), Some(State::Blocked), "it still waits for its answer");
     }
 
     #[test]
