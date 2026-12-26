@@ -709,9 +709,9 @@ fn until_taken(hub: &Hub, id: u32, text: &str) {
 }
 
 /// Types a message on the input line of the tool in this terminal, and presses Enter there. Not while
-/// the tool asks something, and Enter only when its screen shows that this would send exactly this
-/// text. `unsent`: the text stands in the terminal, and the user has to judge. After every other code
-/// nothing of it does.
+/// the tool asks something, and Enter only when its screen shows exactly this text alone on that line,
+/// and nothing that typing it has opened. `unsent`: the text stands in the terminal, and the user has to
+/// judge. After every other code nothing of it does.
 fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
     let text = message(text)?;
     let saying = hub.with_terminal(id, |open| open.saying.clone())?;
@@ -724,11 +724,14 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
         return Err("asking");
     }
     draw_again(hub, id, &text)?;
-    let asks = hub.asks(id);
+    let (asks, works) = (hub.asks(id), hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Working));
+    // The rows before typing, unless the tool is known to work: its screen changes by itself then, and
+    // nothing can be told from a new row.
     let before = hub.with_terminal(id, |open| {
         if asks(open) {
             return Err("asking");
         }
+        let works = works || lock(&open.listening).says().is_some_and(|says| says.state == Said::Working);
         let before = open.shows();
         // Also when the same text stands there. Typed once more it would be there twice, and until the
         // tool has drawn that, its screen would look right.
@@ -737,7 +740,7 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
         }
         let keys = screen::keys(&text, lock(&open.listening).pastes())?;
         open.pty.write(&keys).map_err(|_| "gone")?;
-        Ok(before)
+        Ok((!works).then_some(before))
     })??;
     let (typed, mut good) = (Instant::now(), false);
     // One look can come in the middle of a drawing, so Enter needs two good ones. The second look, the
@@ -748,7 +751,9 @@ fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
             if asks(open) {
                 return Err("unsent");
             }
-            let last = std::mem::replace(&mut good, screen::enter_sends(&before, &open.shows(), &text));
+            let rows = open.shows();
+            let now = before.as_ref().map_or_else(|| screen::typed_alone(&rows, &text), |before| screen::enter_sends(before, &rows, &text));
+            let last = std::mem::replace(&mut good, now);
             if last && good {
                 open.pty.write(b"\r").map_err(|_| "gone")?;
             }

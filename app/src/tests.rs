@@ -64,7 +64,7 @@ while read -r word; do echo "<$word>"; done
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 stty -icanon -echo -icrnl
-esc=$(printf '\033') enter=$(printf '\r') typed= line= above= polls=
+esc=$(printf '\033') enter=$(printf '\r') typed= line= above= polls= output=
 says() {
 	case "$0" in
 	*codex) printf '\033]7501;state=%s:app=codex\033\\' "$1" ;;
@@ -74,6 +74,7 @@ says() {
 }
 draw() {
 	printf '\033[2J\033[H> before\r\n\r\n'
+	case "$PWD" in */works*) output=${output}x; printf '  edited %s\r\n\r\n' "$output" ;; esac
 	[ -n "$above" ] && printf '  %s\r\n\r\n' "$above"
 	case "$0" in
 	*codex) printf '\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line" ;;
@@ -99,12 +100,14 @@ case "$PWD" in
 */plain) draw; says idle ;;
 */redraws) # its screen again each time that the size changes: for that it must not wait for a key
 	polls=1; stty min 0 time 1; trap 'stty size >> drawn; draw' WINCH; printf '\033[?2004h'; draw; says idle ;;
+*/works*) # it goes on writing while it reads its keys: each drawing has another row above the input
+	polls=1; stty min 0 time 1; printf '\033[?2004h'; draw; says working ;;
 */busy | */later) printf '\033[?2004h'; draw; says working ;;
 *) printf '\033[?2004h'; draw; says idle ;;
 esac
 case "$PWD" in */later) file go; printf 'idle now: ' >> keys; says idle ;; esac
 while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${piece%x} && [ -n "$piece$polls" ]; do
-	[ -n "$piece" ] || continue
+	[ -n "$piece" ] || { case "$PWD" in */works*) draw ;; esac; continue; }
 	typed=$typed$piece
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
 	line=$(printf '%s' "${typed%"$enter"}" | sed "s/$esc\[20[01]~//g")
@@ -786,6 +789,31 @@ fn enter_is_not_pressed_while_a_list_is_open() {
         assert_eq!(files.keys(), "\x1b[200~look at @notes \x1b[201~\r", "{tool}");
         assert_eq!(always.say(&always.key(Lamp::Idle), "hello"), Err(json!("unsent")), "{tool}");
         assert_eq!(always.keys(), "\x1b[200~hello \x1b[201~", "{tool}: no Enter");
+    }
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+/// The screen of an agent that works changes by itself, so nothing can be told from a new row there. The
+/// price: Enter is pressed also when its tool has opened a list although a space ends the message, and
+/// then the list takes it. The same list stops the message while the agent waits: see the test above.
+#[test]
+fn a_message_to_an_agent_that_works_is_sent_whatever_is_new_on_its_screen_also_a_list() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    for tool in ["claude", "codex"] {
+        let [works, list] = ["works", "works/always"].map(|name| Agent::new(&window, &place, tool, name, None));
+        assert_eq!(works.say(&works.key(Lamp::Working), "hello"), Ok(Value::Null), "{tool}");
+        until("it is sent", || (works.file("sent") == "hello\n").then_some(()));
+        assert_eq!(works.keys(), "\x1b[200~hello \x1b[201~\r", "{tool}");
+        // All that stands on the input line still counts.
+        works.press("mine ");
+        until("it is shown", || lock(&hub.terminals).1[&works.id].shows().iter().any(|row| row.contains("mine")).then_some(()));
+        assert_eq!(works.say(&works.key(Lamp::Working), "next"), Err(json!("unsent")), "{tool}");
+        assert!(!works.keys().ends_with('\r'), "{tool}: no Enter");
+
+        assert_eq!(list.say(&list.key(Lamp::Working), "hello"), Ok(Value::Null), "{tool}");
+        assert_eq!((list.keys().as_str(), list.file("sent").as_str()), ("\x1b[200~hello \x1b[201~\r", ""), "{tool}: its list took Enter");
     }
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
