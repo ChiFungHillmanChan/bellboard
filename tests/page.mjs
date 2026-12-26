@@ -75,6 +75,13 @@ const run = async (code) => {
   if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
   return result.value;
 };
+/** For what takes the page a moment: a check that is made again until it holds. How long that takes
+ *  depends on the computer, so the limit is far more than it needs. */
+const until = async (check) => {
+  for (const end = Date.now() + 8000; ; await new Promise((done) => setTimeout(done, 50))) {
+    try { return await check(); } catch (error) { if (Date.now() > end) throw error; }
+  }
+};
 const click = async (what, times = 1) => {
   const [x, y] = await run(`const r = $$(${JSON.stringify(what)})[0].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
   for (let clickCount = 1; clickCount <= times; clickCount++) for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
@@ -82,7 +89,10 @@ const click = async (what, times = 1) => {
 const press = async (keys) => { for (const key of keys) await send("Input.dispatchKeyEvent", { type: "keyDown", text: key, key, windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0) }); };
 /** A key that types nothing. `modifiers`: 1 Alt, 2 Ctrl, 4 Cmd, 8 Shift. */
 const strike = (key, code, modifiers = 0) => send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: code, modifiers });
-const resize = (width, height = 820) => send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: shots ? 2 : 1, mobile: false });
+const resize = async (width, height = 820) => {
+  await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: shots ? 2 : 1, mobile: false });
+  await until(async () => assert.deepEqual(await run(`return [innerWidth, innerHeight]`), [width, height], "the window has its new size"));
+};
 const called = (name) => run(`await wait(150); return calls.filter(([c]) => c === "${name}").map(([, args]) => args)`);
 
 async function scene(name, play) {
@@ -379,6 +389,9 @@ try {
     for (const word of ["“claude auth status”", "“codex app-server”", "“agy usage”", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][3].includes(word), word);
     assert.match(rows.at(mac ? -2 : -1)[3], /30 seconds.*“claude agents --json”.*no switch/);
     if (mac) assert.match(rows.at(-1)[3], /shell.*no switch/);
+    await click("#settings-body [role=switch]");
+    assert.deepEqual(await called("set_settings"), [{ patch: { updates: false } }]);
+    assert.equal(await run(`return $$("#settings-body [role=switch]")[0].getAttribute("aria-checked")`), "false");
     // A command is one thing to read, so it stays on one line.
     for (const lang of ["zh", "en"]) for (let width = 560; width < 1300; width += 45) {
       await resize(width);
@@ -386,9 +399,6 @@ try {
       assert.deepEqual(lines, [1, 1, 1, 1], `${lang}, ${width}`);
     }
     await send("Emulation.clearDeviceMetricsOverride");
-    await click("#settings-body [role=switch]");
-    assert.deepEqual(await called("set_settings"), [{ patch: { updates: false } }]);
-    assert.equal(await run(`return $$("#settings-body [role=switch]")[0].getAttribute("aria-checked")`), "false");
   });
 
   await scene("Settings keeps its lines, with room for every section there can be", async () => {
@@ -424,7 +434,8 @@ try {
   await scene("about says how fresh the board is and what it costs", async () => {
     await run(`push(); on["settings-asked"]({ payload: "about" })`);
     assert.match(await run(`await wait(50); return $$("#fresh")[0].textContent + $$("#cost")[0].textContent`), /Updated \d\d:\d\d:\d\d.*1 MB of memory/);
-    assert.equal(await run(`on.beat({ payload: { at: Date.now() - 9000, ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } }); await wait(1100); return $$("#fresh.stale").length`), 1, "old data never looks new");
+    await run(`on.beat({ payload: { at: Date.now() - 9000, ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } })`);
+    await until(async () => assert.equal(await run(`return $$("#fresh.stale").length`), 1, "old data never looks new"));
   });
 
   await scene("Escape and a click go to one thing only", async () => {
@@ -437,8 +448,7 @@ try {
     await strike("Escape", 27);
     assert.deepEqual([(await settingsAt())[0], await run(`return $$("#new")[0].open`)], [true, false], "a dialog comes first");
     // The board comes back under the pointer, so a second click must not answer what is there.
-    await run(`$$("#settings-done")[0].click()`);
-    await click(".ask .btn.go");
+    await run(`$$("#settings-done")[0].click(); $$(".ask .btn.go")[0].click()`);
     assert.deepEqual(await called("answer"), []);
     await run(`await wait(700)`);
     await click(".ask .btn.go");
@@ -456,8 +466,8 @@ try {
     assert.deepEqual(await run(`await wait(50); on["settings-asked"]({ payload: null }); await wait(50); return [$$("#settings")[0].checkVisibility(), $$("#side")[0].checkVisibility()]`), [true, false]);
     await click("#settings-done");
     assert.equal(await run(`await wait(50); return $$("#side")[0].checkVisibility()`), true, "and gives the room back");
-    await run(`on["settings-asked"]({ payload: null }); await wait(50); $$(".bar [data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"; $$("#new-start")[0].click(); await wait(200)`);
-    assert.deepEqual(await run(`return [$$("#settings")[0].hidden, $$(".term")[0].checkVisibility()]`), [true, true], "a new agent is seen at once");
+    await run(`on["settings-asked"]({ payload: null }); await wait(50); $$(".bar [data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"; $$("#new-start")[0].click()`);
+    await until(async () => assert.deepEqual(await run(`return [$$("#settings")[0].hidden, $$(".term")[0]?.checkVisibility()]`), [true, true], "a new agent is seen at once"));
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
@@ -469,9 +479,10 @@ try {
 
   await scene("Ctrl and a comma open Settings on Windows, also from a terminal", async () => {
     await send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)" });
+    await run(`window.old = true`);
     await send("Page.reload");
-    await run(`while (!window.on?.["quit-asked"]) await new Promise((done) => setTimeout(done, 50))`).catch(() => {});
-    await run(`await wait(200); push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus()`);
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`), "the page is there again"));
+    await run(`push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus()`);
     await strike(",", 188, 2);
     assert.deepEqual([await settingsAt(), await called("terminal_type")], [[true, "general"], []]);
     assert.equal(await run(`$$("#settings-nav [data-key=calls]")[0].click(); await wait(50); return $$("#settings-body .pref").length`), 3, "there is no menu bar, and no shell to ask");
@@ -539,9 +550,8 @@ try {
     await run(`look = { visible: true, front: false }; beat(); await wait(100)`);
     const [name, state] = await text();
     assert.equal(name, "renamed", "the newest state, at once");
-    assert.ok(await run(`return reads`) > 0);
-    await run(`await wait(1200)`);
-    assert.notEqual((await text())[1], state, "the seconds count again");
+    await until(async () => assert.ok(await run(`return reads`) > 0, "the conversation is asked for again"));
+    await until(async () => assert.notEqual((await text())[1], state, "the seconds count again"));
     await run(`on["settings-asked"]({ payload: "about" }); await wait(50); look = { visible: false, front: false }; beat(); await wait(50); changes = 0; push(); await wait(2200)`);
     assert.equal(await run(`return changes`), 0, "Settings stands still as well");
   });
@@ -554,9 +564,11 @@ try {
     await run(`push({ id: "A", job: "a" })`);
     assert.deepEqual(await moves(), []);
     await run(`push({ id: "A", job: "a", status: "waiting" })`);
-    const rings = await moves();
-    const saw = await run(`return "the row is " + $$(".row")[0]?.dataset.state + ", less motion is " + matchMedia("(prefers-reduced-motion: reduce)").matches`);
-    assert.deepEqual(rings, [["ring", "::after", 3, 1200]], `${saw}, and what moves is ${JSON.stringify(rings)}`);
+    await until(async () => {
+      const rings = await moves();
+      const saw = await run(`return "the row is " + $$(".row")[0]?.dataset.state + ", less motion is " + matchMedia("(prefers-reduced-motion: reduce)").matches`);
+      assert.deepEqual(rings, [["ring", "::after", 3, 1200]], `${saw}, and what moves is ${JSON.stringify(rings)}`);
+    });
     await run(`document.getAnimations().forEach((a) => a.finish()); push({ id: "A", job: "a", status: "waiting", since: 1 })`);
     assert.deepEqual(await moves(), [], "it still waits, and is still");
     await motion("reduce");
@@ -568,7 +580,7 @@ try {
     await motion("no-preference");
     // Programs can ask for a cursor that blinks, in two ways.
     await run(`push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus(); show(0, "\\u001b[?12h\\u001b[1 qhello")`);
-    assert.equal(await run(`await wait(150); return $$(".xterm-cursor").length`), 1);
+    await until(async () => assert.equal(await run(`return $$(".xterm-cursor").length`), 1));
     assert.deepEqual(await moves(), [], "nor a cursor");
   });
 
