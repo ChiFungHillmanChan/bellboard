@@ -79,6 +79,10 @@ pub struct Subagent {
     pub state: SubagentState,
     pub last_at: Option<i64>,
     pub doing: Option<Doing>,
+    /// The file with its conversation, when that stands among those of the sessions, as with Codex. Those of
+    /// Claude Code have a folder of their own: see `subagents::record_of`.
+    #[serde(skip)]
+    pub record: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

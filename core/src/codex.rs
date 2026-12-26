@@ -241,7 +241,7 @@ impl CodexReader {
                     _ => SubagentState::Quiet,
                 };
                 let doing = tail.doing.filter(|_| state == SubagentState::Running);
-                Some(Subagent { id: head.id, kind: String::new(), description: head.subagent?, model: String::new(), state, last_at, doing })
+                Some(Subagent { id: head.id, kind: String::new(), description: head.subagent?, model: String::new(), state, last_at, doing, record: Some(path) })
             })
             .collect();
         all.sort_by(|a, b| (a.state, &a.id).cmp(&(b.state, &b.id)));
@@ -535,8 +535,9 @@ mod tests {
         codex.record("main", 1, "/w/shop", json!({}), &[event("task_started")]);
         let child = |name: &str| json!({ "session_id": "main", "agent_path": format!("/root/{name}"), "source": { "subagent": { "thread_spawn": {} } } });
         codex.record("s1", 2, "/w/shop", child("tests"), &[event("task_started"), item(json!({ "type": "AgentMessage", "content": [{ "type": "text", "text": "Reading" }] }))]);
-        codex.record("s2", 3, "/w/shop", child("docs"), &[event("task_complete")]);
+        let docs = codex.record("s2", 3, "/w/shop", child("docs"), &[event("task_complete")]);
         let s = &codex.see(&[process(7, 0, "/w/shop")], now())[0];
+        assert_eq!(s.subagents[1].record.as_ref(), Some(&docs), "it stands among the records of the sessions");
         assert_eq!((s.session_id.as_deref(), s.subagent_total, s.subagent_running), (Some("main"), 2, 1));
         let seen: Vec<_> = s.subagents.iter().map(|a| (a.description.as_str(), a.state)).collect();
         assert_eq!(seen, [("tests", SubagentState::Running), ("docs", SubagentState::Finished)]);

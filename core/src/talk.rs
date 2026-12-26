@@ -27,6 +27,16 @@ pub struct Turn {
 }
 
 pub fn read_talk(tool: &str, path: &Path) -> Vec<Turn> {
+    read_turns(tool, path, |entry| entry["isSidechain"] != true)
+}
+
+/// The same for the own file of a subagent. Claude Code marks every line in it as beside the session, which
+/// in the file of a session means that somebody else said it.
+pub fn read_sub_talk(tool: &str, path: &Path) -> Vec<Turn> {
+    read_turns(tool, path, |_| true)
+}
+
+fn read_turns(tool: &str, path: &Path, belongs: fn(&Value) -> bool) -> Vec<Turn> {
     let read = match tool {
         CLAUDE => claude,
         CODEX => codex,
@@ -34,7 +44,7 @@ pub fn read_talk(tool: &str, path: &Path) -> Vec<Turn> {
         _ => return vec![],
     };
     let mut turns: Vec<Turn> = vec![];
-    for entry in last_entries(path, SPAN) {
+    for entry in last_entries(path, SPAN).into_iter().filter(belongs) {
         let at = time_ms(&entry["timestamp"]).or(time_ms(&entry["created_at"]));
         for (who, text) in read(&entry) {
             let text: String = text.trim().chars().take(MAX_TEXT).collect();
@@ -49,7 +59,7 @@ pub fn read_talk(tool: &str, path: &Path) -> Vec<Turn> {
 
 fn claude(entry: &Value) -> Vec<(Who, String)> {
     let content = &entry["message"]["content"];
-    if entry["isSidechain"] == true || entry["isMeta"] == true || entry["isCompactSummary"] == true {
+    if entry["isMeta"] == true || entry["isCompactSummary"] == true {
         return vec![];
     }
     let blocks = content.as_array().into_iter().flatten();
@@ -115,6 +125,22 @@ mod tests {
         side["isSidechain"] = json!(true);
         let lines = [user_text("fix\nit"), meta, side, user_text("<command-name>/x</command-name>"), assistant_text("On it.\n\n- one"), assistant_tool("Bash", json!({ "command": "bun test" }))];
         assert_eq!(seen(CLAUDE, &lines), [(Who::You, "fix\nit".into()), (Who::Agent, "On it.\n\n- one".into()), (Who::Tool, "Bash  bun test".into())]);
+    }
+
+    #[test]
+    fn a_subagents_own_file_is_marked_as_beside_the_session_on_every_line() {
+        let home = FakeHome::new();
+        let beside = |mut line: Value| {
+            line["isSidechain"] = json!(true);
+            line
+        };
+        let mut meta = user_text("a reminder");
+        meta["isMeta"] = json!(true);
+        let lines = [user_text("look for it"), meta, assistant_tool("Read", json!({ "file_path": "/a.ts" })), assistant_text("Found it.")].map(beside);
+        let path = home.subagent(&home.transcript("/w", "s", &[]), "abc", None, &lines);
+        let turns: Vec<_> = read_sub_talk(CLAUDE, &path).into_iter().map(|t| (t.who, t.text)).collect();
+        assert_eq!(turns, [(Who::You, "look for it".into()), (Who::Tool, "Read  /a.ts".into()), (Who::Agent, "Found it.".into())]);
+        assert_eq!(read_talk(CLAUDE, &path), [], "in a session's file such a line is a subagent's");
     }
 
     #[test]

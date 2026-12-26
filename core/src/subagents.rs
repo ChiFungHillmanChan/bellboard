@@ -36,6 +36,22 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
+fn folder_of(transcript: &Path) -> PathBuf {
+    transcript.with_extension("").join("subagents")
+}
+
+/// The conversation of one subagent, in the places where `list` finds them. The id comes from the page and
+/// becomes part of a path, so it must be a plain name: `list` puts the run before it, and that is left out.
+pub fn record_of(transcript: &Path, id: &str) -> Option<PathBuf> {
+    let plain = (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !plain {
+        return None;
+    }
+    let (root, file) = (folder_of(transcript), format!("agent-{id}.jsonl"));
+    let runs = fs::read_dir(root.join("workflows")).into_iter().flatten().flatten().map(|run| run.path());
+    std::iter::once(root).chain(runs).map(|dir| dir.join(&file)).find(|path| path.is_file())
+}
+
 struct Entry {
     log: PathBuf,
     log_stamp: Option<Stamp>,
@@ -60,7 +76,7 @@ pub struct SubagentFolder {
 
 impl SubagentFolder {
     pub fn list(&mut self, transcript: &Path, now: i64) -> SubagentList {
-        let root = transcript.with_extension("").join("subagents");
+        let root = folder_of(transcript);
         if !root.is_dir() {
             self.folders.clear();
             self.entries.clear();
@@ -88,6 +104,7 @@ impl SubagentFolder {
                 state,
                 last_at: entry.last_at(),
                 doing: entry.doing.clone().filter(|_| state == SubagentState::Running),
+                record: None,
             });
         }
         // Running ones keep a fixed order, or they would swap places as they take turns to write.
@@ -313,6 +330,52 @@ mod tests {
         fs::write(run.join("journal.jsonl"), "{}").unwrap();
         let list = folder.list(&t, now + 1_000);
         assert_eq!(list.items.iter().map(|s| (s.id.as_str(), s.description.as_str())).collect::<Vec<_>>(), [("a1", ""), ("wf_1/w1", "Verify")]);
+    }
+
+    #[test]
+    fn the_record_of_a_subagent_is_found_where_the_list_looks() {
+        let (home, t, mut folder) = setup();
+        let named = format!("a{}-0123456789abcdef", "n".repeat(64));
+        let longest = "x".repeat(128);
+        for id in ["abc", &named, &longest] {
+            let made = home.subagent(&t, id, None, &x());
+            assert_eq!(record_of(&t, id), Some(made), "{} characters", id.len());
+        }
+        let root = t.with_extension("").join("subagents");
+        let run = root.join("workflows/run1");
+        fs::create_dir_all(&run).unwrap();
+        fs::rename(home.subagent(&t, "w1", None, &x()), run.join("agent-w1.jsonl")).unwrap();
+        assert_eq!(record_of(&t, "w1"), Some(run.join("agent-w1.jsonl")));
+
+        let listed = folder.list(&t, now()).items;
+        assert_eq!(listed.len(), 4);
+        assert!(listed.iter().all(|s| record_of(&t, s.id.rsplit('/').next().unwrap()).is_some()), "each one that is on the list");
+    }
+
+    #[test]
+    fn no_other_file_is_the_record_of_a_subagent() {
+        let (home, t, _) = setup();
+        let made = home.subagent(&t, "abc", Some(json!({})), &x());
+        let root = made.parent().unwrap();
+        // Each of these is there, so only the look at the id keeps it from being read.
+        for file in ["agent-/x.jsonl", "agent-a/b.jsonl", "agent-a b.jsonl", "agent-é.jsonl", "agent-.jsonl", &format!("agent-{}.jsonl", "x".repeat(129))] {
+            fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            fs::write(root.join(file), "{}\n").unwrap();
+        }
+        for id in ["", "/x", "a/b", "a b", "é", &"x".repeat(129), "../x", "a/../agent-abc", "..\\x", "abc.jsonl", "abc\0"] {
+            assert_eq!(record_of(&t, id), None, "{id:?}");
+        }
+        // And these are where the list does not look.
+        for file in ["workflows/agent-q.jsonl", "workflows/run1/more/agent-q.jsonl", "more/agent-q.jsonl", "../agent-q.jsonl"] {
+            fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            fs::write(root.join(file), "{}\n").unwrap();
+        }
+        let other = home.transcript("/Users/me/shop", "s-2", &x());
+        home.subagent(&other, "q", None, &x());
+        for id in ["q", "none"] {
+            assert_eq!(record_of(&t, id), None, "{id:?}");
+        }
+        assert!(record_of(&other, "q").is_some());
     }
 
     #[test]
