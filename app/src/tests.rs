@@ -57,9 +57,10 @@ while [ $i -lt 200 ]; do i=$((i + 1)); echo "<$i>"; sleep 0.01; done
 while read -r word; do echo "<$word>"; done
 "#;
 
-/// Draws an input line and says back what is typed after its mark, as Claude Code or as Codex: each
-/// says in its own way what it is doing. The name of its folder decides what else it does. In that
-/// folder it keeps every key that it reads, and every line that was sent to it.
+/// Draws an input line and says back what is typed after its mark, as Claude Code or as Codex: only the
+/// first has a box around it, and each says in its own way what it is doing. The name of its folder
+/// decides what else it does. In that folder it keeps every key that it reads, and every line that was
+/// sent to it.
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 stty -icanon -echo -icrnl
@@ -71,7 +72,13 @@ says() {
 		echo "{\"pid\":$$,\"sessionId\":\"s$$\",\"cwd\":\"$PWD\",\"status\":\"$status\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" ;;
 	esac
 }
-draw() { printf '\033[2J\033[H> before\r\n\r\n\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line"; }
+draw() {
+	printf '\033[2J\033[H> before\r\n\r\n'
+	case "$0" in
+	*codex) printf '\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line" ;;
+	*) printf '────────\r\n\033[1m> \033[0m%s\r\n────────\r\n  ? for help' "$line" ;;
+	esac
+}
 ask() { printf '\033[2J\033[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n'; }
 case "$PWD" in
 */newer) printf '\033[2J\033[H  Update available\r\n\r\n› 1. Update now\r\n  2. Skip\r\n'; says idle ;;
@@ -611,6 +618,11 @@ fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
         assert_eq!(one.file("keys"), "\x1b[200~hello\x1b[201~\r");
         assert_eq!(one.say(&key, "你好\r\nand  bye \n"), Ok(Value::Null), "{tool}");
         until("it is sent", || (one.file("sent") == "hello\n你好\nand  bye\n").then_some(()));
+        // Two paragraphs. The tool shows the empty line between them.
+        let before = one.file("keys").len();
+        assert_eq!(one.say(&key, "first part\n\nsecond part"), Ok(Value::Null), "{tool}");
+        until("it is sent", || one.file("sent").ends_with("\nfirst part\n\nsecond part\n").then_some(()));
+        assert_eq!(one.file("keys")[before..], *"\x1b[200~first part\n\nsecond part\x1b[201~\r", "{tool}");
         // What would end the paste early, and be keys from there on.
         assert_eq!(one.say(&key, "a\x1b[201~\rb\x03"), Ok(Value::Null), "{tool}");
         until("it is sent", || one.file("sent").ends_with("\na[201~\nb\n").then_some(()));

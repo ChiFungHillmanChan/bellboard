@@ -48,12 +48,29 @@ pub fn typed_alone(rows: &[String], text: &str) -> bool {
     let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |last| last + 1);
     let rows = &rows[end.saturating_sub(NEAR)..end];
     let Some((at, first)) = input_line(rows) else { return false };
-    let below = rows[at + 1..].iter().take_while(|row| !is_border(row)).map(|row| inside(row)).take_while(|row| !row.is_empty());
-    let shown = std::iter::once(first).chain(below).collect::<Vec<_>>().join(" ");
+    let below = &rows[at + 1..];
+    let border = below.iter().position(|row| is_border(row));
+    // What stands in the input. In a box that is everything. Without one an empty row ends it, after
+    // as many others as belong to the text.
+    let shown = |mut empty: usize| {
+        let mut shown = first.to_string();
+        for row in below[..border.unwrap_or(below.len())].iter().map(|row| inside(row)) {
+            if row.is_empty() && border.is_none() {
+                if empty == 0 {
+                    break;
+                }
+                empty -= 1;
+            }
+            shown = shown + " " + row;
+        }
+        shown
+    };
     // Where a line is broken, and with how many spaces, is the tool's own way to draw it.
     let bare = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    let note = || shown.strip_prefix("[Pasted ").and_then(|rest| rest.strip_suffix(']')).is_some_and(|rest| !rest.contains(']'));
-    bare(&shown) == bare(text) || ((text.contains('\n') || text.chars().count() > FOLDED) && note())
+    // A note has no empty rows, whatever the text has.
+    let note = || shown(0).trim_end().strip_prefix("[Pasted ").and_then(|rest| rest.strip_suffix(']')).is_some_and(|rest| !rest.contains(']'));
+    let empty = text.lines().filter(|line| line.trim().is_empty()).count();
+    bare(&shown(empty)) == bare(text) || ((text.contains('\n') || text.chars().count() > FOLDED) && note())
 }
 
 /// Whether the tool shows a numbered list to choose from where its input line would be. In such a list
@@ -78,9 +95,11 @@ fn inside(row: &str) -> &str {
     row.trim_matches(|c: char| c.is_whitespace() || SIDES.contains(&c))
 }
 
-/// A rule, or the top or bottom of a box.
+/// A rule, or the top or bottom of a box. A row that has only the two sides of a box is not one, but an
+/// empty row in it: what stands below that is still in the box.
 fn is_border(row: &str) -> bool {
-    row.chars().filter(|c| !c.is_whitespace()).all(|c| matches!(c, '\u{2500}'..='\u{257f}'))
+    let row = inside(row);
+    !row.is_empty() && row.chars().filter(|c| !c.is_whitespace()).all(|c| matches!(c, '\u{2500}'..='\u{257f}'))
 }
 
 #[cfg(test)]
@@ -282,6 +301,34 @@ mod tests {
         assert!(!is(&["> [Pasted text #1 +3 lines] and more"]));
         assert!(!is(&["> [Pasted text #1 +3 lines][Pasted text #2 +3 lines]"]));
         assert!(!is(&["> see [Pasted text #1 +3 lines]"]));
+    }
+
+    #[test]
+    fn everything_in_the_box_counts() {
+        let is = |rows: &[&str], text| typed_alone(&screen(rows), text);
+        let ruled = ["────", "❯ first part", "", "  second part", "────", "  hints"];
+        let sides = ["╭─────────────╮", "│ > first part │", "│              │", "│   second part │", "╰─────────────╯", "  hints"];
+        for boxed in [ruled, sides] {
+            assert!(!is(&boxed, "first part"), "more stands in the box than was sent: {boxed:#?}");
+            assert!(!is(&boxed, "second part") && !is(&boxed, "first part\n\nsecond"));
+            assert!(is(&boxed, "first part\n\nsecond part"), "{boxed:#?}");
+        }
+        assert!(!is(&["────", "❯ sent now", "", "", "  a draft from before", "────"], "sent now"));
+    }
+
+    #[test]
+    fn without_a_box_the_text_says_how_many_empty_rows_it_has() {
+        let is = |rows: &[&str], text| typed_alone(&screen(rows), text);
+        let two = ["» first part", "", "  second part", "", "  model · /tmp/demo"];
+        assert!(is(&two, "first part\n\nsecond part"));
+        assert!(!is(&two, "first part\n\nsecond"));
+        assert!(is(&two, "first part\n \t\nsecond part"), "nobody can see what stands in an empty row");
+        let three = ["» a", "", "", "  b", "", "  c", "", "  model · /tmp/demo"];
+        assert!(is(&three, "a\n\n\nb\n\nc"));
+        assert!(!is(&three, "a\n\nb\n\nc"), "it ends after b, at a row that the text does not have");
+        let fewer = ["» a", "", "  b", "", "  c", "", "  model · /tmp/demo"];
+        assert!(!is(&fewer, "a\n\n\nb\n\nc"), "one row less than the text has, so what is below the input is read too");
+        assert!(is(&["› [Pasted Content 1234 chars]", "", "  model"], "a\n\nb"), "a note has no empty rows, whatever the text has");
     }
 
     #[test]
