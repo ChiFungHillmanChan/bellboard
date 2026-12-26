@@ -1938,6 +1938,9 @@ try {
         { id: "old import", kind: "background", job: "j", status: "blocked", pid: null, startedAt: now - 9e7 });
       fill()`);
     await picture("board");
+    await run(`push()`);
+    await picture("empty");
+    await run(`fill()`);
     await click("#open-settings");
     const ids = await run(`return $$("#settings-nav button").map((n) => n.dataset.key)`);
     for (const id of ids) {
@@ -2024,6 +2027,12 @@ try {
     await run(`$$("#new-cancel")[0].click(); openedByApp(2, "shell"); show(1, "~/w/shop % git status\\nOn branch main\\nnothing to commit, working tree clean\\n~/w/shop % ");
       window.few = (...more) => push({ id: "fix the login page", terminal: 1, status: "busy" }, plain(2, { startedAt: Date.now() - 9e5 }), ...more, { id: "write the notes" }); few(); await wait(50); $$("#side-tabs [role=tab]")[1].click()`);
     await picture("plain");
+    // An agent in it asks something, beside one in a terminal of its own.
+    await run(`openedByApp(20, "shell"); openedByApp(21, "shell"); openedByApp(22); push({ id: "fix the login page", terminal: 20, since: Date.now() - 95000, ...asks("t1", "Bash", "npm test -- --run login") },
+      { id: "new checkout", terminal: 21, since: Date.now() - 60000, status: "waiting", ask: { id: "t2", kind: "question", tool: "", text: "", shown: "", simple: true, questions: [{ text: "Where should the cart be saved?", multi: false, choices: [{ label: "In the browser", description: "Quick, and only on this computer" }, { label: "On the server", description: "Also on the phone" }] }] } },
+      { id: "read the logs", tool: "codex", terminal: 22, since: Date.now() - 30000, ...asks("t3", "Bash", "rg timeout logs/") }, plain(2, { startedAt: Date.now() - 9e5 })); await wait(50)`);
+    await picture("plain-asks");
+    await run(`for (const id of [20, 21, 22]) { on["terminal-ended"]({ payload: id }); } few(); await wait(50); for (let i = 0; i < 3; i++) $$("#side-tabs [data-state=ended] + button")[0].click(); $$("#side-tabs [role=tab]")[1].click()`);
     await run(`openedByApp(3); openedByApp(4); few({ id: "new checkout", terminal: 3, status: "waiting" }, { id: "read the logs", tool: "codex", terminal: 4 }); await wait(50); on["terminal-ended"]({ payload: 4 }); show(3, "To continue this session, run codex resume 0199\\n"); few({ id: "new checkout", terminal: 3, status: "waiting" })`);
     await picture("tabs-some");
     await run(`$$("#side-tabs [data-state=ended]")[0].click()`);
