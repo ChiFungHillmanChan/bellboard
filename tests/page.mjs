@@ -1099,9 +1099,10 @@ try {
   });
 
   /** How much the page has said that it has drawn of this terminal, each time that it said so. */
-  const drew = (id) => run(`return calls.filter(([c, args]) => c === "terminal_drawn" && args.id === ${id}).map(([, { bytes }]) => bytes)`);
-  /** 100 KiB of lines, as a terminal gets them. */
-  const many = `window.many = ("x".repeat(62) + "\\n").repeat(1600);`, MANY = 100 * 1024;
+  const drew = (id) => run(`return calls.filter(([c, args]) => c === "terminal_drawn" && args.id === ${id}).map(([, { drawn }]) => drawn)`);
+  /** 100 KiB of lines, as a terminal gets them, and how much such a piece counts: 256 more than its bytes, as in the
+   *  app. `ONE` is a piece of three letters. */
+  const many = `window.many = ("x".repeat(62) + "\\n").repeat(1600);`, MANY = 100 * 1024 + 256, ONE = 3 + 256;
 
   await scene("the page says how much it has drawn of a terminal, and begins anew with each picture", async () => {
     await run(`${many} openedByApp(1); openedByApp(2); show(0, "one"); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
@@ -1114,15 +1115,20 @@ try {
     await until(async () => assert.equal((await drew(1)).length, 1));
     await run(`show(0, many); show(0, many)`);
     const said = await until(async () => { const said = await drew(1); assert.ok(said.length > 1); return said; });
-    assert.deepEqual(said, [3 + 2 * MANY, 3 + 4 * MANY], "all that has come, each time");
+    assert.deepEqual(said, [ONE + 2 * MANY, ONE + 4 * MANY], "all that has come, each time");
     // Nothing is said of what is still drawn when the page has left: the next word would be about another picture.
     await run(`calls.length = 0; show(0, many); show(0, many); $$(".row .name")[1].click(); await (await import("/term.js")).terminals.get(1).left`);
     assert.deepEqual(await drew(1), []);
     await moved(["attach 2", "detach 1"]);
     await choose(0);
-    await until(async () => assert.deepEqual(await drew(1), [3 + 6 * MANY], "the first piece is all that there was"));
+    const first = 3 + 6 * (MANY - 256) + 256;
+    await until(async () => assert.deepEqual(await drew(1), [first], "the first piece is all that there was, in one"));
     await run(`show(0, many); show(0, many)`);
-    await until(async () => assert.deepEqual(await drew(1), [3 + 6 * MANY, 3 + 8 * MANY]));
+    await until(async () => assert.deepEqual(await drew(1), [first, first + 2 * MANY]));
+    // Short ones are hardly any bytes, and each of them needs memory in the page. Told after 128 KiB of the count.
+    await run(`calls.length = 0; for (let i = 0; i < 1000; i++) show(0, "abc")`);
+    const enough = Math.ceil(128 * 1024 / ONE);
+    await until(async () => assert.deepEqual(await drew(1), [first + 2 * MANY + enough * ONE]));
   });
 
   await scene("what comes before a new terminal has its number is drawn and counted too", async () => {

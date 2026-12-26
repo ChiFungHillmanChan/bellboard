@@ -24,9 +24,11 @@ export const SHELL = "shell";
 export const terminals = new Map();
 /** What a terminal sends when it comes to the front, and when it is not there any more. */
 const FRONT = "\x1b[I", AWAY = "\x1b[O";
-/** After how many bytes the page says how much of a terminal it has drawn. The app reads the terminal no faster
- *  than that, so a program that writes more than the page can draw has to wait. */
+/** After how much the page says what it has drawn of a terminal. The app reads the terminal no faster than that, so
+ *  a program that writes more than the page can draw has to wait. */
 const DRAWN_EVERY = 128 * 1024;
+/** What a piece of the output counts beside its bytes, here and in the app: see `AHEAD_MOST` in `main.rs`. */
+const PIECE = 256;
 /** The page was too slow for these terminals before it knew their numbers: see `openHere`. */
 const early = new Set();
 let shown = null;
@@ -163,8 +165,8 @@ export function attend() {
 }
 
 /** A channel for what the terminal with this number writes, piece by piece. `heard`: how many pieces have come,
- *  `drawn`: how many bytes of them are drawn, and `told`: how many of those the app knows of. It has an `id` of its
- *  own, by which the app finds it. */
+ *  `drawn`: how much of them is drawn, each with its bytes and `PIECE` more, and `told`: how much of that the app
+ *  knows of. It has an `id` of its own, by which the app finds it. */
 function channel(terminal, take) {
   const output = new Channel();
   Object.assign(output, { terminal, take, heard: 0, drawn: 0, told: 0 });
@@ -185,10 +187,10 @@ function hear(output, bytes) {
 
 function draw(entry, output, bytes, done) {
   entry.term.write(bytes, () => {
-    output.drawn += bytes.length;
+    output.drawn += bytes.length + PIECE;
     if (entry.output === output && output.drawn - output.told >= DRAWN_EVERY) {
       output.told = output.drawn;
-      invoke("terminal_drawn", { id: output.terminal, bytes: output.drawn });
+      invoke("terminal_drawn", { id: output.terminal, drawn: output.drawn });
     }
     done?.();
   });

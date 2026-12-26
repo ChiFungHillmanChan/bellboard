@@ -90,10 +90,15 @@ const FIRST_WAITS: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 90
 /// How many of the terminals that have ended keep their last words: those that ended last.
 const LAST_WORDS: usize = 8;
 
-/// A terminal is read no faster than the page draws it. The reader waits when the page has got more bytes than
-/// this and has not drawn them yet, and goes on at `AHEAD_GO` or less.
+/// A terminal is read no faster than the page draws it. The reader waits when the page has got more than this and
+/// has not drawn it yet, and goes on at `AHEAD_GO` or less. Each piece counts as its bytes and `PIECE` more, in what
+/// has gone to the page and in what it has drawn. However short a piece is, the page needs memory of its own for it
+/// until it is drawn: a program that writes short lines makes some 80,000 pieces of its first MiB, and those would
+/// take hundreds of MB there.
 const AHEAD_MOST: usize = 1 << 20;
 const AHEAD_GO: usize = 256 << 10;
+/// As `PIECE` in `web/term.js`: both have to count the same.
+const PIECE: usize = 256;
 /// For the page to say that it has drawn something, while the reader waits for it. A test looks after one
 /// second whether the reader waits, on a machine that may be slow.
 const BEHIND_LONGEST: Duration = Duration::from_millis(if cfg!(test) { 2500 } else { 3000 });
@@ -102,8 +107,8 @@ const BEHIND_LONGEST: Duration = Duration::from_millis(if cfg!(test) { 2500 } el
 struct Page {
     output: Channel<InvokeResponseBody>,
     sent: u32,
-    /// How many bytes that was, and how many of them it has drawn, as it says.
-    bytes: u64,
+    /// How much that was, and how much of it the page has drawn, as it says. What is counted: see `AHEAD_MOST`.
+    got: u64,
     drawn: u64,
     /// While the reader waits for it: since when, or when it last said that it has drawn something.
     behind: Option<Instant>,
@@ -111,23 +116,23 @@ struct Page {
 
 impl Page {
     fn new(output: Channel<InvokeResponseBody>) -> Self {
-        Page { output, sent: 0, bytes: 0, drawn: 0, behind: None }
+        Page { output, sent: 0, got: 0, drawn: 0, behind: None }
     }
 
     fn send(&mut self, bytes: Vec<u8>) {
-        let more = bytes.len() as u64;
+        let more = bytes.len() + PIECE;
         if self.output.send(InvokeResponseBody::Raw(bytes)).is_ok() {
             self.sent += 1;
-            self.bytes += more;
+            self.got += more as u64;
         }
         if self.ahead() > AHEAD_MOST {
             self.behind = Some(Instant::now());
         }
     }
 
-    /// How many bytes it has still to draw.
+    /// How much it has still to draw.
     fn ahead(&self) -> usize {
-        (self.bytes - self.drawn) as usize
+        (self.got - self.drawn) as usize
     }
 }
 
@@ -168,10 +173,10 @@ impl Written {
         self.page.take()
     }
 
-    /// The page has drawn so many bytes of all that it has got. What cannot be true changes nothing.
-    fn drawn(&mut self, bytes: u64) {
-        let Some(page) = self.page.as_mut().filter(|page| (page.drawn..=page.bytes).contains(&bytes)) else { return };
-        page.drawn = bytes;
+    /// The page has drawn so much of all that it has got. What cannot be true changes nothing.
+    fn drawn(&mut self, drawn: u64) {
+        let Some(page) = self.page.as_mut().filter(|page| (page.drawn..=page.got).contains(&drawn)) else { return };
+        page.drawn = drawn;
         if page.behind.is_some() {
             page.behind = (page.ahead() > AHEAD_GO).then(Instant::now);
             if page.behind.is_none() {
@@ -725,13 +730,13 @@ fn terminal_detach(hub: State<Hub>, id: u32) -> u32 {
     page.map_or(0, |page| page.sent)
 }
 
-/// The page has drawn so many bytes of what came since its last `terminal_attach`, what that sent included. It
-/// says so again and again, as the terminal is read no faster than that. This runs in the order in which it is
-/// asked for too, so it is never about an older one.
+/// The page has drawn so much of what came since its last `terminal_attach`, what that sent included: of each piece
+/// its bytes, and `PIECE` more. It says so again and again, as the terminal is read no faster than that. This runs
+/// in the order in which it is asked for too, so it is never about an older one.
 #[tauri::command]
-fn terminal_drawn(hub: State<Hub>, id: u32, bytes: u64) {
+fn terminal_drawn(hub: State<Hub>, id: u32, drawn: u64) {
     if let Some(written) = lock(&hub.terminals).written(id) {
-        lock(written).drawn(bytes);
+        lock(written).drawn(drawn);
     }
 }
 

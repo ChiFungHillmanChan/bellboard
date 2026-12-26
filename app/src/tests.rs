@@ -799,7 +799,7 @@ while [ ! -e end ]; do sleep 0.05; done
 /// 6 MiB of them.
 const FLOOD: usize = (6 << 20) / LINE;
 const LINE: usize = 16;
-/// What the page may have got while the reader waits: one piece more than `AHEAD_MOST`.
+/// What the page may have got while the reader waits, as `counted` does: one piece more than `AHEAD_MOST`.
 const HELD: std::ops::Range<usize> = AHEAD_MOST + 1..AHEAD_MOST + (256 << 10);
 /// Less than `BEHIND_LONGEST` after the last word of the page: a reader that is not told goes on only then.
 const AT_ONCE: Duration = Duration::from_secs(2);
@@ -816,7 +816,10 @@ struct Flood<'a> {
 impl<'a> Flood<'a> {
     /// `end`: the shell ends by itself after its last word.
     fn new(window: &'a WebviewWindow<MockRuntime>, place: &Place, lines: usize, end: bool) -> Self {
-        fs::write(place.base.join("bin/zsh"), FLOODING_SHELL).unwrap();
+        Flood::with(window, place, FLOODING_SHELL, lines, end)
+    }
+    fn with(window: &'a WebviewWindow<MockRuntime>, place: &Place, shell: &str, lines: usize, end: bool) -> Self {
+        fs::write(place.base.join("bin/zsh"), shell).unwrap();
         let folder = place.base.join("work").join(lines.to_string());
         fs::create_dir_all(&folder).unwrap();
         if end {
@@ -834,11 +837,28 @@ impl<'a> Flood<'a> {
     }
     /// Until the reader waits for the page. Returns how much the page has got.
     fn is_held(&self) -> usize {
-        until("the page has got more than it may", || (size(&self.seen) > AHEAD_MOST).then_some(()));
-        size(&self.seen)
+        self.is_held_after(0)
     }
-    fn drawn(&self, bytes: u64) {
-        call(self.window, "terminal_drawn", json!({ "id": self.id, "bytes": bytes })).unwrap();
+    /// The same, when the page has drawn so much.
+    fn is_held_after(&self, drawn: usize) -> usize {
+        until("the page has got more than it may", || (counted(&self.seen) > drawn + AHEAD_MOST).then_some(()));
+        counted(&self.seen)
+    }
+    /// What the page has drawn, as `counted` does.
+    fn drawn(&self, drawn: u64) {
+        call(self.window, "terminal_drawn", json!({ "id": self.id, "drawn": drawn })).unwrap();
+    }
+    /// The page goes on, in the steps of the real one, until it has drawn all that the shell writes.
+    fn draws_all(&self) {
+        let (mut drawn, until) = (0, Instant::now() + Duration::from_secs(30));
+        while !self.has("written") || drawn < counted(&self.seen) {
+            assert!(Instant::now() < until, "it has drawn {drawn} of {}", counted(&self.seen));
+            let ahead = counted(&self.seen) - drawn;
+            assert!(ahead < HELD.end, "never too much: {ahead}");
+            drawn += ahead.min(128 << 10);
+            self.drawn(drawn as u64);
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     fn has(&self, name: &str) -> bool {
         self.folder.join(name).exists()
@@ -860,8 +880,10 @@ impl<'a> Flood<'a> {
     }
 }
 
-fn size(seen: &Pieces) -> usize {
-    lock(seen).iter().map(Vec::len).sum()
+/// How much a page has got, as the app counts it, and as the real page counts what it has drawn: each piece is its
+/// bytes and 256 more.
+fn counted(seen: &Pieces) -> usize {
+    lock(seen).iter().map(|piece| piece.len() + 256).sum()
 }
 
 /// All that this shell writes.
@@ -878,7 +900,7 @@ fn a_program_writes_no_faster_than_the_page_draws() {
     let flood = Flood::new(&window, &place, FLOOD, false);
     let held = flood.is_held();
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(size(&flood.seen), held, "it waits");
+    assert_eq!(counted(&flood.seen), held, "it waits");
     assert!(HELD.contains(&held), "{held}");
     assert!(!flood.has("written"), "and so does the shell");
     let asked = Instant::now();
@@ -891,22 +913,35 @@ fn a_program_writes_no_faster_than_the_page_draws() {
         flood.drawn(drawn);
         std::thread::sleep(Duration::from_secs(1));
     }
-    assert_eq!(size(&flood.seen), held, "it still waits");
+    assert_eq!(counted(&flood.seen), held, "it still waits");
     assert!(lock(&flood.written()).page.is_some());
 
-    // The page goes on, in the steps of the real one.
-    let (mut drawn, until) = (0, Instant::now() + Duration::from_secs(30));
-    while !flood.has("written") || drawn < size(&flood.seen) {
-        assert!(Instant::now() < until, "it has drawn {drawn} of {}", size(&flood.seen));
-        let ahead = size(&flood.seen) - drawn;
-        assert!(ahead < HELD.end, "never too much: {ahead}");
-        drawn += ahead.min(128 << 10);
-        flood.drawn(drawn as u64);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let all = flooded(FLOOD);
-    assert!(lock(&flood.seen).concat() == all, "nothing lost, nothing twice, all in order: {} of {}", size(&flood.seen), all.len());
+    flood.draws_all();
+    let (all, seen) = (flooded(FLOOD), lock(&flood.seen).concat());
+    assert!(seen == all, "nothing lost, nothing twice, all in order: {} of {}", seen.len(), all.len());
     assert!(all.ends_with(&lock(&flood.written()).scroll.copy()));
+    flood.close();
+}
+
+/// Each line is a piece of its own, as far as the terminal allows: it gives two in one where the reader is slower.
+#[test]
+fn a_program_that_writes_short_lines_is_held_back_long_before_its_first_mib() {
+    let place = place(COUNTING_STAND_IN);
+    let (_app, window) = started();
+    let shell = FLOODING_SHELL.replace(r#"printf "%015d\n", i"#, "{ print i; fflush() }");
+    assert_ne!(shell, FLOODING_SHELL);
+    let lines = 200_000; // more than a MiB, so that something waits however they come
+    let flood = Flood::with(&window, &place, &shell, lines, false);
+    let held = flood.is_held();
+    std::thread::sleep(Duration::from_secs(1));
+    let pieces = lock(&flood.seen).len();
+    let bytes = lock(&flood.seen).concat().len();
+    assert_eq!(counted(&flood.seen), held, "it waits");
+    assert!(HELD.contains(&held), "{held}");
+    assert!(pieces <= AHEAD_MOST / 256 + 1 && bytes < AHEAD_MOST, "{pieces} pieces, {bytes} bytes");
+    flood.draws_all();
+    let all = (1..=lines).map(|i| format!("{i}\n")).collect::<String>() + "the last word";
+    assert!(lock(&flood.seen).concat() == all.as_bytes(), "nothing lost, nothing twice, all in order");
     flood.close();
 }
 
@@ -923,7 +958,7 @@ fn a_page_that_says_nothing_is_given_up() {
     assert!(since.elapsed() > BEHIND_LONGEST / 2, "not at once: {:?}", since.elapsed());
     assert!(lock(&flood.written()).page.is_none());
     flood.runs_on();
-    assert_eq!(size(&flood.seen), held, "nothing more comes to the old page");
+    assert_eq!(counted(&flood.seen), held, "nothing more comes to the old page");
     flood.drawn(held as u64);
     assert!(lock(&flood.written()).page.is_none(), "too late");
     let seen = flood.attach();
@@ -945,7 +980,7 @@ fn a_program_does_not_wait_for_a_page_that_has_left() {
     until("its reader goes on", || (kept() != before).then_some(()));
     assert!(left.elapsed() < AT_ONCE, "{:?}", left.elapsed());
     flood.runs_on();
-    assert_eq!(size(&flood.seen), held);
+    assert_eq!(counted(&flood.seen), held);
     flood.close();
 }
 
@@ -955,20 +990,26 @@ fn a_program_goes_on_for_a_page_that_comes_instead() {
     let place = place(COUNTING_STAND_IN);
     let (_app, window) = started();
     let mut flood = Flood::new(&window, &place, FLOOD, false);
-    let held = flood.is_held();
-    flood.drawn(1);
+    // Until more is kept than the reader would go on with, had it to wait for the new page too.
+    let mut drawn = 0;
+    while lock(&flood.written()).scroll.copy().len() <= AHEAD_GO {
+        drawn = flood.is_held_after(drawn);
+        flood.drawn(drawn as u64);
+    }
+    let held = flood.is_held_after(drawn);
+    flood.drawn(drawn as u64 + 1);
     let came = Instant::now();
     let new = flood.attach();
     let old = std::mem::replace(&mut flood.seen, new);
     let first = lock(&flood.seen)[0].len();
-    assert!(first > AHEAD_GO, "more than the reader would go on with, had it waited for this page: {first}");
-    until("its reader goes on", || (size(&flood.seen) > first).then_some(()));
+    assert!(first > AHEAD_GO, "{first}");
+    until("its reader goes on", || (lock(&flood.seen).len() > 1).then_some(()));
     assert!(came.elapsed() < AT_ONCE, "{:?}", came.elapsed());
     flood.is_held();
-    assert_eq!(size(&old), held, "nothing more comes to the old page");
+    assert_eq!(counted(&old), held, "nothing more comes to the old page");
     // One after the other they are what was written.
     let (old, new) = (lock(&old).concat(), lock(&flood.seen).concat());
-    assert!(flooded(FLOOD).starts_with(&[&old[..held - first], &new].concat()));
+    assert!(flooded(FLOOD).starts_with(&[&old[..old.len() - first], &new].concat()));
     flood.close();
 }
 
@@ -982,7 +1023,7 @@ fn a_terminal_that_waits_for_its_page_can_be_typed_in_and_closed() {
     flood.drawn(1);
     call(&window, "terminal_type", json!({ "id": flood.id, "text": "\x03" })).unwrap();
     until("the key arrives", || flood.has("stopped").then_some(()));
-    assert!(lock(&flood.written()).page.is_some() && size(&flood.seen) == held, "while its reader still waits");
+    assert!(lock(&flood.written()).page.is_some() && counted(&flood.seen) == held, "while its reader still waits");
     flood.close();
 
     flood = Flood::new(&window, &place, FLOOD + 1, false);
@@ -1012,39 +1053,46 @@ fn a_word_about_more_than_the_page_has_got_changes_nothing() {
         flood.drawn(wrong);
     }
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(size(&flood.seen) as u64, held, "it waits");
+    assert_eq!(counted(&flood.seen) as u64, held, "it waits");
     flood.drawn(held - AHEAD_GO as u64 - 1);
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(size(&flood.seen) as u64, held, "there is still too much");
+    assert_eq!(counted(&flood.seen) as u64, held, "there is still too much");
     flood.drawn(held - AHEAD_GO as u64);
-    until("it goes on", || (size(&flood.seen) as u64 > held).then_some(()));
+    until("it goes on", || (counted(&flood.seen) as u64 > held).then_some(()));
     // Nobody shows it, and nobody has it.
     call(&window, "terminal_detach", json!({ "id": flood.id })).unwrap();
     flood.drawn(held);
     assert!(lock(&flood.written()).page.is_none());
-    call(&window, "terminal_drawn", json!({ "id": 99, "bytes": 1 })).unwrap();
+    call(&window, "terminal_drawn", json!({ "id": 99, "drawn": 1 })).unwrap();
     flood.runs_on();
     flood.close();
 }
 
-/// Its shell ends when the reader has yet to read its last word, and waits for the page.
+/// Its shell ends when the reader has yet to read its last word, and waits for the page. Ctrl+C has ended the program
+/// that wrote. What was on its way then is lost, as in any terminal.
 #[test]
 fn the_last_word_comes_also_when_the_page_was_behind_at_the_end() {
     let place = place(COUNTING_STAND_IN);
     let (_app, window) = started();
-    let lines = AHEAD_MOST / LINE + 1;
-    let flood = Flood::new(&window, &place, lines, true);
+    let flood = Flood::new(&window, &place, FLOOD, true);
     let held = flood.is_held();
-    flood.runs_on();
-    flood.drawn(1);
+    let before = lock(&flood.seen).concat();
+    call(&window, "terminal_type", json!({ "id": flood.id, "text": "\x03" })).unwrap();
+    let mut drawn = 0;
+    until("its shell is at its last word", || {
+        drawn += 1; // the page is slow, and still says something
+        flood.drawn(drawn);
+        flood.has("written").then_some(())
+    });
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(size(&flood.seen), held, "it waits");
+    assert_eq!(counted(&flood.seen), held, "it waits");
     flood.drawn(held as u64);
-    until("the last word", || (size(&flood.seen) > held).then_some(()));
+    let all = until("the last word", || Some(lock(&flood.seen).concat()).filter(|all| all.ends_with(b"the last word")));
     assert!(lock(&flood.written()).page.is_some(), "it was heard, and not given up");
-    assert!(lock(&flood.seen).concat() == flooded(lines));
+    assert!(flooded(FLOOD).starts_with(&before) && all.starts_with(&before), "and it comes behind what was there");
     flood.has_ended();
-    assert!(flooded(lines).ends_with(&lock(&flood.attach()).concat()));
+    let seen = flood.attach();
+    assert!(all.ends_with(&lock(&seen).concat()));
     // Its reader may still have something to read, on a system that lets a program end before that.
     flood.drawn(5);
     assert_eq!(lock(&flood.written()).page.as_ref().map(|page| page.drawn), Some(5), "the page is heard also now");
