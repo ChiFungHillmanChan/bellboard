@@ -245,15 +245,19 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_shells_of_the_system_take_these_arguments() {
+        use std::fs::File;
         let home = tempfile::tempdir().unwrap();
-        let typed = home.path().join("typed");
+        let (typed, errors) = (home.path().join("typed"), home.path().join("errors"));
         std::fs::write(&typed, "echo it-$0-runs\nexit\n").unwrap();
         for shell in ["/bin/zsh", "/bin/bash", "/bin/tcsh", "/bin/csh"] {
             let mut command = std::process::Command::new(shell);
-            command.arg(as_login(Path::new(shell))).env_clear().env("HOME", home.path()).env("PATH", "/usr/bin:/bin").stdin(std::fs::File::open(&typed).unwrap());
-            let said = command.output().unwrap();
-            let runs = String::from_utf8_lossy(&said.stdout).contains(&format!("it-{shell}-runs"));
-            assert!(runs, "{shell}: {}", String::from_utf8_lossy(&said.stderr));
+            command.arg(as_login(Path::new(shell))).env_clear().env("HOME", home.path()).env("PATH", "/usr/bin:/bin");
+            command.stdin(File::open(&typed).unwrap()).stdout(std::process::Stdio::piped()).stderr(File::create(&errors).unwrap());
+            // Away from the terminal of whoever runs this test. zsh would wait there for them to type.
+            crate::cli::behind(&mut command);
+            let said = crate::cli::answer_within(command, std::time::Duration::from_secs(10));
+            let runs = said.as_ref().is_ok_and(|(_, text)| text.contains(&format!("it-{shell}-runs")));
+            assert!(runs, "{shell}: {said:?} {}", std::fs::read_to_string(&errors).unwrap_or_default());
         }
     }
 
