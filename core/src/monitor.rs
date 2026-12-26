@@ -213,14 +213,14 @@ impl Monitor {
         accounts
     }
 
-    pub fn beat(&mut self, now: i64, started: Instant, visible: bool, settings: Settings) -> Beat {
+    pub fn beat(&mut self, now: i64, started: Instant, visible: bool, front: bool, settings: Settings) -> Beat {
         let (rss_mb, cpu_pct) = self.vitals.read();
         let every_ms = match visible {
             _ if self.attention.unsettled() => SETTLE_MS as u64,
             true => settings.refresh_ms,
             false => HIDDEN_REFRESH_MS,
         };
-        Beat { at: now, ms: started.elapsed().as_secs_f64() * 1000.0, every_ms, rss_mb, cpu_pct }
+        Beat { at: now, ms: started.elapsed().as_secs_f64() * 1000.0, every_ms, rss_mb, cpu_pct, visible, front }
     }
 }
 
@@ -326,8 +326,18 @@ mod tests {
     fn hidden_windows_refresh_less_often() {
         let mut m = Monitor::new(vec![], "/h".into(), Path::new("/h/.claude"));
         let settings = Settings { refresh_ms: 5000, ..Settings::default() };
-        assert_eq!(m.beat(1, Instant::now(), true, settings).every_ms, 5000);
-        assert_eq!(m.beat(1, Instant::now(), false, settings).every_ms, HIDDEN_REFRESH_MS);
+        assert_eq!(m.beat(1, Instant::now(), true, true, settings).every_ms, 5000);
+        assert_eq!(m.beat(1, Instant::now(), true, false, settings).every_ms, 5000, "it can still be seen beside another one");
+        assert_eq!(m.beat(1, Instant::now(), false, false, settings).every_ms, HIDDEN_REFRESH_MS);
+    }
+
+    #[test]
+    fn the_beat_tells_the_page_whether_it_is_seen() {
+        let mut m = Monitor::new(vec![], "/h".into(), Path::new("/h/.claude"));
+        for (visible, front) in [(true, true), (true, false), (false, false)] {
+            let beat = serde_json::to_value(m.beat(1, Instant::now(), visible, front, Settings::default())).unwrap();
+            assert_eq!((&beat["visible"], &beat["front"]), (&json!(visible), &json!(front)));
+        }
     }
 
     #[test]

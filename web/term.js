@@ -15,7 +15,7 @@ const font = 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospa
 function create() {
   const box = el("div", "term");
   $("terms").append(box);
-  const term = new window.Terminal({ theme, fontFamily: font, fontSize: 12.5, scrollback: 8000, cursorBlink: true, allowProposedApi: true });
+  const term = new window.Terminal({ theme, fontFamily: font, fontSize: 12.5, scrollback: 8000, cursorBlink: false, allowProposedApi: true });
   term.open(box);
   // Windows has one key for "copy" and "stop": it copies when something is selected.
   term.attachCustomKeyEventHandler((event) => {
@@ -83,7 +83,6 @@ export function ended(id) {
   const entry = terminals.get(id);
   if (!entry) return;
   entry.ended = true;
-  entry.term.options.cursorBlink = false;
 }
 
 export function forget(id) {

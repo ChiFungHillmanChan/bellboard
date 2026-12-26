@@ -1,3 +1,4 @@
+import { awake, setBeat } from "./awake.js";
 import { $, button, confirmed, el, put } from "./dom.js";
 import { clock, daysAgo, duration, freshness, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
@@ -410,9 +411,7 @@ function renderPast() {
   });
 }
 
-let told = null; // the language that the menu bar and the notifications use
 function render() {
-  if (told !== lang && state) invoke("page_language", { zh: (told = lang) === "zh" });
   document.documentElement.lang = t("htmlLang");
   for (const node of document.querySelectorAll("[data-t]")) put(node, t(node.dataset.t));
   for (const button of document.querySelectorAll("[data-set]")) {
@@ -491,9 +490,11 @@ function renderBeat() {
   put($("cost"), t("cost", beat.rssMb, beat.cpuPct.toFixed(1), beat.ms.toFixed(1)));
 }
 
+let told = null; // the language that the menu bar and the notifications use
 function onState(next) {
   state = next;
   lang = pickLang(state.settings.lang, navigator.language);
+  if (told !== lang) invoke("page_language", { zh: (told = lang) === "zh" });
 }
 
 document.addEventListener("click", async (event) => {
@@ -737,11 +738,21 @@ addEventListener("keydown", (event) => {
 });
 addEventListener("contextmenu", (event) => { if (!event.target.closest?.("input")) event.preventDefault(); });
 
+/** For everything that comes by itself, over and over. What it brought is drawn when the page is seen again. */
+const renderAwake = () => { if (awake()) render(); };
+
 // Listen first, then ask for what was sent before this page was ready.
-await listen("state", ({ payload }) => { onState(payload); render(); });
-await listen("beat", ({ payload }) => { beat = payload; renderBeat(); side.readTalk(); });
+await listen("state", ({ payload }) => { onState(payload); renderAwake(); });
+await listen("beat", ({ payload }) => {
+  const slept = !awake();
+  setBeat(beat = payload);
+  if (!awake()) return;
+  if (slept) render();
+  else renderBeat();
+  side.readTalk();
+});
 await listen("accounts-asked", () => { $("accounts").open = true; });
-await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); render(); });
+await listen("terminal-ended", ({ payload }) => { side.terminalEnded(payload); renderAwake(); });
 await listen("quit-asked", async ({ payload }) => {
   invoke("heard");
   if (await confirmed({ title: t("confirm.quitH", payload), text: t("confirm.quit"), yes: t("quit") })) invoke("quit");
@@ -766,11 +777,12 @@ await listen("close-asked", async ({ payload }) => {
   if ($("closing-box").checked) await invoke("set_settings", { patch: { onClose: choice } }).catch(() => {});
   invoke(choice === "stay" ? "hide" : "quit");
 });
-await listen("newer", ({ payload }) => { newer = payload; renderNewer(); });
+await listen("newer", ({ payload }) => { newer = payload; if (awake()) renderNewer(); });
 await listen("update-asked", update);
 newer ??= await invoke("get_newer");
 const [firstState, firstBeat] = await invoke("get_state");
 if (firstState && !state) onState(firstState);
-beat ??= firstBeat;
+if (!beat) setBeat(beat = firstBeat);
 render();
-setInterval(() => (document.hidden ? null : render()), 1000); // ages count up, stale data shows
+document.addEventListener("visibilitychange", renderAwake);
+setInterval(renderAwake, 1000); // ages count up, stale data shows

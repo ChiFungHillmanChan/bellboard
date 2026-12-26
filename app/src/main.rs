@@ -502,6 +502,8 @@ fn bring_up<R: Runtime>(app: &AppHandle<R>, key: Option<&str>) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        // The page stands still until it hears that it is seen, and the focus is not always given.
+        app.state::<Hub>().refresh_now();
     }
     if let Some(key) = key {
         let _ = app.emit("go-to", key);
@@ -673,8 +675,10 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
             monitor.folder = hub.account(CLAUDE, "").map(|a| a.folder.to_string_lossy().into_owned()).unwrap_or_default();
             monitor.refresh(now_ms(), settings, &tools, hub.account_info(), &terminals)
         };
-        let visible = app.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
-        let beat = monitor.beat(now_ms(), started, visible, settings);
+        let window = app.get_webview_window("main");
+        let visible = window.as_ref().is_some_and(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
+        let front = visible && window.is_some_and(|w| w.is_focused().unwrap_or(false));
+        let beat = monitor.beat(now_ms(), started, visible, front, settings);
         {
             let mut latest = lock(&hub.latest);
             latest.1 = Some(beat);

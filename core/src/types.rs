@@ -303,4 +303,8 @@ pub struct Beat {
     pub every_ms: u64,
     pub rss_mb: u64,
     pub cpu_pct: f32,
+    /// The window is neither hidden nor minimized. The page draws nothing while it is.
+    pub visible: bool,
+    /// It is the window that the user works in.
+    pub front: bool,
 }

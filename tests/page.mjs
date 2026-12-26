@@ -22,8 +22,10 @@ window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }
   return replies[command] ? replies[command](args) : Promise.resolve(command === "get_state" ? [null, null] : null);
 } } };
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
+let look = {}; // what the beat says about the window
+const beat = () => on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1, ...look } });
 const push = (...list) => {
-  on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } });
+  beat();
   on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0 }, settings: { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false }, tools: [{ id: "claude", name: "Claude Code", installed: true }, { id: "codex", name: "Codex", installed: true }], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
@@ -320,6 +322,42 @@ try {
     assert.deepEqual((await called("terminal_type")).at(-1), { id: 2, text: "x" });
     await run(`push({ id: "C", tool: "codex", key: "codex:C" }); await wait(20); $$(".row .name")[0].click(); await wait(50)`);
     assert.equal(await run(`return $$("#side-account")[0].hidden`), true, "Codex has no way to do this");
+  });
+
+  await scene("a window that nobody sees stands still, and is up to date once it is seen again", async () => {
+    await run(`window.changes = 0; new MutationObserver((list) => { changes += list.length; }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+      window.reads = 0; replies.talk = async () => { reads++; return null; };
+      push({ id: "A", status: "busy", since: Date.now() - 5000 }); $$(".row .name")[0].click(); await wait(100)`);
+    const text = () => run(`return $$(".row .name, .row .state").map((n) => n.textContent)`);
+    const before = await run(`look = { visible: false, front: false }; beat(); await wait(50); changes = reads = 0; return $$(".row .name, .row .state").map((n) => n.textContent)`);
+    assert.equal(before[0], "A");
+    await run(`push({ id: "A", name: "renamed", status: "busy", since: Date.now() - 5000 }); await wait(2500)`);
+    assert.deepEqual(await text(), before, "neither the new name nor another second");
+    assert.deepEqual(await run(`return [changes, reads]`), [0, 0], "nothing at all was drawn, and the conversation was not asked for");
+    await run(`look = { visible: true, front: false }; beat(); await wait(100)`);
+    const [name, state] = await text();
+    assert.equal(name, "renamed", "the newest state, at once");
+    assert.ok(await run(`return reads`) > 0);
+    await run(`await wait(1200)`);
+    assert.notEqual((await text())[1], state, "the seconds count again");
+  });
+
+  await scene("an agent that begins to wait rings three times, and nothing moves for ever", async () => {
+    const moves = () => run(`await wait(50); return document.getAnimations().map(({ animationName, effect }) => [animationName, effect.pseudoElement, effect.getComputedTiming().iterations, effect.getComputedTiming().duration])`);
+    await run(`push({ id: "A", job: "a" })`);
+    assert.deepEqual(await moves(), []);
+    await run(`push({ id: "A", job: "a", status: "waiting" })`);
+    assert.deepEqual(await moves(), [["ring", "::after", 3, 1200]]);
+    await run(`document.getAnimations().forEach((a) => a.finish()); push({ id: "A", job: "a", status: "waiting", since: 1 })`);
+    assert.deepEqual(await moves(), [], "it still waits, and is still");
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+    await run(`push({ id: "A", job: "a" }); await wait(50); push({ id: "A", job: "a", status: "waiting" })`);
+    assert.deepEqual(await moves(), [], "not for someone who wants less motion");
+    await send("Emulation.setEmulatedMedia", { features: [] });
+    // Programs can ask for a cursor that blinks, in two ways.
+    await run(`push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus(); show(0, "\\u001b[?12h\\u001b[1 qhello")`);
+    assert.equal(await run(`await wait(150); return $$(".xterm-cursor").length`), 1);
+    assert.deepEqual(await moves(), [], "nor a cursor");
   });
 
   await scene("text from a session is never HTML", async () => {

@@ -38,7 +38,7 @@ jobs:
       - name: Test the app's commands
         run: cargo test --locked -p bellboard
       - name: Test the page
-        run: node --test tests/web/format.test.js tests/web/i18n.test.js tests/web/sync.test.js
+        run: node --test tests/web/*.test.js
       - name: Click and type in the page
         run: node tests/page.mjs
       - name: Open a real terminal window
