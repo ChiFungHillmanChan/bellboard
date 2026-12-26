@@ -436,6 +436,10 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
         move || heard.recv_timeout(Duration::from_secs(20)).ok()
     };
     let (opened, went) = (heard("terminal-opened"), heard("go-to"));
+    // The end of a terminal waits for this lock before it is told.
+    let (send, held) = channel();
+    let handle = app.handle().clone();
+    app.listen_any("terminal-opened", move |_| send.send(handle.state::<Hub>().terminals.try_lock().is_err()).unwrap());
     start(&mut app).unwrap();
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
     let hub = app.state::<Hub>();
@@ -505,6 +509,7 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     call(&window, "open_here", json!({ "what": new("four"), "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap();
     assert_eq!(open_one("five"), Ok(6));
     assert_eq!(opened(), Some(view(6, "five")), "not the one before it");
+    assert_eq!(held.try_iter().collect::<Vec<_>>(), [true; 5], "its end cannot be told first");
     assert!(lock(&lock(&hub.terminals).1[&5].written).page.is_some());
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", nothing_runs);

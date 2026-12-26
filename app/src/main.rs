@@ -332,7 +332,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         }
     };
     let programs = lock(&hub.programs).clone();
-    // Held until the terminal is on the list, so its end cannot come first.
+    // Held until the terminal is on the list and the page is told, so its end cannot come first.
     let mut terminals = lock(&hub.terminals);
     if hub.leaving.load(Ordering::SeqCst) {
         return Err("updating");
@@ -375,12 +375,12 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let view = open.view();
     terminals.0 = id;
     terminals.1.insert(id, open);
+    if by_itself {
+        let _ = app.emit("terminal-opened", view);
+    }
     drop(terminals);
     if let Some(conversation) = conversation {
         lock(&hub.accounts).moved(&conversation, record.as_ref().map(|_| account.name.as_str()));
-    }
-    if by_itself {
-        let _ = app.emit("terminal-opened", view);
     }
     hub.refresh_now();
     Ok(id)
