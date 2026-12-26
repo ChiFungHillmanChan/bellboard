@@ -2,7 +2,7 @@
 
 use bellboard_core::accounts::{Accounts, Shared};
 use bellboard_core::attention::{Event, EventKind};
-use bellboard_core::claude::{asks_now, ClaudeAccounts};
+use bellboard_core::claude::{asks_now, waits_now, ClaudeAccounts};
 use bellboard_core::cli::{login_shell, run_claude_agents, Clis, NOT_INSTALLED};
 use bellboard_core::control::{background, end, place_of, Background};
 use bellboard_core::history::{History, Past};
@@ -11,6 +11,7 @@ use bellboard_core::monitor::{Monitor, Terminal};
 use bellboard_core::others::{stamp, OtherTools, Stamp};
 use bellboard_core::procs::{running, AgentScanner};
 use bellboard_core::pty::{Pty, Start};
+use bellboard_core::screen;
 use bellboard_core::scroll::Scroll;
 use bellboard_core::settings::SettingsStore;
 use bellboard_core::signals::Listener;
@@ -68,6 +69,11 @@ const ANSWER_AGAIN: Duration = Duration::from_secs(3);
 
 /// For a tool to see that its terminal has another size, before it gets the old one back.
 const REDRAW: Duration = Duration::from_millis(100);
+/// For a tool to show what was typed into it, and how often its screen is looked at in that time.
+const SHOWS_TEXT: Duration = Duration::from_millis(2500);
+const LOOK_AT_TEXT: Duration = Duration::from_millis(60);
+/// For a new agent to wait for its first message. The user may have to trust the folder before.
+const FIRST_WAITS: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 90 });
 
 /// What a terminal has written, and the page while it shows it. One lock for both: a page that begins
 /// to look gets everything once, first what was there and then what comes.
@@ -87,6 +93,15 @@ struct Open {
     size: (u16, u16),
     tool: String,
     folder: PathBuf,
+    /// The message that waits until the agent does.
+    first: Option<First>,
+    /// Held while a message is typed: the next one waits until this one is sent.
+    saying: Arc<Mutex<()>>,
+}
+
+struct First {
+    text: String,
+    since: Instant,
 }
 
 /// The last number given, and what runs under each number.
@@ -179,6 +194,12 @@ impl Hub {
         latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).find(|s| s.key == key).cloned()
     }
 
+    /// The session that the board shows for one of the terminals here.
+    fn session_in(&self, terminal: u32) -> Option<Session> {
+        let latest = lock(&self.latest);
+        latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).find(|s| s.terminal == Some(terminal)).cloned()
+    }
+
     /// A session on the board, or a conversation from before.
     fn session_or_past(&self, key: &str) -> Option<Session> {
         self.session(key).or_else(|| lock(&self.past).1.iter().find(|p| p.key == key).map(Past::session))
@@ -263,6 +284,9 @@ enum What {
         /// Also on the maker's own phone app.
         #[serde(default)]
         phone: bool,
+        /// Typed and sent once the agent waits for the user.
+        #[serde(default)]
+        first: Option<String>,
     },
     /// Go on with a session here, in the tool's own way. If it is open somewhere else it is
     /// ended there first: two programs must not write one conversation. `account`: with another
@@ -281,11 +305,12 @@ fn open_here<R: Runtime>(app: AppHandle<R>, what: What, cols: u16, rows: u16, ou
 fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output: Option<Channel<InvokeResponseBody>>) -> Result<u32, &'static str> {
     let hub = app.state::<Hub>();
     let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
-    let mut conversation = None;
+    let (mut conversation, mut first) = (None, None);
     // `ours`: this app starts Claude Code itself, so its questions can come up here.
     // `record`: the file of a conversation that began with another account.
     let (tool, program, folder, args, record, key, ours, account) = match what {
-        What::New { tool, folder, account, phone } => {
+        What::New { tool, folder, account, phone, first: text } => {
+            first = text.filter(|text| !text.trim().is_empty()).map(|text| message(&text)).transpose()?;
             let args = if phone && HAS_PHONE.contains(&tool.as_str()) { vec!["--remote-control".to_string()] } else { vec![] };
             let (program, folder, account) = (find(&tool)?, hub.folder(&folder)?, hub.account_for(&tool, account.as_deref())?);
             let ours = tool == CLAUDE;
@@ -371,7 +396,8 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     });
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
     let terminal = Terminal { id, pid: pty.pid, account: Some(account.name.clone()), key, says: None };
-    let open = Open { pty, terminal, listening, written, size: (cols, rows), tool, folder };
+    let first = first.map(|text| First { text, since: Instant::now() });
+    let open = Open { pty, terminal, listening, written, size: (cols, rows), tool, folder, first, saying: Arc::default() };
     let view = open.view();
     terminals.0 = id;
     terminals.1.insert(id, open);
@@ -577,6 +603,98 @@ fn pick(hub: State<Hub>, key: &str, number: u64, choice: u8) -> Result<(), &'sta
     Ok(())
 }
 
+/// Sends a message to an agent: see `say_to`.
+#[tauri::command(async)]
+fn say(hub: State<Hub>, key: &str, text: &str) -> Result<(), &'static str> {
+    let s = hub.session(key).ok_or("gone")?;
+    say_to(&hub, s.terminal.ok_or("notHere")?, text)
+}
+
+/// The message as it is typed.
+fn message(text: &str) -> Result<String, &'static str> {
+    match screen::clean(text) {
+        text if text.is_empty() => Err("empty"),
+        text if text.chars().count() > screen::LONGEST => Err("tooLong"),
+        text => Ok(text),
+    }
+}
+
+/// Types a message on the input line of the tool in this terminal, and presses Enter there. Not while
+/// the tool asks something, and Enter only when its screen shows that exactly this text stands alone
+/// on that line. `unsent`: the text stands in the terminal, and the user has to judge.
+fn say_to(hub: &Hub, id: u32, text: &str) -> Result<(), &'static str> {
+    let text = message(text)?;
+    // Every time looked up again: it can end, and get another size, while this waits for it.
+    let with = |look: &dyn Fn(&Open) -> bool| lock(&hub.terminals).1.get(&id).map(look).ok_or("gone");
+    let shown = || {
+        let (written, (cols, rows)) = lock(&hub.terminals).1.get(&id).map(|open| (open.written.clone(), open.size)).ok_or("gone")?;
+        let bytes = lock(&written).scroll.copy();
+        Ok::<_, &'static str>(screen::rows(&bytes, cols, rows))
+    };
+    let write = |keys: &[u8]| if with(&|open| open.pty.write(keys).is_ok())? { Ok(()) } else { Err("gone") };
+    // The board can be some seconds behind, so the question is looked for where the tool itself tells of
+    // it. One that nothing is known about may ask something.
+    let asks = || {
+        let Some(s) = hub.session_in(id) else { return true };
+        if s.tool == CLAUDE {
+            return hub.account(s.tool, &s.account).map_or(true, |account| waits_now(&account.folder, &s));
+        }
+        with(&|open| lock(&open.listening).says().is_some_and(|says| says.state == Said::Blocked)).unwrap_or(true)
+    };
+
+    let saying = lock(&hub.terminals).1.get(&id).map(|open| open.saying.clone()).ok_or("gone")?;
+    let _alone = lock(&saying);
+    let before = shown()?;
+    if asks() || screen::offers_choice(&before) {
+        return Err("asking");
+    }
+    // Left there by an earlier try. Typed once more it would stand there twice, and until the tool has
+    // drawn that, its screen would look right.
+    if screen::typed_alone(&before, &text) {
+        return Err("unsent");
+    }
+    write(&screen::keys(&text, with(&|open| lock(&open.listening).pastes())?)?)?;
+    let typed = Instant::now();
+    while !screen::typed_alone(&shown()?, &text) {
+        if typed.elapsed() >= SHOWS_TEXT {
+            return Err("unsent");
+        }
+        std::thread::sleep(LOOK_AT_TEXT);
+    }
+    // It may have asked something since.
+    if asks() {
+        return Err("unsent");
+    }
+    write(b"\r")?;
+    hub.refresh_now();
+    Ok(())
+}
+
+/// Sends the first messages whose agents wait for the user now. One that did not wait in all this time
+/// may be at a question of its own, or at a sign-in, and nothing is ever typed blind.
+fn say_first<R: Runtime>(app: &AppHandle<R>) {
+    #[derive(Clone, Serialize)]
+    struct Unsent {
+        key: Option<String>,
+        id: u32,
+        why: &'static str,
+    }
+    let hub = app.state::<Hub>();
+    let waiting: Vec<u32> = lock(&hub.terminals).1.iter().filter(|(_, open)| open.first.is_some()).map(|(id, _)| *id).collect();
+    for id in waiting {
+        let idle = hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Idle);
+        let first = lock(&hub.terminals).1.get_mut(&id).and_then(|open| open.first.take_if(|first| idle || first.since.elapsed() >= FIRST_WAITS));
+        let (Some(first), app) = (first, app.clone()) else { continue };
+        std::thread::spawn(move || {
+            let hub = app.state::<Hub>();
+            let sent = if idle { say_to(&hub, id, &first.text) } else { Err("notIdle") };
+            if let Err(why) = sent {
+                let _ = app.emit("first-unsent", Unsent { key: hub.session_in(id).map(|s| s.key), id, why });
+            }
+        });
+    }
+}
+
 /// The page has started, or changed its language.
 #[tauri::command(async)]
 fn page_language<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, zh: bool) {
@@ -741,11 +859,7 @@ fn open_asked<R: Runtime>(app: &AppHandle<R>, file: &Path) {
         let app = app.clone();
         std::thread::spawn(move || {
             let hub = app.state::<Hub>();
-            let key = || {
-                let latest = lock(&hub.latest);
-                let mut sessions = latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions);
-                sessions.find(|s| s.terminal == Some(id)).map(|s| s.key.clone())
-            };
+            let key = || hub.session_in(id).map(|s| s.key);
             // The page has started, and hears of the new agent a moment later than this app.
             let ready = || lock(&hub.page).is_some() && key().is_some();
             for _ in 0..60 {
@@ -854,6 +968,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
             let _ = app.emit("state", snapshot);
         }
         let _ = app.emit("beat", beat);
+        say_first(&app);
         let _ = woken.recv_timeout(Duration::from_millis(beat.every_ms));
         while woken.try_recv().is_ok() {}
     }
@@ -996,6 +1111,7 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             talk,
             answer,
             pick,
+            say,
             past,
             to_phone,
             heard,

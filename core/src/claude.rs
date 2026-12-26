@@ -123,6 +123,13 @@ pub fn asks_now(claude_dir: &Path, s: &Session) -> Option<Ask> {
     ask_from(v["waitingFor"].as_str().unwrap_or(""), &read_extras(s.record.as_ref()?).pending, s.subagent_running)
 }
 
+/// Whether this session waits for an answer at this very moment, also when it is not certain what it
+/// asks. Something that is typed for the input line must not go to a question.
+pub fn waits_now(claude_dir: &Path, s: &Session) -> bool {
+    let file = s.pid.and_then(|pid| fs::read(claude_dir.join("sessions").join(format!("{pid}.json"))).ok());
+    file.is_some_and(|file| serde_json::from_slice::<Value>(&file).map_or(true, |v| v["status"] == "waiting"))
+}
+
 impl AgentAdapter for ClaudeAdapter {
     fn list_sessions(&mut self, now: i64) -> Vec<Session> {
         let files = self.files.read(&self.claude_dir.join("sessions"), &mut self.running);
@@ -332,6 +339,22 @@ mod tests {
         assert_eq!(asks_now(&home.claude_dir, &s).unwrap().id, "t2");
         home.session(101, json!({ "sessionId": "s-1", "status": "busy", "cwd": "/w" }));
         assert_eq!(asks_now(&home.claude_dir, &s), None);
+    }
+
+    #[test]
+    fn whether_it_waits_for_an_answer_at_this_moment() {
+        let home = FakeHome::new();
+        home.session(101, json!({ "sessionId": "s-1", "status": "idle", "cwd": "/w" }));
+        let s = make(&home, Ok("[]")).list_sessions(NOW).remove(0);
+        assert!(!waits_now(&home.claude_dir, &s));
+        home.session(101, json!({ "sessionId": "s-1", "status": "waiting", "waitingFor": "something new", "cwd": "/w" }));
+        assert_eq!((asks_now(&home.claude_dir, &s), waits_now(&home.claude_dir, &s)), (None, true), "a question that this app cannot show is one too");
+        home.session(101, json!({ "sessionId": "s-2", "status": "waiting", "cwd": "/w" }));
+        assert!(waits_now(&home.claude_dir, &s), "it has gone on to another conversation since");
+        home.raw("101.json", "{\"pid\":101,\"sta");
+        assert!(waits_now(&home.claude_dir, &s), "being written now, so nobody can tell");
+        std::fs::remove_file(home.sessions_dir.join("101.json")).unwrap();
+        assert!(!waits_now(&home.claude_dir, &s), "a version that writes no such file");
     }
 
     #[test]

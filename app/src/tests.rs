@@ -57,6 +57,43 @@ while [ $i -lt 200 ]; do i=$((i + 1)); echo "<$i>"; sleep 0.01; done
 while read -r word; do echo "<$word>"; done
 "#;
 
+/// Draws an input line and says back what is typed after its mark, as Claude Code or as Codex: each
+/// says in its own way what it is doing. The name of its folder decides what else it does. In that
+/// folder it keeps every key that it reads, and every line that was sent to it.
+const TYPING_STAND_IN: &str = r#"#!/bin/sh
+case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
+stty -icanon -echo -icrnl
+esc=$(printf '\033') enter=$(printf '\r') typed= line=
+says() {
+	case "$0" in
+	*codex) printf '\033]7501;state=%s:app=codex\033\\' "$1" ;;
+	*) case "$1" in working) status=busy ;; blocked) status=waiting ;; *) status=idle ;; esac
+		echo "{\"pid\":$$,\"sessionId\":\"s$$\",\"cwd\":\"$PWD\",\"status\":\"$status\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" ;;
+	esac
+}
+draw() { printf '\033[2J\033[H> before\r\n\r\n\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line"; }
+ask() { printf '\033[2J\033[HDo you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\n'; }
+case "$PWD" in
+*/newer) printf '\033[2J\033[H  Update available\r\n\r\n› 1. Update now\r\n  2. Skip\r\n'; says idle ;;
+*/asks) ask; says blocked ;;
+*/plain) draw; says idle ;;
+*/busy | */later) printf '\033[?2004h'; draw; says working ;;
+*) printf '\033[?2004h'; draw; says idle ;;
+esac
+case "$PWD" in */later) while [ ! -e go ]; do sleep 0.05; done; printf 'idle now: ' >> keys; says idle ;; esac
+while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${piece%x} && [ -n "$piece" ]; do
+	typed=$typed$piece
+	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
+	line=$(printf '%s' "${typed%"$enter"}" | sed "s/$esc\[20[01]~//g")
+	case "$typed" in *"$enter") printf '%s\n' "$line" >> sent; typed= line= ;; esac
+	case "$PWD$line" in
+	*/reports?*) says blocked ;;
+	*/swaps?*) ask; continue ;;
+	esac
+	draw
+done
+"#;
+
 /// Which programs are started, and in which folders they look, is in the environment. That is one for
 /// all tests of this program, so those that start something wait for each other.
 static ALONE: Mutex<()> = Mutex::new(());
@@ -513,4 +550,163 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
     assert!(lock(&lock(&hub.terminals).1[&5].written).page.is_some());
     lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
     until("all have ended", nothing_runs);
+}
+
+/// The app with two tools that one can type to.
+fn typing() -> (Place, App<MockRuntime>, WebviewWindow<MockRuntime>) {
+    let place = place(TYPING_STAND_IN);
+    fs::write(place.base.join("bin/codex"), TYPING_STAND_IN).unwrap();
+    let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
+    start(&mut app).unwrap();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    (place, app, window)
+}
+
+/// One of them, in a folder of its own. No page looks at its terminal.
+struct Agent<'a> {
+    window: &'a WebviewWindow<MockRuntime>,
+    id: u32,
+    folder: PathBuf,
+}
+
+impl<'a> Agent<'a> {
+    fn new(window: &'a WebviewWindow<MockRuntime>, place: &Place, tool: &str, name: &str, first: Option<&str>) -> Self {
+        let folder = place.base.join("work").join(tool).join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let what = json!({ "new": { "tool": tool, "folder": folder, "first": first } });
+        let id = open(window.app_handle(), serde_json::from_value(what).unwrap(), 100, 30, None).unwrap();
+        Agent { window, id, folder }
+    }
+    /// Its key, once the board shows it like this.
+    fn key(&self, lamp: Lamp) -> String {
+        let hub = self.window.state::<Hub>();
+        until("it is on the board", || hub.session_in(self.id).filter(|s| s.lamp() == lamp)).key
+    }
+    fn say(&self, key: &str, text: &str) -> Result<Value, Value> {
+        call(self.window, "say", json!({ "key": key, "text": text }))
+    }
+    fn press(&self, keys: &str) {
+        call(self.window, "terminal_type", json!({ "id": self.id, "text": keys })).unwrap();
+    }
+    fn file(&self, name: &str) -> String {
+        fs::read_to_string(self.folder.join(name)).unwrap_or_default()
+    }
+    /// Every key that came before this one, which nobody else presses.
+    fn keys(&self) -> String {
+        self.press("!");
+        until("it reads its keys", || self.file("keys").strip_suffix('!').map(str::to_string))
+    }
+}
+
+#[test]
+fn a_message_is_sent_only_when_it_stands_alone_on_the_input_line() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let no = |code: &str| Err(json!(code));
+    let agents = |tool: &'static str| (tool, ["box", "plain", "asks", "newer", "reports", "swaps"].map(|name| Agent::new(&window, &place, tool, name, None)));
+    for (tool, [one, plain, asks, newer, reports, swaps]) in [agents("claude"), agents("codex")] {
+        let key = one.key(Lamp::Idle);
+        assert_eq!(one.say(&key, "hello"), Ok(Value::Null), "{tool}");
+        until("it is sent", || (one.file("sent") == "hello\n").then_some(()));
+        assert_eq!(one.file("keys"), "\x1b[200~hello\x1b[201~\r");
+        assert_eq!(one.say(&key, "你好\r\nand  bye \n"), Ok(Value::Null), "{tool}");
+        until("it is sent", || (one.file("sent") == "hello\n你好\nand  bye\n").then_some(()));
+        // What would end the paste early, and be keys from there on.
+        assert_eq!(one.say(&key, "a\x1b[201~\rb\x03"), Ok(Value::Null), "{tool}");
+        until("it is sent", || one.file("sent").ends_with("\na[201~\nb\n").then_some(()));
+
+        let before = one.file("keys");
+        let since = || one.file("keys")[before.len()..].to_string();
+        assert_eq!(one.say(&key, &"x".repeat(20_001)), no("tooLong"));
+        assert_eq!(one.say(&key, " \r\n\x07"), no("empty"));
+        one.press("mine ");
+        until("it is typed", || (since() == "mine ").then_some(()));
+        assert_eq!(one.say(&key, "hello"), no("unsent"), "something of the user's was there");
+        assert_eq!(since(), "mine \x1b[200~hello\x1b[201~", "{tool}: no Enter");
+        assert_eq!(one.say(&key, "mine hello"), no("unsent"), "it stands there already, and typed again it would be there twice");
+        assert_eq!(since(), "mine \x1b[200~hello\x1b[201~", "{tool}: nothing is typed again");
+        one.press("\r");
+        until("the user has sent it", || one.file("sent").ends_with("\nmine hello\n").then_some(()));
+
+        // Two at once go one after the other.
+        std::thread::scope(|threads| {
+            for text in ["the first one", "the second one"] {
+                let hub = &hub;
+                let id = one.id;
+                threads.spawn(move || assert_eq!(say_to(hub, id, text), Ok(()), "{tool}: {text}"));
+            }
+        });
+        until("both are sent", || (one.file("sent").contains("\nthe first one\n") && one.file("sent").contains("\nthe second one\n")).then_some(()));
+
+        let key = plain.key(Lamp::Idle);
+        assert_eq!(plain.say(&key, "a\nb"), no("oneLine"), "without a paste in one piece, a new line is Enter");
+        assert_eq!(plain.say(&key, "hello"), Ok(Value::Null));
+        until("it is sent", || (plain.file("sent") == "hello\n").then_some(()));
+        assert_eq!(plain.file("keys"), "hello\r", "{tool}");
+
+        // It asks: nothing may reach the question.
+        assert_eq!(asks.say(&asks.key(Lamp::Waiting), "yes"), no("asking"));
+        assert_eq!(asks.keys(), "", "{tool}");
+        // A list to choose from that nothing is said about. A digit would choose, and Enter as well.
+        assert_eq!(newer.say(&newer.key(Lamp::Idle), "3 tests"), no("asking"));
+        assert_eq!(newer.keys(), "", "{tool}");
+        // It asks something after the text was typed and before Enter. One only says so: the text still
+        // stands alone on its screen. The other only shows it.
+        for late in [reports, swaps] {
+            assert_eq!(late.say(&late.key(Lamp::Idle), "hello"), no("unsent"), "{:?}", late.folder);
+            assert_eq!(late.keys(), "\x1b[200~hello\x1b[201~", "{:?}: no Enter", late.folder);
+        }
+
+        call(&window, "terminal_close", json!({ "id": plain.id })).unwrap();
+        until("it has ended", || (!lock(&hub.terminals).1.contains_key(&plain.id)).then_some(()));
+        assert_eq!(plain.say(&key, "hello"), no("gone"));
+    }
+
+    // In another terminal app.
+    let mut outside = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let status = json!({ "pid": outside.id(), "sessionId": "s9", "cwd": place.base, "status": "idle" });
+    fs::write(place.base.join("config/sessions").join(format!("{}.json", outside.id())), status.to_string()).unwrap();
+    until("the outside one is on the board", || hub.session("claude:s9"));
+    let say = |key: &str| call(&window, "say", json!({ "key": key, "text": "hello" }));
+    assert_eq!((say("claude:s9"), say("claude:nobody")), (no("notHere"), no("gone")));
+    outside.kill().unwrap();
+    outside.wait().unwrap();
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
+}
+
+#[test]
+fn the_first_message_waits_until_the_agent_does() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let (send, unsent) = channel();
+    app.listen_any("first-unsent", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
+    let new = |tool: &str, name: &str, first: &str| Agent::new(&window, &place, tool, name, Some(first));
+
+    let busy = new("codex", "busy", "hello");
+    for tool in ["claude", "codex"] {
+        let later = new(tool, "later", "  hello\r\nthere \n");
+        later.key(Lamp::Working);
+        assert_eq!(later.file("keys"), "", "{tool}: it is busy");
+        fs::write(later.folder.join("go"), "").unwrap();
+        until("it is sent", || (later.file("sent") == "  hello\nthere\n").then_some(()));
+        assert_eq!(later.file("keys"), "idle now: \x1b[200~  hello\nthere\x1b[201~\r", "{tool}");
+    }
+    let next = || unsent.recv_timeout(Duration::from_secs(30)).expect("the page is told");
+    // Idle, it says, and shows a list where Enter would install something.
+    let newer = new("codex", "newer", "3 tests");
+    assert_eq!(next(), json!({ "key": newer.key(Lamp::Idle), "id": newer.id, "why": "asking" }));
+    assert_eq!(newer.keys(), "");
+    assert_eq!(next(), json!({ "key": busy.key(Lamp::Working), "id": busy.id, "why": "notIdle" }));
+    assert_eq!(busy.keys(), "", "never typed blind");
+    assert_eq!(lock(&hub.terminals).1.len(), 4, "all of them stay open");
+
+    let open = |first: &str| call(&window, "open_here", json!({ "what": { "new": { "tool": "codex", "folder": place.base, "first": first } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    assert_eq!(open(&"x".repeat(20_001)), Err(json!("tooLong")));
+    assert_eq!(lock(&hub.terminals).1.len(), 4, "before anything is started");
+    let id = open(" \n").unwrap().as_u64().unwrap() as u32;
+    assert!(lock(&hub.terminals).1[&id].first.is_none(), "an empty box is no message");
+    assert!(unsent.try_recv().is_err());
+    lock(&hub.terminals).1.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).1.is_empty().then_some(()));
 }
