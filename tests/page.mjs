@@ -580,7 +580,7 @@ try {
     await motion("no-preference");
     // Programs can ask for a cursor that blinks, in two ways.
     await run(`push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus(); show(0, "\\u001b[?12h\\u001b[1 qhello")`);
-    await until(async () => assert.equal(await run(`return $$(".xterm-cursor").length`), 1));
+    await until(async () => assert.deepEqual(await run(`return [$$(".xterm-rows")[0].textContent.includes("hello"), $$(".xterm-cursor").length]`), [true, 1], "the terminal has drawn what came"));
     assert.deepEqual(await moves(), [], "nor a cursor");
   });
 
