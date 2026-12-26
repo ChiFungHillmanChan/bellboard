@@ -850,6 +850,31 @@ try {
     await send("Emulation.setFocusEmulationEnabled", { enabled: false });
   });
 
+  await scene("a tool that begins to listen while the page is away hears that its terminal is in front again", async () => {
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    const last = () => run(`return calls.filter(([c, args]) => c === "terminal_type" && args.id === 1).at(-1)?.[1].text`);
+    const focused = () => until(async () => assert.ok(await run(`return document.activeElement === $$(".term")[0].querySelector("textarea")`)));
+    await run(`openedByApp(1); openedByApp(2); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await choose(0);
+    await focused();
+    await run(`show(0, "\\u001b[?1004hfirst")`);
+    await until(async () => assert.equal(await last(), "\u001b[I"));
+    // One tool ends and another begins in the same terminal.
+    await run(`show(0, "\\u001b[?1004l")`);
+    await until(async () => assert.ok(await run(`return !(await import("/term.js")).terminals.get(1).term.modes.sendFocusMode`)));
+    await choose(1);
+    await until(async () => assert.ok(await run(`return !pages[1] && Boolean(pages[2])`)));
+    await run(`show(0, "\\u001b[?1004h-second")`); // the app answers that it is not in front
+    // The text field has the focus before the picture is there, so that brings no report by itself.
+    await run(`calls.length = 0; const attach = replies.terminal_attach; replies.terminal_attach = (asked) => new Promise((done) => { window.finish = () => done(attach(asked)); })`);
+    await choose(0);
+    await focused();
+    await run(`finish()`);
+    await onScreen("first-second");
+    await until(async () => assert.equal(await last(), "\u001b[I", "it is in front"));
+    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+  });
+
   await scene("where the user was reading is found again", async () => {
     await run(`openedByApp(1); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 })`);
     await choose(0);

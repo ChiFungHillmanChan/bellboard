@@ -162,6 +162,8 @@ function detach(id, entry) {
     const { baseY, viewportY } = entry.term.buffer.active;
     entry.up = baseY - viewportY;
     tell(id, entry, false); // the text field loses the focus only later, or not at all
+    // A tool that begins to listen while the page is away hears from the app that it is not in front.
+    if (!entry.term.modes.sendFocusMode) entry.told = null;
   }
   entry.output = null;
   entry.live = false;
