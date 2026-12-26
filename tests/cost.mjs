@@ -19,8 +19,10 @@ if (process.platform !== "darwin") {
 
 /** The most that `--check` allows, in percent of one core of an Apple-silicon laptop. What agents write
  *  costs the app something, as it has to read it. The page pays only for what is on the screen. For the flood it
- *  is how many seconds after the last byte the page has drawn it: a terminal that stands still never has. */
-const BUDGETS = { front: { app: 1.5, page: 1.5, GPU: 1 }, hidden: { total: 1 }, busy: { page: 1.5, GPU: 1 }, "busy-shown": {}, flood: { drawn: 30 } };
+ *  is the most memory of the page in MB, and how many seconds after the last byte the page has drawn it.
+ *  PROVISIONAL: the two numbers of the flood are guesses, not measured. They are to be about 1.5 times the worst of
+ *  three runs on a quiet computer. */
+const BUDGETS = { front: { app: 1.5, page: 1.5, GPU: 1 }, hidden: { total: 1 }, busy: { page: 1.5, GPU: 1 }, "busy-shown": {}, flood: { memory: 600, drawn: 5 } };
 const POURING = 6;
 /** What the user's shell is in the case `flood`. It writes 80 MB of lines and asks where the cursor is: the page
  *  answers once it has drawn them. Then a program writes without an end until Ctrl+C, and it asks again. */
@@ -163,6 +165,7 @@ async function flood() {
   parts.forEach(({ name }, i) => console.log(`  ${name.padEnd(9)}${String(before[i]).padStart(6)} MB before, ${most[i]} MB at the most`));
   console.log(`  written in ${wrote.toFixed(2)} s, and all of it drawn after that: ${after(drawn)}`);
   console.log(`  all drawn after Ctrl+C: ${after(stopped)}`);
+  console.log(`  provisional limits, not measured yet: page ${budget.memory} MB, drawn after ${budget.drawn} s`);
   return { memory: most[parts.findIndex(({ name }) => name === "page")], drawn: drawn ?? Infinity };
 }
 
