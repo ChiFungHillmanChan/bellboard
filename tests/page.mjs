@@ -1623,8 +1623,8 @@ try {
     assert.ok(await run(`return document.activeElement.matches("${ended}")`), `Shift and Tab led to ${stops.join(", ")}`);
     await click(ended);
     await until(async () => assert.equal(await focused(), "terminal"));
-    await strike("Tab", 9);
-    assert.notEqual(await focused(), "terminal", "and forward too");
+    // Not pressed: forward it leads into the toolbar of Chrome, and the scenes after this one would have no focus.
+    assert.equal(await run(`return document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", keyCode: 9, bubbles: true, cancelable: true }))`), true, "nor does it hold the way forward");
     await click(`${ended} + button`);
     assert.deepEqual(await called("terminal_close"), [{ id: 1 }], "the app forgets it too");
     await isTabs([["B", "idle", true], ["C", "idle", false]], "the next one is shown");
@@ -1815,17 +1815,16 @@ try {
     await key("say");
     assert.equal(await focused(), "say-text");
     // The older key for something new is another one on each system. On a Mac, Ctrl+N goes to the next line.
-    await chord("n", "KeyN", 78, CTRL);
-    assert.equal(await open(), !mac);
-    if (!mac) await strike("Escape", 27);
-    await chord("n", "KeyN", 78, CMD);
-    assert.equal(await open(), mac);
-    if (mac) await strike("Escape", 27);
+    // (Where the page leaves it alone it is not really pressed: Chrome could open a window of its own.)
+    const passes = (held) => run(`return document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "n", code: "KeyN", ${held}: true, bubbles: true, cancelable: true }))`);
+    assert.deepEqual([await passes(mac ? "ctrlKey" : "metaKey"), await open()], [true, false]);
+    await chord("n", "KeyN", 78, mac ? CMD : CTRL);
+    assert.equal(await open(), true);
+    await strike("Escape", 27);
     assert.equal(await focused(), "say-text");
     await run(`on["quit-asked"]({ payload: 1 })`);
     await until(async () => assert.equal(await run(`return $$("#confirm")[0].open`), true));
-    await chord("n", "KeyN", 78, mac ? CMD : CTRL);
-    assert.equal(await open(), false, "a question comes first");
+    assert.deepEqual([await passes(mac ? "metaKey" : "ctrlKey"), await open()], [true, false], "a question comes first");
     await strike("Escape", 27);
     await until(async () => assert.equal(await focused(), "say-text"));
     await press("ab");
