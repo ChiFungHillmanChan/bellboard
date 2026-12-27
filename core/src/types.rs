@@ -284,11 +284,26 @@ pub struct Settings {
     /// Start new agents with their maker's own remote control on, where there is one. A request for a new
     /// agent can say something else.
     pub phone_new: bool,
+    /// This many agents may work at once before a new one is asked about, or waits. 0: no limit.
+    pub most_working: u8,
+    /// The same while memory or the processor is nearly full. Their use is read only while this is on.
+    pub hold_busy: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask, updates: true, usage: true, bar_usage: false, phone_new: false }
+        Settings {
+            lang: Lang::Auto,
+            refresh_ms: 1000,
+            notify: Notify::Waiting,
+            on_close: OnClose::Ask,
+            updates: true,
+            usage: true,
+            bar_usage: false,
+            phone_new: false,
+            most_working: 0,
+            hold_busy: false,
+        }
     }
 }
 
