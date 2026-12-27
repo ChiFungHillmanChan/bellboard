@@ -2456,21 +2456,21 @@ fn one_that_cannot_start_any_more_leaves_the_line_to_the_next() {
 #[test]
 fn the_line_does_not_empty_itself_at_once_when_there_is_room_for_all() {
     let lined = Lined::new(RESTING_STAND_IN);
-    let hub = lined.hub();
     let _works = lined.full();
     let names = ["one", "two", "three"];
     for name in names {
         assert_eq!(lined.ask(name, json!({}), Some(true)), Err(json!("queued")));
     }
+    let room = now_ms();
     lined.set(json!({ "mostWorking": 0 }));
-    let mut times = vec![];
-    until("all have started", || {
-        let done = lined.waits().is_empty();
-        times.extend(lock(&hub.line).opened.filter(|at| times.last() != Some(at)));
-        done.then_some(())
+    let times = until("all have started", || {
+        let log = call(&lined.window, "activity", json!({})).unwrap();
+        let times: Vec<i64> = log.as_array().unwrap().iter().rev().filter(|one| one["kind"] == "started").map(|one| one["at"].as_i64().unwrap() - room).collect();
+        (times.len() == names.len()).then_some(times)
     });
-    assert_eq!(times.len(), 3, "one for each: {times:?}");
-    assert!(times.windows(2).all(|two| two[1] - two[0] >= 700), "{times:?}");
+    // An entry can be late on a computer that is slow, but never early. So each one is measured from the beginning, and
+    // not from the one before.
+    assert!(times.iter().zip(0..).all(|(time, before)| *time >= before * 700), "{times:?}");
     let mut opened = names.map(|name| lined.is_open(name).unwrap());
     let in_line = opened;
     opened.sort();
