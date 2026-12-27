@@ -3,6 +3,7 @@
 //   node tests/page.mjs        (CHROME=<path> for a Chrome in an unusual place)
 //   node tests/page.mjs <words>        only the scenes that have these words in their name
 //   BELLBOARD_SHOTS=<folder> node tests/page.mjs        also saves pictures: <moment>-<lang>-<light|dark>.png
+//   BELLBOARD_SLOW=<times> node tests/page.mjs        in a page that is so many times slower, as on a busy computer
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +17,9 @@ const program = places.find((path) => path && existsSync(path));
 assert.ok(program, "Chrome was not found");
 const shots = process.env.BELLBOARD_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
+const slow = Number(process.env.BELLBOARD_SLOW ?? 1);
+/** How long a check waits for the page. That depends on the computer, so it is far more than it needs. */
+const patience = 8000 * slow;
 
 /** The app's own table of tools: the id and the name of each. */
 const table = [...readFileSync(join(web, "..", "core", "src", "tools.rs"), "utf8").matchAll(/^ {4}tool\("?(\w+)"?, "(.+?)", /gm)].map(([, id, name]) => [id.toLowerCase(), name]);
@@ -72,8 +76,20 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const $$ = (what) => [...document.querySelectorAll(what)];
 let made = 0;
 replies.open_here = async () => ++made;
-/** Shows a session in a terminal of this window. */
-const bring = async (i) => { $$(".row .name")[i].click(); await wait(50); $$("#side-here")[0].click(); await wait(150); };
+/** Waits until something holds, as long as the page takes for that here. */
+const till = async (check) => { for (const end = Date.now() + ${patience}; !check(); await wait(10)) if (Date.now() > end) throw new Error("it never held: " + check); };
+/** Until the page has asked the Rust side for this, so many times. */
+const asked = (command, times = 1) => till(() => calls.filter(([c]) => c === command).length >= times);
+/** Starts what the dialog for a new agent says, until that is done or has failed. */
+const start = async () => { $$("#new-start")[0].click(); await till(() => !$$("#new-start")[0].disabled); };
+/** The user goes on with a session in this window. */
+const goOn = async (i) => { $$(".row .name")[i].click(); await till(() => $$("#side-here")[0].checkVisibility()); $$("#side-here")[0].click(); };
+/** The same, until its terminal is on the screen and has the keys. */
+const bring = async (i) => {
+  const before = $$(".term");
+  await goOn(i);
+  await till(() => { const term = document.activeElement.closest(".term"); return term?.checkVisibility() && !before.includes(term); });
+};
 `;
 const types = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html" };
 const server = http.createServer((request, response) => {
@@ -89,7 +105,7 @@ const profile = mkdtempSync(join(tmpdir(), "bellboard-page-"));
 // Without the flag about occluded windows the page counts as hidden, and draws nothing, from the moment when the
 // computer's display turns off.
 const chrome = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--disable-background-networking", "--disable-backgrounding-occluded-windows", "--window-size=1280,820", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-const late = setTimeout(() => { console.error("no answer from Chrome in time"); chrome.kill(); process.exit(1); }, 600_000);
+const late = setTimeout(() => { console.error("no answer from Chrome in time"); chrome.kill(); process.exit(1); }, 600_000 * slow);
 const address = await new Promise((done) => {
   let text = "";
   chrome.stderr.on("data", (data) => { text += data; const found = /ws:\/\/\S+/.exec(text); if (found) done(found[0]); });
@@ -103,16 +119,19 @@ let sessionId;
 const send = (method, params = {}) => new Promise((done) => { open.set(++count, done); socket.send(JSON.stringify({ id: count, method, params, sessionId })); });
 const { targetId } = await send("Target.createTarget", { url: "about:blank" });
 ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
+// The page has the focus, whatever else has it on this computer. Without this one key that leads into the toolbar of
+// Chrome takes the focus from every scene after it: a field is chosen then, but xterm does not hear of it.
+await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+if (slow > 1) await send("Emulation.setCPUThrottlingRate", { rate: slow });
 
 const run = async (code) => {
   const { result, exceptionDetails } = await send("Runtime.evaluate", { expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true });
   if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
   return result.value;
 };
-/** For what takes the page a moment: a check that is made again until it holds. How long that takes
- *  depends on the computer, so the limit is far more than it needs. */
+/** For what takes the page a moment: a check that is made again until it holds. */
 const until = async (check) => {
-  for (const end = Date.now() + 8000; ; await new Promise((done) => setTimeout(done, 50))) {
+  for (const end = Date.now() + patience; ; await new Promise((done) => setTimeout(done, 50))) {
     try { return await check(); } catch (error) { if (Date.now() > end) throw error; }
   }
 };
@@ -190,16 +209,16 @@ try {
   await scene("a session that arrives does not take over what is being typed", async () => {
     await run(`push({ id: "T", job: "t" }, { id: "S" }); await bring(0); push({ id: "T", job: "t", terminal: 1 }, { id: "S" });
       replies.open_here = () => new Promise((done) => { window.finish = () => done(2); });
-      await bring(1); $$("#confirm-yes")[0].click(); await wait(100); $$(".row .name")[0].click()`);
+      await goOn(1); $$("#confirm-yes")[0].click(); await till(() => window.finish); $$(".row .name")[0].click()`);
     await terminalHasKeys();
     await press("ab");
-    await run(`finish(); await wait(200)`);
+    await run(`finish(); await till(() => $$("#side-tabs [role=tab]").length === 2); await wait(200)`);
     await press("cd");
     assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), [[1, "a"], [1, "b"], [1, "c"], [1, "d"]]);
   });
 
   await scene("typing in the search is not typed to an agent", async () => {
-    await run(`push({ id: "A", job: "a" }); replies.open_here = () => new Promise((done) => { window.finish = () => done(1); }); await bring(0); $$("#search")[0].focus(); finish(); await wait(200)`);
+    await run(`push({ id: "A", job: "a" }); replies.open_here = () => new Promise((done) => { window.finish = () => done(1); }); await goOn(0); $$("#search")[0].focus(); finish(); await wait(200)`);
     await press("xy");
     assert.deepEqual(await called("terminal_type"), []);
     assert.equal(await run(`return $$("#search")[0].value`), "xy");
@@ -214,11 +233,11 @@ try {
   });
 
   await scene("stopping is never removing, and a terminal decides whose view it is", async () => {
-    await run(`push({ id: "D", job: "d", kind: "background", status: "unknown", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await wait(50);
-      push({ id: "D", job: "d", kind: "background", status: "blocked", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click()`);
+    await run(`push({ id: "D", job: "d", kind: "background", status: "unknown", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await asked("stop");
+      push({ id: "D", job: "d", kind: "background", status: "blocked", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await asked("stop", 2)`);
     assert.deepEqual((await called("stop")).map((c) => c.remove), [false, true]);
     // After /clear the terminal runs N, and O goes on in another window.
-    await run(`push({ id: "O", job: "o" }); await bring(0); push({ id: "O" }, { id: "N", terminal: 1 }); await wait(50); $$("#side-stop")[0].click(); await wait(50); $$("#confirm-yes")[0].click()`);
+    await run(`push({ id: "O", job: "o" }); await bring(0); push({ id: "O" }, { id: "N", terminal: 1 }); await wait(50); $$("#side-stop")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await asked("stop", 3)`);
     assert.equal((await called("stop")).at(-1).key, "claude:N");
   });
 
@@ -291,7 +310,7 @@ try {
   });
 
   await scene("closing the window asks once and remembers", async () => {
-    await run(`push({ id: "a" }); on["close-asked"]({ payload: "ask" }); await wait(50); $$("#closing [value=stay]")[0].click(); await wait(100)`);
+    await run(`push({ id: "a" }); on["close-asked"]({ payload: "ask" }); await wait(50); $$("#closing [value=stay]")[0].click(); await asked("hide")`);
     assert.equal((await called("hide")).length, 1);
     assert.deepEqual(await called("set_settings"), [{ patch: { onClose: "stay" } }]);
     await run(`on["close-asked"]({ payload: "ask" }); await wait(50); $$("#closing [value='']")[0].click(); await wait(100)`);
@@ -301,7 +320,7 @@ try {
   await scene("the phone is a choice for each new agent", async () => {
     await run(`push({ id: "a" }); $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"; $$("#phone")[0].click(); await wait(50)`);
     assert.match(await run(`return $$("#phone-hint")[0].textContent`), /stored on Anthropic's servers/);
-    await run(`$$("#new-start")[0].click(); await wait(200); $$("[data-new]")[0].click(); await wait(50)`);
+    await run(`await start(); $$("[data-new]")[0].click(); await wait(50)`);
     assert.deepEqual((await called("open_here")).map((c) => c.what.new.phone), [true]);
     assert.equal(await run(`return $$("#phone")[0].checked`), false);
     assert.equal(await run(`$$(".tool input")[1].click(); await wait(50); return $$("#phone-check")[0].hidden`), true, "Codex has its own way");
@@ -332,8 +351,8 @@ try {
     await click("#phone");
     assert.deepEqual(await box(), [true, false, true, ""]);
     const starts = async (phone, why) => {
-      await run(`calls.length = 0; $$("#new-start")[0].click()`);
-      await until(async () => assert.deepEqual((await called("open_here")).map((c) => c.what.new.phone), [phone], why));
+      await run(`calls.length = 0; await start()`);
+      assert.deepEqual((await called("open_here")).map((c) => c.what.new.phone), [phone], why);
       await run(`$$("[data-new]")[0].click()`);
     };
     await starts(false, "it is off for this one");
@@ -367,15 +386,12 @@ try {
         if (slides) assert.deepEqual(line, [0, true], where);
         else assert.deepEqual([Math.round(apart), line[1]], [Math.round(between), false], where);
         if (height > 600) { await click("#new-cancel"); continue; }
-        // And what is above them can be reached, with the keyboard too. Behind Open it begins again.
+        // And what is above them can be reached, with the keyboard too: down to Open, and up to the tools. No further:
+        // the next one would lead out of the page, into the toolbar of Chrome.
         const reached = [];
-        for (let i = 0; i < 40 && reached.at(-1)?.[0] !== "new-start"; i++) {
-          await strike("Tab", 9);
+        for (const [to, modifiers] of [["new-start", 0], ["claude", 8]]) for (let i = 0; i < 40 && reached.at(-1)?.[0] !== to; i++) {
+          await strike("Tab", 9, modifiers);
           reached.push(await run(`${sees} const node = document.activeElement; return [node.id || node.value || node.title, sees(node)]`));
-        }
-        for (let i = 0; i < 40 && reached.at(-1)?.[0] !== "folder"; i++) {
-          await strike("Tab", 9);
-          reached.push(await run(`${sees} const node = document.activeElement; return [node.id || node.value || node.title || "none", node === document.body || sees(node)]`));
         }
         for (let i = 0; i <= more.length; i++) {
           await run(`$$("#tools input:checked")[0].focus()`);
@@ -770,7 +786,7 @@ try {
   });
 
   await scene("a terminal that opens does not take the keys from Settings", async () => {
-    await run(`push({ id: "T", job: "t" }); replies.open_here = () => new Promise((done) => { window.finish = () => done(1); }); await bring(0); on["settings-asked"]({ payload: null }); await wait(50); document.activeElement.blur(); finish(); await wait(200)`); // on a Mac a click on a button leaves the focus nowhere
+    await run(`push({ id: "T", job: "t" }); replies.open_here = () => new Promise((done) => { window.finish = () => done(1); }); await goOn(0); on["settings-asked"]({ payload: null }); await wait(50); document.activeElement.blur(); finish(); await wait(200)`); // on a Mac a click on a button leaves the focus nowhere
     await strike("Escape", 27);
     assert.deepEqual([await called("terminal_type"), await run(`return $$("#settings")[0].hidden`)], [[], true]);
   });
@@ -808,12 +824,12 @@ try {
   await scene("a new agent with a new account", async () => {
     await run(`${accounts} push(); $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"; $$("#tools input")[0].click(); await wait(20)`);
     assert.deepEqual(await run(`return [$$("#account")[0].value, $$("#account option").map((o) => o.textContent), $$("#account-name")[0].hidden]`), ["", ["usual account", "work (<b>me@example.com</b>)", "Add another account…"], true]);
-    await run(`const a = $$("#account")[0]; a.value = "+"; a.dispatchEvent(new Event("change")); $$("#account-name")[0].value = "a b"; replies.add_account = () => Promise.reject("accountName"); $$("#new-start")[0].click(); await wait(100)`);
+    await run(`const a = $$("#account")[0]; a.value = "+"; a.dispatchEvent(new Event("change")); $$("#account-name")[0].value = "a b"; replies.add_account = () => Promise.reject("accountName"); await start()`);
     assert.match(await run(`return $$("#new-error")[0].textContent`), /letters/);
     assert.deepEqual(await called("open_here"), [], "nothing is opened with the wrong account");
-    await run(`replies.add_account = async () => "lab"; $$("#account-name")[0].value = "lab"; $$("#new-start")[0].click(); await wait(200)`);
+    await run(`replies.add_account = async () => "lab"; $$("#account-name")[0].value = "lab"; await start()`);
     assert.equal((await called("open_here"))[0].what.new.account, "lab");
-    await run(`$$("[data-new]")[0].click(); await wait(50); $$("#tools input")[1].click(); await wait(20); $$("#new-start")[0].click(); await wait(200)`);
+    await run(`$$("[data-new]")[0].click(); await wait(50); $$("#tools input")[1].click(); await wait(20); await start()`);
     assert.equal((await called("open_here"))[1].what.new.account, "", "each tool has its own");
   });
 
@@ -824,11 +840,12 @@ try {
     await click('#confirm button[value=""]');
     assert.deepEqual(await called("open_here"), [], "Cancel means no");
     // The old one ends while the new one is on its way.
-    await run(`replies.open_here = () => new Promise((done) => { window.finish = () => done(2); }); choose("work"); await wait(50); $$("#confirm-yes")[0].click(); await wait(100);
-      push({ id: "A", terminal: 1 }); on["terminal-ended"]({ payload: 1 }); push(); await wait(50); finish(); await wait(150);
+    await run(`replies.open_here = () => new Promise((done) => { window.finish = () => done(2); }); choose("work"); await wait(50); $$("#confirm-yes")[0].click(); await till(() => window.finish);
+      push({ id: "A", terminal: 1 }); on["terminal-ended"]({ payload: 1 }); push(); await wait(50); finish(); await till(() => $$(".term")[1].checkVisibility());
       push({ id: "A", key: "claude@work:A", account: "work", terminal: 2 }); await wait(50)`);
     assert.deepEqual((await called("open_here"))[0].what, { continue: { key: "claude:A", account: "work" } });
     assert.deepEqual(await run(`return [$$("#side-tool")[0].textContent, $$("#side-account")[0].value, $$(".row .tag")[0].textContent, $$("#terms > *").filter((n) => !n.hidden).length]`), ["Claude Code · work", "work", "Claude Code · work", 1]);
+    await terminalHasKeys();
     await press("x");
     assert.deepEqual((await called("terminal_type")).at(-1), { id: 2, text: "x" });
     await run(`push({ id: "C", tool: "codex", key: "codex:C" }); await wait(20); $$(".row .name")[0].click(); await wait(50)`);
@@ -917,7 +934,6 @@ try {
   });
 
   await scene("what a tool asked its terminal before is not answered again, and a key is never lost", async () => {
-    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const typed = async () => (await called("terminal_type")).map((c) => c.text);
     await run(`openedByApp(1); show(0, "\\u001b[6n\\u001b[chello"); push({ id: "A", terminal: 1 })`);
     await choose(0);
@@ -935,7 +951,6 @@ try {
     await run(`finish()`);
     await onScreen("ready");
     await until(async () => assert.deepEqual(await typed(), ["x", "\u001b[I"], "it wants to know when it is in front, and it is"));
-    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
   });
 
   await scene("a menu is read and answered from the card also when its terminal is not on the screen", async () => {
@@ -1034,7 +1049,6 @@ try {
   });
 
   await scene("what a tool asks while the page leaves its terminal is answered once", async () => {
-    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const answered = async (expected, why) => {
       await until(async () => assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), expected, why));
       await run(`await wait(300)`);
@@ -1062,7 +1076,7 @@ try {
     await onScreen("one-two");
     await run(`left[2](); left[1]()`);
     await moved(["attach 1"]);
-    await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
+    await until(async () => assert.deepEqual(await run(`const { isLive, terminals } = await import("/term.js"); return [isLive(1), terminals.get(1).told]`), [true, "\u001b[I"], "it is in front again, and has heard it"));
     await run(`calls.length = 0; old[1].onmessage(bytes("-twice\\u001b[6n"))`);
     await answered([], "it came after the page had left");
     await onScreen("one-two");
@@ -1071,11 +1085,12 @@ try {
     // A long piece takes a longer way, and comes after the app has said that the page has left. It is the third.
     await choose(1);
     await until(async () => assert.ok((await attachings()).includes("detach 1")));
-    await run(`await wait(200); calls.length = 0; left[1](3); await wait(100); old[1].onmessage(bytes("-long\\u001b[6n"))`);
+    await answered([[1, "\u001b[O"]], "it is not in front any more");
+    await run(`left[1](3); await wait(100); old[1].onmessage(bytes("-long\\u001b[6n"))`);
     await answered([[1, "\u001b[1;13R"]], "the app had sent it to the page");
+    await until(async () => assert.equal(await run(`return (await import("/term.js")).terminals.get(1).answers`), false, "the page has heard all that was sent to it"));
     await run(`old[1].onmessage(bytes("\\u001b[6n"))`);
     await answered([], "there is no fourth");
-    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
   });
 
   await scene("what a tool asks in its first words is answered once its terminal has a number", async () => {
@@ -1087,7 +1102,6 @@ try {
   });
 
   await scene("a tool hears that its terminal is not in front any more, also when the page switches by itself", async () => {
-    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const [front, away] = ["\u001b[I", "\u001b[O"];
     const told = (id) => run(`return calls.filter(([c, args]) => c === "terminal_type" && args.id === ${id}).map(([, { text }]) => text)`);
     const hears = async (id, expected, why) => {
@@ -1116,11 +1130,9 @@ try {
       $$("#search")[0].focus(); calls.length = 0; on["go-to"]({ payload: "claude:D" })`);
     await onScreen("on the screen");
     await hears(4, [away], "the user types in the search");
-    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
   });
 
   await scene("a tool that begins to listen while the page is away hears that its terminal is in front again", async () => {
-    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const last = () => run(`return calls.filter(([c, args]) => c === "terminal_type" && args.id === 1).at(-1)?.[1].text`);
     const focused = () => until(async () => assert.ok(await run(`return document.activeElement === $$(".term")[0].querySelector("textarea")`)));
     await run(`openedByApp(1); openedByApp(2); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
@@ -1141,7 +1153,6 @@ try {
     await run(`finish()`);
     await onScreen("first-second");
     await until(async () => assert.equal(await last(), "\u001b[I", "it is in front"));
-    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
   });
 
   /** Until a terminal has drawn its new size: before that, the page may still bring it to its end. */
@@ -1337,7 +1348,6 @@ try {
   });
 
   await scene("a terminal that the page was too slow for is attached anew, once, and nothing is drawn twice", async () => {
-    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const typed = async () => (await called("terminal_type")).map((c) => c.text);
     // The app has taken the first terminal away from the page. What it wrote since is only in the next picture.
     const behind = `window.old = pages[1]; delete pages[1];`;
@@ -1356,7 +1366,6 @@ try {
     // Nobody sees the second one, and the page does not know the last one.
     await run(`on["terminal-behind"]({ payload: 2 }); on["terminal-behind"]({ payload: 99 })`);
     await moved([], "nothing to do");
-    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
   });
 
   await scene("a terminal that the page was too slow for stands at its end, or where the user was reading", async () => {
@@ -1459,7 +1468,8 @@ try {
     await longOne();
     await late();
     await turn(-600);
-    const before = await until(async () => { const now = await place(); assert.ok(now.up > 0, "it is scrolled"); return now; });
+    // The row and the number of a line are the same here.
+    const before = await until(async () => { const now = await place(); assert.ok(now.up > 0 && now.text.startsWith(`line ${now.line}line`), "it is scrolled, and that is drawn"); return now; });
     await run(`comes()`);
     await atRest(1);
     await until(async () => assert.deepEqual(await place(), before));
@@ -1529,7 +1539,6 @@ try {
   });
 
   await scene("a tool that begins to listen while the page is given up hears that its terminal is in front", async () => {
-    await send("Emulation.setFocusEmulationEnabled", { enabled: true });
     const heard = () => run(`return calls.filter(([c]) => c === "terminal_type").map(([, { text }]) => text)`);
     await run(`openedByApp(1); push({ id: "A", terminal: 1 })`);
     await choose(0);
@@ -1543,7 +1552,6 @@ try {
     await run(`show(0, "\\u001b[?1004h-second"); calls.length = 0; comes()`);
     await onScreen("first-second");
     await until(async () => assert.deepEqual(await heard(), ["\u001b[I"], "it is in front"));
-    await send("Emulation.setFocusEmulationEnabled", { enabled: false });
   });
 
   // Which of the page's next calls of `write` are refused. The third one asks whether all is drawn, and is made
@@ -2335,7 +2343,7 @@ try {
     assert.ok(await run(`return document.activeElement.matches("${ended}")`), `Shift and Tab led to ${stops.join(", ")}`);
     await click(ended);
     await until(async () => assert.equal(await focused(), "terminal"));
-    // Not pressed: forward it leads into the toolbar of Chrome, and the scenes after this one would have no focus.
+    // Not pressed: forward it leads out of the page, into the toolbar of Chrome.
     assert.equal(await run(`return document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", keyCode: 9, bubbles: true, cancelable: true }))`), true, "nor does it hold the way forward");
     await click(`${ended} + button`);
     assert.deepEqual(await called("terminal_close"), [{ id: 1 }], "the app forgets it too");
@@ -2654,7 +2662,8 @@ try {
     assert.deepEqual(await turns(), ["0s", "0s"], "nor do a switch and an arrow turn slowly");
     await motion("no-preference");
     // Programs can ask for a cursor that blinks, in two ways.
-    await run(`push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus(); show(0, "\\u001b[?12h\\u001b[1 qhello")`);
+    // xterm draws a cursor only in a terminal that has had the keys, which `bring` waits for.
+    await run(`push({ id: "A", job: "a" }); await bring(0); show(0, "\\u001b[?12h\\u001b[1 qhello")`);
     await until(async () => assert.deepEqual(await run(`return [$$(".xterm-rows")[0].textContent.includes("hello"), $$(".xterm-cursor").length]`), [true, 1], "the terminal has drawn what came"));
     assert.deepEqual(await moves(), [], "nor a cursor");
   });
