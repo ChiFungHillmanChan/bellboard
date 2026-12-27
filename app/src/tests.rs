@@ -128,9 +128,12 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 	typed=$typed$piece
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
 	line=$(printf '%s' "${typed%"$enter"}" | sed "s/$esc\[20[01]~//g")
-	case "$typed" in *"$enter") [ -z "$above" ] && printf '%s\n' "${line% }" >> sent; typed= line= above= below=; draw; continue ;; esac
+	case "$typed" in *"$enter") [ -z "$above" ] && printf '%s\n' "${line% }" >> sent; typed= line= above= below=
+		case "$PWD" in */queues) says working ;; esac
+		draw; continue ;; esac
 	above=
 	case "$PWD$line" in
+	*/queues?*) [ -e sent ] && below='tab to queue message' ;;
 	*/files?*) case "${line##* }" in @*) above=notes.txt ;; esac ;;
 	*/always?*) above=notes.txt ;;
 	*/begins?*) below='tab to queue message' ;;
@@ -2041,6 +2044,28 @@ fn agents_in_a_terminal_here_that_are_idle_for_long_are_listed_and_none_is_close
     let mut lists = std::iter::from_fn(|| told.recv_timeout(SLOW_REFRESH + Duration::from_secs(30)).ok());
     assert!(lists.any(|list| list.as_array().unwrap().len() == 3 && !list.as_array().unwrap().iter().any(|idle| idle["key"] == json!(one))), "it is off the list");
     assert_eq!(lock(&hub.terminals).open.len(), 6, "and the others go on");
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// The user's message goes first, and the agent works on it when the turn of the other one comes. That is known only
+/// after another look at the board: such a tool says something new under its input when a text is typed then.
+#[test]
+fn a_first_message_behind_another_one_is_sent_to_an_agent_that_works_by_then() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let agent = Agent::new(&window, &place, "claude", "queues", None);
+    let key = agent.key(Lamp::Idle);
+    call(&window, "set_settings", json!({ "patch": { "refreshMs": 5000 } })).unwrap();
+    // Right after a look, so that the next one is the one that the user's message asks for.
+    let looked = || lock(&hub.latest).1.filter(|beat| beat.every_ms == 5000).map(|beat| beat.at);
+    let before = looked();
+    until("the board looks", || looked().filter(|at| Some(*at) != before));
+    lock(&hub.terminals).open.get_mut(&agent.id).unwrap().first = Some(First { text: "first".into(), since: Instant::now() });
+    assert_eq!(agent.say(&key, "mine"), Ok(Value::Null));
+    until("both are sent", || (agent.file("sent").lines().count() == 2).then_some(()));
+    assert_eq!(agent.file("sent"), "mine\nfirst\n");
+    agent.key(Lamp::Working);
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }

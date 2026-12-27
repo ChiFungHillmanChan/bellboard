@@ -1020,10 +1020,11 @@ fn until_seen_twice(mut look: impl FnMut() -> bool) {
 /// the tool asks something, and Enter only when its screen shows exactly this text alone on that line,
 /// and nothing that typing it has opened. `unsent`: the text stands in the terminal, and the user has to
 /// judge. After every other code nothing of it does. `looked`: the board has looked at the sessions just now,
-/// so it need not do it again.
+/// so it need not do it again, unless another message goes first: the agent works on that one then.
 fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static str> {
     let text = message(text)?;
     let saying = hub.saying(id)?;
+    let waits = saying.try_lock().is_err();
     let phone = lock(&saying);
     if phone.is_some_and(|since| since.elapsed() < PHONE_DECIDES) {
         return Err("taken");
@@ -1033,7 +1034,7 @@ fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static s
         return Err("asking");
     }
     // First this, as it can take a while: nothing may wait between the new drawing and the look before typing.
-    if !looked {
+    if !looked || waits {
         hub.look_now(BOARD_LOOKS);
     }
     let drawn = draw_again(hub, id, &text)?;
