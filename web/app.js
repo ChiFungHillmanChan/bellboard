@@ -579,7 +579,7 @@ async function startNow(id) {
   render();
   await invoke("queue_start", { id }).catch((code) => {
     if (code === "gone") return; // it is being opened already
-    trouble = { key: "line", text: `${nameInLine(one)}: ${reason(code)}` };
+    trouble = { key: "line", text: `${nameInLine(one)}: ${code === "failed" ? t("queue.failed") : reason(code)}` };
     render();
   });
 }

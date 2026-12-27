@@ -1835,6 +1835,13 @@ try {
     await run(`replies.queue_start = async () => { throw "noFolder"; }`);
     await button("/w/one", 0);
     await shows(async () => [await said(), await whoWaits()], ["Claude Code, /w/one: Its folder was not found.", ["/w/one", "/w/three"]], "about now, and not in the words of the log");
+    await run(`replies.queue_start = async () => { throw "failed"; }`);
+    await button("/w/one", 0);
+    await shows(said, "Claude Code, /w/one: Its terminal could not be opened.", "what did not work, and not only that something did not");
+    await run(`settings.lang = "zh"; push({ id: "A" })`);
+    await button("/w/one", 0);
+    await shows(said, "Claude Code, /w/one: 未能開啟它的 Terminal。");
+    await run(`settings.lang = "en"; push({ id: "A" })`);
     // The app has begun with it already.
     await run(`replies.queue_start = async () => { throw "gone"; }`);
     await button("/w/one", 0);
