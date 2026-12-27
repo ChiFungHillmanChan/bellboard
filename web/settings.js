@@ -77,19 +77,22 @@ export function drawSettings(next) {
 // ---- what a section is made of. Each of these gives a node with an `update`, which takes the same
 // things again, any of them, and changes only what is different.
 
-/** A sentence in which each command, which is what stands in quotation marks, stays on one line. */
+/** A sentence of the page's own, in which each command, which is what stands in quotation marks, stays on one line. Not
+ *  for a text with something from outside in it: a folder can have such marks in its name too. */
 function say(node, text) {
   if (node.textContent === text) return;
   node.replaceChildren(...text.split(/(“.+?”|「.+?」)/).map((part, i) => (i % 2 ? el("span", "command", part) : part)));
 }
 
-/** One setting: its name and one plain sentence on the left, its control, if it has one, on the right. */
+/** One setting: its name and one plain sentence on the left, its control, if it has one, on the right. `facts`: in place
+ *  of `hint`, for what comes from outside. */
 export function row(props) {
   const [name, sentence, place] = [el("b"), el("p", "small"), el("div", "control")];
   const node = el("div", "pref", el("div", "", name, sentence), place);
-  node.update = ({ label, hint, control }) => {
+  node.update = ({ label, hint, facts, control }) => {
     if (label !== undefined) put(name, label);
     if (hint !== undefined) say(sentence, hint);
+    if (facts !== undefined) put(sentence, facts);
     if (control && control !== node.control) place.replaceChildren(node.control = control);
     // For who cannot see that they stand side by side.
     if (node.control?.getAttribute("role") === "group") node.control.setAttribute("aria-label", name.textContent);

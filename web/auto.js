@@ -53,8 +53,8 @@ function drawIdle(node, ctx) {
     now.closeIdle(key);
   }) }), (line, { key, since, mb, runs }) => {
     const s = find(key);
-    const hint = [toolOf(s), apart(s).folder, t("idle.for", whole(span(Date.now() - since))), whole(memory(mb)), runs.length && t("idle.runs", ...few(runs, 2))];
-    line.update({ label: nameOf(s), hint: hint.filter(Boolean).join(" · ") });
+    const facts = [toolOf(s), apart(s).folder, t("idle.for", whole(span(Date.now() - since))), whole(memory(mb)), runs.length && t("idle.runs", ...few(runs, 2))];
+    line.update({ label: nameOf(s), facts: facts.filter(Boolean).join(" · ") });
     line.querySelector("b").title = s.cwd;
     put(line.control, t("shut"));
     line.control.setAttribute("aria-label", t("tabs.close", fullName(s)));

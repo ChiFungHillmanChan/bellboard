@@ -1200,6 +1200,47 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
+  await scene("a folder or a program with quotation marks in its name leaves every Close button in its place", async () => {
+    const marked = [`「${"資料夾".repeat(20)}」`, `“${"folder".repeat(20)}”`];
+    await run(`${resting} openedByApp(1); openedByApp(2); openedByApp(3); openedByApp(9);
+      replies.activity = async () => ${JSON.stringify(marked)}.map((name) => ({ at: Date.now(), kind: "unsent", name, tool: "claude", folder: "/w/" + name, why: name }));
+      on["first-unsent"]({ payload: { key: null, id: 99, why: "asking" } });
+      window.named = (folder, runs) => { rest(["1", 90, 900, { name: "", cwd: "/w/" + folder + "/shop" }], ["2", 80, 640, { name: "", cwd: "/w/shop" }], ["three", 70, 300, { runs: [runs, "git"] }]); board({ id: "beside", terminal: 9 }); };
+      named("old", "node"); ${automation}`);
+    /** Of each Close: how far it is from the right end of the lines, how wide it is, and whether it can be seen in full. */
+    const buttons = () => run(`const body = $$("#settings-body")[0], end = body.getBoundingClientRect().left + body.clientWidth, right = $$("#idle-list .rows")[0].getBoundingClientRect().right;
+      return $$("#idle-list button").map((n) => { const r = n.getBoundingClientRect(); return [Math.round(right - r.right), Math.round(r.width), r.right <= end && n.scrollWidth <= n.clientWidth]; })`);
+    const wide = (...what) => run(`return ${JSON.stringify(what)}.filter((what) => $$(what).some((n) => n.scrollWidth > n.clientWidth))`);
+    const place = await until(async () => { const all = await buttons(); assert.equal(all.length, 3); return all; });
+    assert.ok(place.every(([, , whole]) => whole));
+    for (const beside of [false, true]) {
+      if (beside) await run(`$$("#settings-done")[0].click(); $$(".row .name").find((n) => n.textContent === "beside").click(); await till(() => $$("#side-name")[0].checkVisibility()); ${automation}`);
+      for (const width of [560, 861, 1280]) {
+        await resize(width);
+        for (const name of marked) for (const [folder, program] of [[name, "node"], ["old", name]]) {
+          await run(`named("${folder}", "${program}")`);
+          const where = `${width}, ${beside ? "beside an agent" : "alone"}, ${program === name ? "a program" : "a folder"}: ${name.slice(0, 4)}`;
+          await until(async () => assert.ok((await idleList()).some(([, line]) => line.includes(name)), `the line has the name: ${where}`));
+          await shows(buttons, place, where);
+          assert.deepEqual(await wide("#settings-body", "#idle-list .rows", "#did .rows"), [], where);
+        }
+      }
+    }
+    // The question has these names too.
+    await resize(560);
+    for (const name of marked) {
+      await run(`named("${name}", "${name}")`);
+      for (const [i, title] of [`Close "shop · /w/${name}/shop"?`, , 'Close "three"?'].entries()) if (title) {
+        await until(async () => assert.ok((await idleList())[i][1].includes(name)));
+        await closeOf(i);
+        await question(title);
+        await shows(() => wide("#confirm", "#confirm-h", "#confirm-text"), [], title);
+        await decide(false);
+      }
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await scene("who closes one idle agent after the other with the keyboard goes on from the next line", async () => {
     await run(`${resting} for (let id = 1; id <= 5; id++) openedByApp(id);
       rest(["a", 90, 900], ["b", 80, 640], ["c", 70, 300], ["d", 60, 300], ["e", 50, 300]);
