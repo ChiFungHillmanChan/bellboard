@@ -1,7 +1,7 @@
 //! The app's own commands, called the way the page calls them, with a stand-in for `claude`.
 
 use super::*;
-use bellboard_core::types::{AccountInfo, Subagent};
+use bellboard_core::types::{AccountInfo, Status, Subagent};
 use bellboard_core::usage::Limit;
 use serde_json::json;
 use std::fs;
@@ -155,6 +155,20 @@ while :; do
 	dd bs=4096 count=1 2>/dev/null >> heard
 	[ -e ask ] && mv ask asked && cat asked
 done
+"#;
+
+/// Says at once what the name of its folder says, "busy" or "asks", or else that it is idle, and stays like that. It
+/// waits without another program, except in a folder with the name "command": there it runs one in a shell, and that
+/// one holds 64 MB.
+const RESTING_STAND_IN: &str = r#"#!/bin/sh
+case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
+case "$PWD" in */busy) status=busy ;; */asks) status=waiting ;; *) status=idle ;; esac
+case "$0" in
+*codex) printf '\033]7501;state=%s:app=codex\033\\' "$status" ;;
+*) echo "{\"pid\":$$,\"sessionId\":\"s$$\",\"cwd\":\"$PWD\",\"status\":\"$status\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" ;;
+esac
+case "$PWD" in */command) sh -c 'dd if=/dev/zero bs=67108864 count=1 2>/dev/null | sleep 120; true' & ;; esac
+while read -r _; do :; done
 "#;
 
 /// Which programs are started, and in which folders they look, is in the environment. That is one for
@@ -1900,6 +1914,15 @@ fn the_first_message_waits_until_the_agent_does() {
         assert_eq!(later.file("keys"), "idle now: \x1b[200~  hello\nthere \x1b[201~\r", "{tool}");
     }
     let next = || unsent.recv_timeout(Duration::from_secs(30)).expect("the page is told");
+    // What stands in the log: it is there when the page hears that a message was not sent.
+    let log = || call(&window, "activity", json!({})).unwrap();
+    let entry = |agent: &Agent, why: &str| json!({ "kind": "unsent", "name": "", "tool": "codex", "folder": agent.folder, "why": why });
+    let without_time = |log: Value| log.as_array().unwrap().iter().cloned().map(|mut one| {
+        let at = one.as_object_mut().unwrap().remove("at").unwrap().as_i64().unwrap();
+        assert!((now_ms() - at).abs() < 600_000, "{at}");
+        one
+    }).collect::<Vec<_>>();
+    assert_eq!(log(), json!([]));
     // Idle, it says, and shows a list where Enter would install something. The user takes it away in one
     // of them.
     let [newer, opens] = ["newer", "opens"].map(|name| new("codex", name, "3 tests"));
@@ -1910,8 +1933,11 @@ fn the_first_message_waits_until_the_agent_does() {
     until("it is sent after all", || (opens.file("sent") == "3 tests\n").then_some(()));
     assert_eq!(opens.file("keys"), "\x1b[200~3 tests \x1b[201~\r");
     assert_eq!(next(), json!({ "key": busy.key(Lamp::Working), "id": busy.id, "why": "notIdle" }));
+    assert_eq!(without_time(log()).last(), Some(&entry(&busy, "notIdle")));
     assert_eq!(busy.keys(), "", "never typed blind");
     assert_eq!(next(), json!({ "key": newer.key(Lamp::Idle), "id": newer.id, "why": "asking" }), "only after all the time");
+    assert_eq!(without_time(log()), [entry(&newer, "asking"), entry(&busy, "notIdle")], "one for each, and none for those that were sent");
+    assert_eq!(json!(Activities::open(place.base.join("data/activity.json")).list()), log(), "it is in the app's own folder");
     assert_eq!(newer.keys(), "");
     assert_eq!(lock(&hub.terminals).open.len(), 5, "all of them stay open");
 
@@ -1921,6 +1947,95 @@ fn the_first_message_waits_until_the_agent_does() {
     let id = open(" \n").unwrap().as_u64().unwrap() as u32;
     assert!(lock(&hub.terminals).open[&id].first.is_none(), "an empty box is no message");
     assert!(unsent.try_recv().is_err());
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// An agent in another terminal app. It ends with the test, however that ends.
+struct Outside(std::process::Child);
+
+impl Drop for Outside {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The computer that runs this can have other agents that are idle, and those are on no list of the app either.
+#[test]
+fn agents_in_a_terminal_here_that_are_idle_for_long_are_listed_and_none_is_closed() {
+    let place = place(RESTING_STAND_IN);
+    fs::write(place.base.join("bin/codex"), RESTING_STAND_IN).unwrap();
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    let (send, told) = channel();
+    app.listen_any("auto", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap()["idle"].clone())));
+    let list = || call(&window, "get_auto", json!({})).unwrap()["idle"].clone();
+    let now = || {
+        auto::look(app.handle());
+        list()
+    };
+    assert_eq!(now(), json!([]));
+
+    // None of these is for the list, and each is what it is for longer than the others.
+    let others = ["busy", "asks"].map(|name| Agent::new(&window, &place, "claude", name, None));
+    others[0].key(Lamp::Working);
+    others[1].key(Lamp::Waiting);
+    let outside = Outside(std::process::Command::new("/bin/sleep").arg("120").spawn().unwrap());
+    let status = json!({ "pid": outside.0.id(), "sessionId": "outside", "cwd": place.base, "status": "idle" });
+    fs::write(place.base.join(format!("config/sessions/{}.json", outside.0.id())), status.to_string()).unwrap();
+    until("the one in another terminal app is on the board", || hub.session("claude:outside").filter(|s| s.lamp() == Lamp::Idle));
+    let plain = |name: &str| {
+        let folder = place.base.join("work").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        call(&window, "open_here", json!({ "what": { "shell": { "folder": folder } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap().as_u64().unwrap() as u32
+    };
+    let shell = plain("shell");
+    until("a plain terminal is on the board", || hub.session(&format!("shell:{shell}")));
+
+    let agents = [("claude", "one"), ("claude", "command"), ("codex", "two")].map(|(tool, name)| Agent::new(&window, &place, tool, name, None));
+    let by_hand = plain("by-hand");
+    call(&window, "terminal_type", json!({ "id": by_hand, "text": format!("CLAUDE_CONFIG_DIR='{0}/config' '{0}/claude'\n", place.base.display()) })).unwrap();
+    let by_hand = until("one that was started by hand", || hub.session_in(by_hand).filter(|s| s.lamp() == Lamp::Idle));
+    let [one, command, two] = agents.each_ref().map(|agent| agent.key(Lamp::Idle));
+
+    // To the millisecond, and only as the tool itself says.
+    let s = hub.session(&one).unwrap();
+    let (since, pid) = (s.since.unwrap(), s.pid.unwrap());
+    let long = |s: &Session| auto::idle_long(s, since + auto::IDLE_LONG);
+    assert_eq!((auto::idle_long(&s, since + auto::IDLE_LONG - 1), long(&s)), (None, Some((since, pid))));
+    for status in [Status::Busy, Status::Shell, Status::Waiting, Status::Blocked, Status::Open, Status::Unknown] {
+        assert_eq!(long(&Session { status, ..s.clone() }), None, "{status:?}");
+    }
+    let not = [Session { terminal: None, ..s.clone() }, Session { since: None, ..s.clone() }, Session { pid: None, ..s.clone() }, Session { subagent_running: 1, ..s.clone() }];
+    assert_eq!(not.each_ref().map(long), [None; 4], "elsewhere, for nobody knows how long, without a program, and with subagents at work");
+
+    let big = |one: &Value| one["mb"].as_u64().unwrap() >= 60;
+    let listed = until("all of them are listed", || Some(now()).filter(|list| list.as_array().unwrap().len() >= 4 && list.as_array().unwrap().iter().any(big)));
+    let listed = listed.as_array().unwrap();
+    let keys: HashSet<&str> = listed.iter().map(|one| one["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, HashSet::from([&*one, &*command, &*two, &*by_hand.key]));
+    assert!(listed.windows(2).all(|two| two[0]["since"].as_i64() <= two[1]["since"].as_i64()), "the longest first: {listed:?}");
+    for idle in listed {
+        let key = idle["key"].as_str().unwrap();
+        assert_eq!(idle["since"], json!(hub.session(key).unwrap().since));
+        assert_eq!((&idle["commands"], big(idle)), (&json!(key == command), key == command), "{idle}");
+    }
+
+    // The page hears of it, but only when something has changed.
+    let mut news = vec![];
+    until("the page has been told all of that", || {
+        news.extend(told.try_iter());
+        (news.last() == Some(&list())).then_some(())
+    });
+    assert!(news.windows(2).all(|two| two[0] != two[1]), "{news:?}");
+    // From here on nobody asks for a look: the app looks by itself. It has closed none, and the user closes one.
+    assert_eq!(lock(&hub.terminals).open.len(), 7);
+    call(&window, "stop", json!({ "key": one, "remove": false, "force": false, "window": false })).unwrap();
+    until("the user has closed one", || hub.session(&one).is_none().then_some(()));
+    let mut lists = std::iter::from_fn(|| told.recv_timeout(SLOW_REFRESH + Duration::from_secs(30)).ok());
+    assert!(lists.any(|list| list.as_array().unwrap().len() == 3 && !list.as_array().unwrap().iter().any(|idle| idle["key"] == json!(one))), "it is off the list");
+    assert_eq!(lock(&hub.terminals).open.len(), 6, "and the others go on");
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }

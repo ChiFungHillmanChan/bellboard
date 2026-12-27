@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use bellboard_core::accounts::{Accounts, Shared};
+use bellboard_core::activity::{Activities, Kind};
 use bellboard_core::attention::{Event, EventKind};
 use bellboard_core::claude::{asks_now, waits_now, ClaudeAccounts};
 use bellboard_core::cli::{login_shell, run_claude_agents, Clis, NOT_INSTALLED};
@@ -42,6 +43,7 @@ mod mac;
 #[cfg(windows)]
 mod win;
 mod accounts;
+mod auto;
 mod tray;
 mod update;
 mod words;
@@ -60,7 +62,7 @@ mod system {
     pub fn withdraw(_: &str) {}
 }
 
-/// `claude agents`, and which tools are installed.
+/// `claude agents`, which tools are installed, and which agents here have been idle for long.
 const SLOW_REFRESH: Duration = Duration::from_secs(30);
 /// For the tools to be found before the first look at the board. That takes some milliseconds, but a folder in PATH
 /// can be on a disk that never answers.
@@ -380,6 +382,11 @@ struct Hub {
     wake: Mutex<Sender<()>>,
     /// Something has happened, so new agents are looked for at the usual pace again.
     stirred: Arc<AtomicBool>,
+    /// What the app did by itself. Its file is written while this is held, so nobody waits for it who holds
+    /// something else, or who draws the window.
+    activities: Mutex<Activities>,
+    /// What `auto` found at its last look.
+    auto: Mutex<auto::Auto>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1083,8 +1090,12 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
     let waiting: Vec<u32> = lock(&hub.terminals).open.iter().filter(|(_, open)| open.first.is_some()).map(|(id, _)| *id).collect();
     for id in waiting {
         let idle = hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Idle);
-        let first = lock(&hub.terminals).open.get_mut(&id).and_then(|open| open.first.take_if(|first| idle || first.since.elapsed() >= FIRST_WAITS));
-        let (Some(first), app) = (first, app.clone()) else { continue };
+        let first = lock(&hub.terminals).open.get_mut(&id).and_then(|open| {
+            let first = open.first.take_if(|first| idle || first.since.elapsed() >= FIRST_WAITS)?;
+            // For the log: the terminal can be gone when it is known how this ends.
+            Some((first, open.tool.clone(), open.folder.to_string_lossy().into_owned()))
+        });
+        let (Some((first, tool, folder)), app) = (first, app.clone()) else { continue };
         std::thread::spawn(move || {
             let hub = app.state::<Hub>();
             let Err(why) = (if idle { say_to(&hub, id, &first.text, true) } else { Err("notIdle") }) else { return };
@@ -1094,7 +1105,10 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
                     return;
                 }
             }
-            let _ = app.emit("first-unsent", Unsent { key: hub.session_in(id).map(|s| s.key), id, why });
+            let (key, name) = hub.session_in(id).map(|s| (s.key, s.name)).unzip();
+            // First this: the page reads the log again when it hears of it.
+            auto::note(&hub, Kind::Unsent, name.unwrap_or_default(), tool, folder, why);
+            let _ = app.emit("first-unsent", Unsent { key, id, why });
         });
     }
 }
@@ -1324,6 +1338,7 @@ fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolI
         std::thread::sleep(SLOW_REFRESH);
         ask_shell();
         look();
+        auto::look(&app);
     }
 }
 
@@ -1506,6 +1521,8 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         menu: Mutex::default(),
         told: Mutex::default(),
         answered: Mutex::default(),
+        activities: Mutex::new(Activities::open(data_dir.join("activity.json"))),
+        auto: Mutex::default(),
     });
     let (searched, first) = channel();
     let handle = app.handle().clone();
@@ -1544,6 +1561,8 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             quit,
             accounts::choose_account,
             accounts::add_account,
+            auto::activity,
+            auto::get_auto,
             update::get_newer,
             update::update_now
         ])
