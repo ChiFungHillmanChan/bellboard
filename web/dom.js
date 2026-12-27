@@ -33,10 +33,32 @@ export function putMeter(node, percent) {
   put(node.lastElementChild, `${Math.round(percent)}%`);
 }
 
+const asking = new Map(); // a dialog, and what gives its last question the answer
+
+/** Gives the last question of a dialog its answer, if it has none yet: what the dialog says of it is gone with the next
+ *  one. Answers false while that question is still open. There is no room for another then. */
+export function settleLast(dialog) {
+  if (dialog.open) return false;
+  asking.get(dialog)?.(); // a promise takes only the first answer, so this can be said again
+  return true;
+}
+
+const whenClosed = ({ currentTarget }) => settleLast(currentTarget);
+
+/** Puts a question with a dialog whose last one is settled. `read`: what the answer is, from the value of the button that
+ *  closed it, or "" when none did. The browser says only with a later frame that a dialog has closed. It can be open
+ *  again by then, and that is no answer to the question that it has now. */
+export function askWith(dialog, read) {
+  dialog.returnValue = "";
+  dialog.addEventListener("close", whenClosed); // always the same function, so there is only one, however often it asks
+  dialog.showModal();
+  return new Promise((done) => asking.set(dialog, () => done(read(dialog.returnValue))));
+}
+
 /** Asks before something that cannot be taken back. Answers null, or whether the box is ticked. */
 export function confirmed({ title, text, yes, check, calm = false }) {
   const dialog = $("confirm");
-  if (dialog.open) return Promise.resolve(null);
+  if (!settleLast(dialog)) return Promise.resolve(null);
   put($("confirm-h"), title);
   put($("confirm-text"), text);
   put($("confirm-yes"), yes);
@@ -45,7 +67,5 @@ export function confirmed({ title, text, yes, check, calm = false }) {
   $("confirm-check").hidden = !check;
   put($("confirm-check").lastElementChild, check ?? "");
   $("confirm-box").checked = true;
-  dialog.returnValue = "";
-  dialog.showModal();
-  return new Promise((done) => dialog.addEventListener("close", () => done(dialog.returnValue === "yes" ? { checked: Boolean(check) && $("confirm-box").checked } : null), { once: true }));
+  return askWith(dialog, (value) => (value === "yes" ? { checked: Boolean(check) && $("confirm-box").checked } : null));
 }

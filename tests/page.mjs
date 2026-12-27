@@ -1307,6 +1307,87 @@ try {
     assert.equal(await at(), "Done");
   });
 
+  // The browser says with its next frame that a dialog has closed. By then the user can be at the next question. Here
+  // that word is held, so each of these orders is exact, however fast this computer is.
+  await scene("each question gets the answer that was given to it, once, whenever the browser says that it has closed", async () => {
+    await send("Emulation.setUserAgentOverride", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel" });
+    await run(`window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`), "the page is there again"));
+    await run(`window.ends = []; window.ended = 0;
+      addEventListener("close", (event) => { if (event.told) return; event.stopImmediatePropagation(); ends.push(event.target); ended++; }, true);
+      /** The browser says it now of the one that closed first. */
+      window.tellOne = () => { const event = new Event("close"); event.told = true; ends.shift().dispatchEvent(event); };`);
+    /** Ends the open question, until the browser would have said so. */
+    const ends = async (act) => {
+      const before = await run(`return ended`);
+      await act();
+      await run(`await till(() => ended === ${before + 1})`);
+    };
+    const presses = (value) => ends(() => run(`$$('dialog[open] button[value="${value}"]')[0].click()`));
+    const idle = (name) => async () => { await closeOf(name); await question(`Close "${name}"?`); };
+    const steps = {
+      A: idle("A"), B: idle("B"), C: idle("C"),
+      quits: async () => { await run(`on["quit-asked"]({ payload: 3 })`); await question("Quit Bellboard and close 3 terminals?"); },
+      closes: async () => { await run(`on["close-asked"]({ payload: "ask" })`); await until(async () => assert.ok(await run(`return $$("#closing")[0].open`))); },
+      yes: () => presses("yes"), no: () => presses(""), quit: () => presses("quit"), stay: () => presses("stay"),
+      escape: () => ends(() => strike("Escape", 27)),
+      told: () => run(`tellOne()`),
+    };
+    /** What the page has asked the app to do since: whom to stop, to quit, or to hide the window. */
+    const done = async () => { await called("stop"); return run(`return calls.flatMap(([c, { key }]) => (c === "stop" ? [key.split(":")[1]] : c === "quit" || c === "hide" ? [c] : [])).join(" ")`); };
+    const play = async (order, expected) => {
+      await run(`calls.length = 0`);
+      for (const step of order.split(" ")) await steps[step]();
+      assert.equal(await done(), expected, order);
+      assert.deepEqual(await run(`return [ends.length, $$("dialog[open]").length]`), [0, 0], `${order}: nothing is left`);
+    };
+
+    // The box in the question is a part of the answer. The next question has it ticked again.
+    await run(`openedByApp(1); openedByApp(2); openedByApp(3); push({ id: "one" }, { id: "two" }); await till(() => $$(".row .end").length === 2)`);
+    const stops = async (i, name) => { await run(`$$(".row .end")[${i}].click()`); await question(`Stop "${name}"?`); return run(`return [$$("#confirm-check")[0].checkVisibility(), $$("#confirm-box")[0].checked]`); };
+    const box = () => run(`$$("#confirm-box")[0].click()`);
+    for (const [first, then] of [[true, false], [false, true]]) {
+      await run(`calls.length = 0`);
+      assert.deepEqual(await stops(0, "one"), [true, true]);
+      if (!first) await box();
+      await steps.yes();
+      assert.deepEqual(await stops(1, "two"), [true, true]);
+      if (!then) await box();
+      await steps.no();
+      await steps.told();
+      await steps.told();
+      assert.deepEqual((await called("stop")).map((c) => [c.key, c.window]), [["claude:one", first]]);
+    }
+
+    await run(`${resting} rest(["A", 90, 900], ["B", 80, 640], ["C", 70, 300]); ${automation}`);
+    for (const [order, expected] of [
+      // One question after the other, as it is on a fast computer.
+      ["A yes told", "A"], ["A no told", ""], ["A escape told", ""], ["A no told A yes told", "A"], ["A no told B yes told", "B"], ["A yes told B no told", "A"],
+      // The second one comes before the browser has said that the first one has closed,
+      ["A no B yes told told", "B"], ["A escape B yes told told", "B"], ["A yes B no told told", "A"], ["A yes B escape told told", "A"], ["A yes B yes told told", "A B"], ["A no B no told told", ""], ["A no A yes told told", "A"],
+      // which it does while the second one is open.
+      ["A no B told yes told", "B"], ["A escape B told yes told", "B"], ["A yes B told no told", "A"], ["A yes B told escape told", "A"], ["A yes B told yes told", "A B"], ["A no B told no told", ""], ["A no A told yes told", "A"],
+      ["A no B yes C no told told told", "B"], ["A yes B no C yes told told told", "A C"], ["A no B no C told yes told told", "C"], ["A yes B told no C told yes told", "A C"],
+      // About other things than the first one.
+      ["A no quits yes told told", "quit"], ["A yes quits told no told", "A"], ["quits no A yes told told", "A"], ["quits yes A told no told", "quit"],
+      // The one about the window that closes has a dialog of its own.
+      ["closes stay told", "hide"], ["closes no told", ""], ["closes no closes quit told told", "quit"], ["closes no closes told quit told", "quit"], ["closes stay closes told no told", "hide"], ["closes stay closes told quit told", "hide quit"], ["closes no A yes told told", "A"], ["A no closes quit told told", "quit"],
+    ]) await play(order, expected);
+    await send("Emulation.setUserAgentOverride", { userAgent: "" });
+  });
+
+  await scene("two questions within one frame: the Cancel to the first is not the yes to the second", async () => {
+    await run(`${resting} openedByApp(1); openedByApp(2); rest(["A", 90, 900], ["B", 80, 640]); ${automation}`);
+    await shows(idleNames, ["A", "B"]);
+    const both = (first, second) => run(`calls.length = 0; const [a, b] = $$("#idle-list button"), press = (value) => $$('#confirm button[value="' + value + '"]')[0].click();
+      await framed(); a.click(); press("${first}"); b.click(); press("${second}"); await framed()`);
+    for (const [first, second, expected] of [["", "yes", ["claude:B"]], ["yes", "", ["claude:A"]], ["yes", "yes", ["claude:A", "claude:B"]], ["", "", []]]) {
+      await both(first, second);
+      assert.deepEqual((await called("stop")).map((c) => c.key), expected, `"${first}", then "${second}"`);
+    }
+  });
+
   await scene("Settings has a log of what Bellboard did by itself, in words", async () => {
     await run(`const at = (days) => { const day = new Date(); day.setHours(9, 5, 0, 0); day.setDate(day.getDate() - days); return day.getTime(); };
       window.entry = (days, kind, more) => ({ at: at(days), kind, name: "fix it", tool: "claude", folder: "/h/shop", why: "", ...more });

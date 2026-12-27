@@ -1,7 +1,7 @@
 import { few, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
-import { $, button, confirmed, createMeter, el, put, putMeter } from "./dom.js";
+import { $, askWith, button, confirmed, createMeter, el, put, putMeter, settleLast } from "./dom.js";
 import { daysAgo, duration, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { keysOf, shortcut } from "./keys.js";
@@ -1008,13 +1008,10 @@ await listen("close-asked", async ({ payload }) => {
   invoke("heard");
   if (payload === "stay") return invoke("hide");
   const dialog = $("closing");
-  if (dialog.open) return;
+  if (!settleLast(dialog)) return;
   const place = t(mac ? "closing.mac" : "closing.windows");
   put($("closing-text"), t("closing.text", place));
-  dialog.returnValue = "";
-  dialog.showModal();
-  await new Promise((done) => dialog.addEventListener("close", done, { once: true }));
-  const choice = dialog.returnValue;
+  const choice = await askWith(dialog, (value) => value);
   if (!choice) return;
   if ($("closing-box").checked) await invoke("set_settings", { patch: { onClose: choice } }).catch(() => {});
   invoke(choice === "stay" ? "hide" : "quit");
