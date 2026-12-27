@@ -127,7 +127,10 @@ jobs:
           for _ in 1 2 3 4 5 6 7 8; do kill -0 $app 2>/dev/null || break; sleep 1; done
           if kill -0 $app 2>/dev/null; then echo "it did not quit"; exit 1; fi
       # No other step draws a terminal in the real window. Without --check, as the limits are for a laptop: this fails
-      # when the window does not show the terminal, does not answer or does not stay open.
+      # when the window does not show the terminal, does not answer or does not stay open. It can also fail without a
+      # fault of the app, and the message says so then: when a process of WebKit ends that another program has started
+      # at the same time, and when the machine is not done with a flood after 150 s. GitHub's Mac has needed 13 to 32 s
+      # to write the long one.
       - name: Flood a terminal in the real window (macOS)
         if: runner.os == 'macOS'
         run: |
