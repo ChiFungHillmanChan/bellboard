@@ -649,6 +649,25 @@ fn a_tool_that_is_found_says_where_it_is_and_what_can_be_done_with_it() {
     assert!(path("crush") == file("bin/crush"));
 }
 
+/// The page shows what the first look brings until something else changes. The search for the tools has a
+/// long way here, so whoever does not wait for it is first.
+#[test]
+fn the_first_look_at_the_board_knows_the_tools() {
+    let place = place(COUNTING_STAND_IN);
+    let nowhere: String = (0..1000).map(|i| format!("{}/nowhere/{i}:", place.base.display())).collect();
+    std::env::set_var("PATH", nowhere + &std::env::var("PATH").unwrap());
+    let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
+    let (send, looks) = channel();
+    app.listen_any("state", move |event| {
+        let _ = send.send(serde_json::from_str::<Value>(event.payload()).unwrap());
+    });
+    start(&mut app).unwrap();
+    let first = looks.recv_timeout(Duration::from_secs(60)).unwrap();
+    let found: Vec<_> = first["tools"].as_array().unwrap().iter().map(|t| (t["id"].as_str().unwrap(), &t["installed"])).collect();
+    assert_eq!(found.len(), TOOLS.len() + 1, "{found:?}");
+    assert!(found.contains(&(CLAUDE, &json!(true))) && found.contains(&(CODEX, &json!(true))), "{found:?}");
+}
+
 #[test]
 fn a_new_agent_is_on_the_phone_when_the_request_says_so_or_else_the_setting() {
     let place = place(CLAUDE_STAND_IN);

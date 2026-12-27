@@ -1482,6 +1482,13 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
         told: Mutex::default(),
         answered: Mutex::default(),
     });
+    {
+        // The first look at the board is shown until something changes, and must not say that there are none.
+        // What only the login shell knows comes later.
+        let hub = app.state::<Hub>();
+        let tools = installed(&hub);
+        *lock(&hub.tools) = tools;
+    }
 
     let handle = app.handle().clone();
     std::thread::spawn(move || look_around(handle));
