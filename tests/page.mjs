@@ -1791,6 +1791,61 @@ try {
     await shows(() => called("queue_remove"), [{ id: 2 }], "once it can have been read, it works");
   });
 
+  await scene("a click gives no other answer than the one it was meant for when what is under the cards goes, and they slide down", async () => {
+    const [push, test] = ["git push --force origin main", "npm test"];
+    await run(`${full}openedByApp(1); openedByApp(2); show(0, "${push}"); show(1, "${test}");
+      window.cards = (others) => push({ id: "A", since: 1, terminal: 1, ...asks("ta", "Bash", "${push}") }, { id: "B", since: 2, terminal: 2, ...asks("tb", "Bash", "${test}") }, ...Array.from({ length: others }, (_, i) => ({ id: "b" + i })));
+      window.allow = (command) => $$(".ask").find((n) => n.querySelector(".request").textContent === command).querySelector(".btn.go");
+      window.apart = () => allow("${test}").getBoundingClientRect().top - allow("${push}").getBoundingClientRect().top`);
+    const waits = `waits(["/w/${"a-folder-with-a-long-name/".repeat(6)}", { first: "go on" }])`;
+    for (const [what, before, change] of [["the one in the line starts", `cards(0); ${waits}`, `news({ queue: [] })`], ["the last rows of the board go", `cards(12)`, `cards(0)`]]) {
+      // The page is scrolled to its end, and that is as far as the cards are apart: so one comes to where the other was.
+      await resize(560, 420);
+      await run(`${before}; await till(() => $$(".ask .btn.go").length === 2)`);
+      await resize(560, await run(`const main = $$("#main")[0]; return Math.round(innerHeight + main.scrollHeight - main.clientHeight - apart())`));
+      await run(`$$("#main")[0].scrollTop = 1e4; await framed(); await wait(700)`);
+      const hit = await run(`const { x, y, width, height } = allow("${test}").getBoundingClientRect();
+        ${change};
+        const node = document.elementFromPoint(x + width / 2, y + height / 2).closest("button");
+        node.click();
+        return [node.textContent, node.closest(".ask").querySelector(".request").textContent]`);
+      assert.deepEqual(hit, ["Allow once", push], `${what}, and another command is under the pointer`);
+      assert.deepEqual(await called("answer"), [], `${what}: nobody has meant that one`);
+    }
+    await run(`await wait(700); allow("${push}").click()`);
+    await shows(() => called("answer"), [{ key: "claude:A", ask: "ta", choice: 1 }], "once it can have been read, it works");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("Enter that is held down starts one of the line, or takes one out, and not all of them", async () => {
+    for (const [i, command] of ["queue_start", "queue_remove"].entries()) {
+      await run(`${full}push({ id: "A" }); waits(["/w/a"], ["/w/b"], ["/w/c"]); replies.${command} = async ({ id }) => news({ queue: now.queue.filter((one) => one.id !== id) })`);
+      await shows(whoWaits, ["/w/a", "/w/b", "/w/c"]);
+      await run(`$$("#queue button")[${i}].focus()`);
+      await pressEnter();
+      await shows(whoWaits, ["/w/b", "/w/c"]);
+      for (let n = 0; n < 4; n++) await pressEnter({ autoRepeat: true });
+      assert.deepEqual([(await called(command)).length, await whoWaits()], [1, ["/w/b", "/w/c"]], command);
+      await pressEnter();
+      await shows(whoWaits, ["/w/c"], "one press more, one more of them");
+    }
+    // Nor does it say yes to the question that it has brought.
+    await run(`waits(["/w/a", { first: "go on" }], ["/w/b"]); calls.length = 0`);
+    await shows(whoWaits, ["/w/a", "/w/b"]);
+    await run(`$$("#queue button")[1].focus()`);
+    await pressEnter();
+    await question('Take "Claude Code, /w/a" out of the line?');
+    for (let n = 0; n < 4; n++) await pressEnter({ autoRepeat: true });
+    assert.deepEqual([await called("queue_remove"), await whoWaits()], [[], ["/w/a", "/w/b"]]);
+    await run(`$$("#confirm")[0].close()`);
+    // The same for the list of idle agents: it has the same buttons.
+    await run(`${resting} push(); ${automation}; rest(["one", 134, 2150], ["two", 12, 640]); replies.stop = async ({ key }) => { idles = idles.filter((one) => one.told.key !== key); tell(); }`);
+    await shows(idleNames, ["one", "two"]);
+    await run(`$$("#idle-list button")[0].focus()`);
+    for (let n = 0; n < 3; n++) await pressEnter({ autoRepeat: true });
+    assert.equal(await run(`return $$("dialog[open]").length`), 0, "a key that came down somewhere else");
+  });
+
   await scene("the line works with the keyboard, and who goes through it goes on from the next one", async () => {
     await run(`${full}push({ id: "A" }); waits(["/w/a"], ["/w/b", { first: "go on" }], ["/w/c"], ["/w/d"]); replies.queue_remove = async ({ id }) => news({ queue: now.queue.filter((one) => one.id !== id) }); replies.queue_start = replies.queue_remove`);
     await shows(whoWaits, ["/w/a", "/w/b", "/w/c", "/w/d"]);

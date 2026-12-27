@@ -282,8 +282,11 @@ const askId = (s) => s.ask?.id ?? (s.says ? `${s.terminal}:${s.says.number}` : u
 // The cards have just moved, so a second click could land on another question.
 const settle = { shown: "", until: 0 };
 const settleLine = { shown: "", until: 0 }; // the same for the agents that wait in the line, which are under the cards
+const hold = (place) => { place.until = performance.now() + 600; };
 /** `now`: all that decides where something stands. */
-const moved = (place, now) => { if (place.shown !== now) Object.assign(place, { shown: now, until: performance.now() + 600 }); };
+const moved = (place, now) => { if (place.shown !== now) { place.shown = now; hold(place); } };
+/** Where each button in there is on the screen. */
+const buttonsAt = (id) => [...$(id).querySelectorAll("button")].map((node) => { const { x, y } = node.getBoundingClientRect(); return `${x} ${y}`; }).join();
 
 /** Sends one answer, and only while the terminal's screen shows what the user has just read: `seen`
  *  says whether it does. The terminal may be one that is not on the page's screen. */
@@ -613,6 +616,7 @@ function showLine(last = false) {
   render();
   const [newest, has] = [$("queue").querySelector(".rows").lastElementChild, document.activeElement];
   ((last && newest) || $("queue")).scrollIntoView({ block: "nearest" });
+  [settle, settleLine].forEach(hold); // that has moved them too
   // What had the keys may be out of sight now.
   if (has === document.body || !has?.getClientRects().length) bar.querySelector("[data-new]").focus();
 }
@@ -637,6 +641,7 @@ function renderIdle() {
 }
 
 function render() {
+  const guarded = [[settle, "asks"], [settleLine, "queue"]].map(([place, id]) => [place, id, buttonsAt(id)]);
   document.documentElement.lang = t("htmlLang");
   for (const node of document.querySelectorAll("[data-t]")) put(node, t(node.dataset.t));
 
@@ -690,10 +695,11 @@ function render() {
   // Who has waited longest comes first, and a new one never pushes the others down.
   const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
   waiting.filter(mayHaveMenu).forEach(readMenu);
-  // All that stands above the cards and moves them when it comes or goes, and the cards themselves.
-  const cards = JSON.stringify([settingsOpen(), notice, $("tool-filter").hidden, $("idle").hidden, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal])]);
+  // All that stands above the cards and moves them when it comes or goes, and the cards themselves. And who is in the line
+  // under them: that starts by itself, and at the end of a scrolled page the cards slide down then.
+  const cards = JSON.stringify([settingsOpen(), notice, $("tool-filter").hidden, $("idle").hidden, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal]), auto.queue.map(({ id }) => id)]);
   moved(settle, cards);
-  moved(settleLine, JSON.stringify([cards, !all.length, !groups.length, auto.queue.map(({ id, why }) => [id, why]), auto.held]));
+  moved(settleLine, JSON.stringify([cards, !all.length, !groups.length, auto.queue.map(({ why }) => why), auto.held]));
   for (const known of [sent, read, reading]) for (const id of known.keys()) if (!all.some((s) => askId(s) === id)) known.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
   renderQueue();
@@ -721,6 +727,8 @@ function render() {
   renderNew();
   renderSettings();
   fitNew();
+  // Whatever else has moved them, such as rows of the board that are gone. While this runs nobody can have scrolled.
+  for (const [place, id, before] of guarded) if (buttonsAt(id) !== before) hold(place);
 }
 
 let told = null; // the language that the menu bar and the notifications use

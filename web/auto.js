@@ -32,11 +32,16 @@ const whole = (text) => text.replaceAll(" ", "\u00a0");
 
 let asked = null; // the button whose question came last, if it had the focus: the dialog has that while it is open
 
-/** A button of a line that can go, and the focus with it. */
-const inList = (cls, run) => button(cls, (event) => {
-  asked = document.activeElement === event.currentTarget ? event.currentTarget : null;
-  run(event);
-});
+/** A button of a line that can go, and the focus with it. An Enter that is still held down does nothing: it would do to
+ *  the next line what was meant for this one, and so to all of them. */
+function inList(cls, run) {
+  const node = button(cls, (event) => {
+    asked = document.activeElement === event.currentTarget ? event.currentTarget : null;
+    run(event);
+  });
+  node.addEventListener("keydown", (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); });
+  return node;
+}
 
 /** Draws a list whose lines have such buttons. When the line that has the focus goes, who takes one after the other with
  *  the keyboard goes on from the same button of the next line that is left, of the one before when there is none, or from
