@@ -1162,6 +1162,17 @@ try {
       assert.equal((await question("It does not respond"))[0], text, `${name}, from the board`);
       await decide(false);
     }
+    // It works again by the second yes. It was asked to end once, so "nothing was done" would not be true.
+    await run(`replies.stop = ({ force }) => Promise.reject(force ? "changed" : "stillRunning"); ${automation}`);
+    for (const [lang, close, still, said] of [["en", 'Close "with"?', "It does not respond", "with: It has begun to work again, so it was not forced to end."], ["zh", "關閉「with」？", "它沒有回應", "with: 它又開始執行了，所以沒有強制結束。"]]) {
+      await run(`settings.lang = "${lang}"; board({ id: "other", job: "x" })`);
+      await closeOf("with");
+      await question(close);
+      await decide(true);
+      await question(still);
+      await decide(true);
+      await shows(() => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), said);
+    }
   });
 
   await scene("of two idle agents with the same name the list and the question say which is which", async () => {

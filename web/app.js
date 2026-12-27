@@ -108,7 +108,7 @@ async function end(what, failed) {
   } catch (error) {
     if (error !== "stillRunning") return not(error);
     if (!(await confirmed({ title: t("confirm.forceH"), text: t("confirm.force", runs), yes: t("confirm.forceYes") }))) return false;
-    return run(true).catch(not);
+    return run(true).catch((error) => not(error === "changed" ? "worksAgain" : error)); // it was asked to end already
   }
 }
 
