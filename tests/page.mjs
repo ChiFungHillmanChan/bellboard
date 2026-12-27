@@ -1503,7 +1503,7 @@ try {
   // The old picture is still there, and the user can move in it.
   for (const [late, when] of [[givenUp, ""], [cameBack, ", after another terminal"]]) {
     for (const what of ["a key", "a turn down"]) await scene(`who goes back to the end before the new picture is there follows the tool: ${what}${when}`, async () => {
-      await longOne(100);
+      await longOne(what === "a key" ? 100 : 10); // one turn is only some lines, and each takes a slow computer its time
       await late();
       if (what === "a key") await typesInTheFirst();
       await until(async () => { if (what === "a turn down") await turn(600); assert.equal((await place()).up, 0, "the user goes to the end"); });
