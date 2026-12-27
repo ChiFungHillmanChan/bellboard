@@ -63,7 +63,7 @@ $("clear").addEventListener("click", () => {
 });
 
 // ---- what can be done with a session
-let trouble = null; // { key, text }: shown in the open view, or at the top. `boxed`: the message box says it too
+let trouble = null; // { key, text }: shown in the open view, or at the top; "settings" above Settings, and only there. `boxed`: the message box says it too
 let past = null; // conversations from before, once they have been asked for
 const find = (key) => sessions().find((s) => s.key === key) ?? past?.find((s) => s.key === key);
 /** What can be done with a tool: "full", "phone" or "accounts" (`ToolInfo` in core/src/types.rs). */
@@ -106,8 +106,8 @@ async function closeIdle(key) {
   if (!one || !s) return;
   // Past has the conversations of the tools that are read in full, and no others.
   if (!(await confirmed({ title: t("confirm.shutH", nameOf(s)), text: t("idle.closing", can(s.tool, "full"), one.commands), yes: t("shut") }))) return;
-  // Said above Settings, where the user looks, also when the panel shows this agent.
-  const failed = (error) => { trouble = { key: "settings", text: `${nameOf(s)}: ${reason(error)}` }; render(); };
+  // Said above Settings while the user is there, also when the panel shows this agent.
+  const failed = (error) => { trouble = { key: settingsOpen() ? "settings" : key, text: `${nameOf(s)}: ${reason(error)}` }; render(); };
   if (!rests(one, find)) return failed("changed"); // it has begun to work since the question came
   trouble = null;
   const place = terminals.get(s.terminal);
@@ -575,7 +575,7 @@ function render() {
   });
 
   const source = state?.source;
-  if (trouble?.boxed && trouble.key === side.current.key) trouble = null;
+  if ((trouble?.boxed && trouble.key === side.current.key) || (trouble?.key === "settings" && !settingsOpen())) trouble = null;
   const notice = failure ?? (trouble && trouble.key !== side.current.key ? trouble.text : null) ?? (source === "none" ? [t("sourceNone"), state.lastError].filter(Boolean).join(" ") : source === "cli" ? t("sourceCli") : "");
   $("notice").hidden = !notice;
   put($("notice"), notice);
@@ -742,6 +742,12 @@ function leaveSettings() {
 }
 $("open-settings").addEventListener("click", () => (settingsOpen() ? leaveSettings() : showSettings()));
 $("settings-done").addEventListener("click", leaveSettings);
+// What went wrong there is over once the user does something else there. Heard before the button itself is.
+$("settings").addEventListener("click", ({ target }) => {
+  if (trouble?.key !== "settings" || !target.closest("button, input")) return;
+  trouble = null;
+  render();
+}, true);
 $("usage").addEventListener("click", () => showSettings("accounts"));
 $("idle").addEventListener("click", () => showSettings("automation"));
 

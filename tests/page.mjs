@@ -998,6 +998,30 @@ try {
     await close("C");
     await click("#confirm-yes");
     assert.deepEqual(await said(), ["C: This tool was not found on this computer.", ""]);
+    // That goes with the next thing that the user does there, or with Settings.
+    await close("C");
+    assert.deepEqual([(await dialog())[0], await said()], ['Close "C"?', [false, ""]]);
+    await click("#confirm-yes");
+    assert.equal((await said())[0], "C: This tool was not found on this computer.");
+    await click("#settings-nav [data-key=phone]");
+    assert.deepEqual(await said(), [false, ""], "another section");
+    await run(automation);
+    await close("C");
+    await click("#confirm-yes");
+    assert.equal((await said())[0], "C: This tool was not found on this computer.");
+    await click("#settings-done");
+    assert.deepEqual(await said(), [false, ""], "it is not on the board");
+    await run(automation);
+    assert.deepEqual(await said(), [false, ""], "nor in Settings later");
+    // It can take seconds to fail. Whoever has left Settings by then sees it beside the agent.
+    await run(`replies.stop = () => new Promise((_, no) => { window.refuse = () => no("notInstalled"); })`);
+    await close("C");
+    await click("#confirm-yes");
+    await until(async () => assert.equal(await run(`return typeof window.refuse`), "function"));
+    await click("#settings-done");
+    await run(`refuse()`);
+    assert.deepEqual(await said(), [false, "C: This tool was not found on this computer."]);
+    await run(automation);
     await run(`on["terminal-ended"]({ payload: 3 }); board()`);
     assert.ok((await strip()).some(([name, state]) => name === "C" && state === "ended"), "it was not closed, so its last words stay");
     // Past has the conversations of three tools only.
