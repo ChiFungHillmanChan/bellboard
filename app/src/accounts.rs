@@ -93,7 +93,7 @@ impl Hub {
     }
 
     fn ask_usage(&self, all: bool) {
-        let programs = lock(&self.programs).clone();
+        let programs = self.programs();
         let mut accounts = lock(&self.shared).clone();
         accounts.extend(self.account(ANTIGRAVITY, ""));
         for account in accounts {

@@ -469,7 +469,12 @@ impl Hub {
 
     fn program(&self, tool: &str) -> Option<PathBuf> {
         let ours = env_path("BELLBOARD_CLAUDE").filter(|_| tool == CLAUDE);
-        ours.or_else(|| lock(&self.programs).find(by_id(tool)?.program))
+        ours.or_else(|| self.programs().find(by_id(tool)?.program))
+    }
+
+    /// A copy: a search can take for ever, and nobody else may have to wait for it.
+    fn programs(&self) -> Programs {
+        lock(&self.programs).clone()
     }
 
     /// What the user typed as a folder. `~` is their home.
@@ -511,7 +516,7 @@ fn launch(hub: State<Hub>, tool: &str, folder: &str, account: Option<&str>) -> R
     let folder = hub.folder(folder)?;
     let program = hub.program(tool).ok_or("notInstalled")?;
     let account = hub.account_for(tool, account)?;
-    let programs = lock(&hub.programs).clone();
+    let programs = hub.programs();
     open_in_terminal(&program, &programs, &folder, &account, &hub.scratch).map_err(|_| "failed")?;
     hub.refresh_now();
     Ok(())
@@ -564,7 +569,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         }
         What::Shell { folder } => {
             let folder = as_reported(&hub.folder(&folder)?);
-            let (program, args) = lock(&hub.programs).shell().ok_or("notInstalled")?;
+            let (program, args) = hub.programs().shell().ok_or("notInstalled")?;
             (SHELL.to_string(), program, folder, args, None, None, false, None)
         }
         What::Continue { key, account } => {
@@ -607,7 +612,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             (s.tool.to_string(), program, folder, words, record, Some(key), ours, Some(account))
         }
     };
-    let programs = lock(&hub.programs).clone();
+    let programs = hub.programs();
     // Held until the terminal is on the list and the page is told, so its end cannot come first.
     let mut terminals = lock(&hub.terminals);
     if hub.leaving.load(Ordering::SeqCst) {
@@ -777,7 +782,7 @@ fn stop(hub: State<Hub>, key: &str, remove: bool, force: bool, window: bool) -> 
     }
     if let Some(job) = &s.job {
         let claude = hub.program(CLAUDE).ok_or("notInstalled")?;
-        let programs = lock(&hub.programs).clone();
+        let programs = hub.programs();
         let account = hub.account(s.tool, &s.account)?;
         background(if remove { Background::Remove } else { Background::Stop }, &claude, &programs, &hub.home, &account, job)?;
         hub.clis.of(&account).refresh();
