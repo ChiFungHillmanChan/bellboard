@@ -112,7 +112,8 @@ async function closeIdle(key) {
   trouble = null;
   const place = terminals.get(s.terminal);
   if (place && !place.plain) place.closing = true;
-  if (!(await end({ key, remove: false, window: false }, failed)) && place) place.closing = false;
+  // The board here can be some seconds old. The app looks once more, before the second yes too.
+  if (!(await end({ key, remove: false, window: false, since: one.since }, failed)) && place) place.closing = false;
 }
 
 const moving = new Set(); // sessions on their way into this window

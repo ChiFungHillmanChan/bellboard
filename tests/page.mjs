@@ -241,7 +241,7 @@ try {
   await scene("stopping is never removing, and a terminal decides whose view it is", async () => {
     await run(`push({ id: "D", job: "d", kind: "background", status: "unknown", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await asked("stop");
       push({ id: "D", job: "d", kind: "background", status: "blocked", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await asked("stop", 2)`);
-    assert.deepEqual((await called("stop")).map((c) => c.remove), [false, true]);
+    assert.deepEqual((await called("stop")).map((c) => [c.remove, "since" in c]), [[false, false], [true, false]], "what the board stops need not be idle");
     // After /clear the terminal runs N, and O goes on in another window.
     await run(`push({ id: "O", job: "o" }); await bring(0); push({ id: "O" }, { id: "N", terminal: 1 }); await wait(50); $$("#side-stop")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await asked("stop", 3)`);
     assert.equal((await called("stop")).at(-1).key, "claude:N");
@@ -968,7 +968,9 @@ try {
     assert.deepEqual(await called("stop"), [], "Cancel means no");
     await close("A");
     await click("#confirm-yes");
-    assert.deepEqual(await called("stop"), [{ key: "claude:A", remove: false, force: false, window: false }]);
+    // With the moment since which it was idle, so that the app can see for itself that it still is.
+    const [sinceA, sinceB] = await run(`return idles.map((one) => one.told.since)`);
+    assert.deepEqual(await called("stop"), [{ key: "claude:A", remove: false, force: false, window: false, since: sinceA }]);
     await run(`on["terminal-ended"]({ payload: 1 }); idles.shift(); tell(); board()`);
     assert.deepEqual([await strip(), await settingsAt()], [[["B", "idle"], ["C", "idle"]], [true, "automation"]], "its terminal goes with it, and Settings stays");
     // This one runs in the user's own shell, and does not end by itself.
@@ -978,7 +980,7 @@ try {
     await click("#confirm-yes");
     assert.equal((await dialog())[0], "It does not respond");
     await click("#confirm-yes");
-    assert.deepEqual((await called("stop")).slice(1).map((c) => [c.key, c.force]), [["claude:B", false], ["claude:B", true]]);
+    assert.deepEqual((await called("stop")).slice(1).map((c) => [c.key, c.force, c.since]), [["claude:B", false, sinceB], ["claude:B", true, sinceB]], "also with the second yes, which can come minutes later");
     await run(`idles.shift(); tell(); board(plain(2)); await wait(50); on["terminal-ended"]({ payload: 2 }); board()`);
     assert.deepEqual((await strip()).map(([, state]) => state).sort(), ["ended", "idle"], "the shell was not closed: what it says at its own end can be read");
     // C is in the panel. What went wrong is still said over Settings, where the user looks.
@@ -986,7 +988,13 @@ try {
     await run(`idles[0].seen.status = "busy"; board()`);
     await click("#confirm-yes");
     assert.deepEqual([(await called("stop")).length, await said()], [3, ["C: Its state has just changed, so nothing was done. Please look again.", ""]], "it has begun to work since the question came");
-    await run(`idles[0].seen.status = "idle"; board(); replies.stop = () => Promise.reject("notInstalled")`);
+    // The page has not seen that, and the app has.
+    await run(`idles[0].seen.status = "idle"; board(); replies.stop = () => Promise.reject("changed")`);
+    await close("C");
+    await click("#confirm-yes");
+    assert.deepEqual([(await called("stop")).length, await said()], [4, ["C: Its state has just changed, so nothing was done. Please look again.", ""]]);
+    assert.ok((await strip()).some(([name, state]) => name === "C" && state === "idle"), "its terminal is still there");
+    await run(`replies.stop = () => Promise.reject("notInstalled")`);
     await close("C");
     await click("#confirm-yes");
     assert.deepEqual(await said(), ["C: This tool was not found on this computer.", ""]);
