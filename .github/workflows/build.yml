@@ -126,6 +126,14 @@ jobs:
           osascript -e 'tell application id "com.hillmanchan.bellboard" to quit'
           for _ in 1 2 3 4 5 6 7 8; do kill -0 $app 2>/dev/null || break; sleep 1; done
           if kill -0 $app 2>/dev/null; then echo "it did not quit"; exit 1; fi
+      # No other step draws a terminal in the real window. Without --check, as the limits are for a laptop: this fails
+      # when the window does not show the terminal, does not answer or does not stay open.
+      - name: Flood a terminal in the real window (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app="target/universal-apple-darwin/release/bundle/macos/Bellboard.app/Contents/MacOS/bellboard"
+          node tests/cost.mjs --app "$app" --case flood
+          node tests/cost.mjs --app "$app" --case flood-lines
       - uses: actions/upload-artifact@v4
         if: always()
         with:
