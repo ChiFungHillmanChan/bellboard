@@ -1,6 +1,6 @@
 //! Which processes are alive, which of them are agents, and what this app itself costs.
 
-use crate::tools::{by_program, is_runtime, which_tool, Tool, CLAUDE};
+use crate::tools::{by_program, is_runtime, stem, which_tool, Tool, CLAUDE};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -128,6 +128,66 @@ impl AgentScanner {
         found.sort_by_key(|p| (p.started_at, p.pid));
         found
     }
+}
+
+/// An agent runs its commands in one of these.
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "pwsh", "powershell", "cmd"];
+
+/// Every process on the computer at one moment, with the one that started it. To list them is what costs, so whoever
+/// asks about several agents asks one list.
+pub struct Processes(System);
+
+impl Processes {
+    pub fn now() -> Self {
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        Processes(system)
+    }
+
+    /// What this process has started itself. Windows keeps the number of a parent that has ended, and another program
+    /// can have that number now: one that is newer than its child is not its parent.
+    fn children(&self, pid: Pid) -> impl Iterator<Item = &sysinfo::Process> {
+        let began = self.0.process(pid).map(|p| p.start_time());
+        self.0.processes().values().filter(move |p| p.parent() == Some(pid) && began.is_some_and(|began| began <= p.start_time()))
+    }
+
+    /// This process and everything under it. Empty when it is gone.
+    fn tree(&self, pid: u32) -> Vec<Pid> {
+        let mut found: Vec<Pid> = self.0.process(Pid::from_u32(pid)).map(|p| p.pid()).into_iter().collect();
+        let mut next = 0;
+        while let Some(pid) = found.get(next).copied() {
+            let more: Vec<Pid> = self.children(pid).map(|p| p.pid()).filter(|p| !found.contains(p)).collect();
+            found.extend(more);
+            next += 1;
+        }
+        found
+    }
+
+    /// Whether this agent runs a command now: a shell is right below it, or below its real program, which an npm
+    /// install starts through node.
+    pub fn runs_commands(&self, pid: u32) -> bool {
+        let is_shell = |p: &sysinfo::Process| SHELLS.contains(&stem(&p.name().to_string_lossy().to_lowercase()));
+        let is_agent = |p: &sysinfo::Process| by_program(&p.name().to_string_lossy()).is_some();
+        self.children(Pid::from_u32(pid)).any(|p| is_shell(p) || (is_agent(p) && self.children(p.pid()).any(is_shell)))
+    }
+
+    /// The memory of this process and of everything under it, in MB. What several of them share counts for each.
+    pub fn tree_mb(&mut self, pid: u32) -> u64 {
+        let tree = self.tree(pid);
+        // Only of these: it is one more question to the system for each process.
+        self.0.refresh_processes_specifics(ProcessesToUpdate::Some(&tree), false, ProcessRefreshKind::nothing().with_memory());
+        tree.iter().filter_map(|pid| self.0.process(*pid)).map(|p| p.memory()).sum::<u64>() / 1_048_576
+    }
+}
+
+/// See `Processes::runs_commands`.
+pub fn runs_commands(pid: u32) -> bool {
+    Processes::now().runs_commands(pid)
+}
+
+/// See `Processes::tree_mb`.
+pub fn tree_mb(pid: u32) -> u64 {
+    Processes::now().tree_mb(pid)
 }
 
 /// This process and the ones above it, with their programs, nearest first.
@@ -294,6 +354,98 @@ mod tests {
         assert!(open_files(&[std::process::id()]).contains(&path));
         drop(file);
         assert!(!open_files(&[std::process::id(), 99_999_999]).contains(&path));
+    }
+
+    /// A process that stands for an agent, and all that it has started. It ends with the test, however that ends.
+    struct StandIn(std::process::Child);
+
+    impl StandIn {
+        fn new(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> StandIn {
+            let mut command = std::process::Command::new(program);
+            command.args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            crate::cli::behind(&mut command);
+            StandIn(command.spawn().unwrap())
+        }
+        fn pid(&self) -> u32 {
+            self.0.id()
+        }
+    }
+
+    impl Drop for StandIn {
+        fn drop(&mut self) {
+            crate::cli::stop_all(&mut self.0);
+        }
+    }
+
+    /// A program needs a moment to start the next one.
+    fn soon(what: &str, look: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if look() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("never happened: {what}");
+    }
+
+    /// How many processes there are under this one, and itself.
+    fn how_many(pid: u32) -> usize {
+        Processes::now().tree(pid).len()
+    }
+
+    #[test]
+    fn an_agent_runs_a_command_while_it_has_a_shell_below_it() {
+        // The stand-ins are shells themselves, and that does not count: only what is below them.
+        #[cfg(unix)]
+        let (with, without) = (StandIn::new("/bin/sh", &["-c", "sh -c 'sleep 30; true'; true"]), StandIn::new("/bin/sh", &["-c", "sleep 30; true"]));
+        #[cfg(windows)]
+        let (with, without) = (StandIn::new("cmd", &["/D", "/C", "cmd", "/D", "/C", "ping", "-n", "30", "127.0.0.1"]), StandIn::new("cmd", &["/D", "/C", "ping", "-n", "30", "127.0.0.1"]));
+        soon("the first has started its shell", || runs_commands(with.pid()));
+        soon("the other has started its program", || how_many(without.pid()) > 1);
+        assert!(!runs_commands(without.pid()), "that one is no shell");
+        assert!(!runs_commands(99_999_999), "nothing is there");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_without_anything_below_it_runs_no_command() {
+        let alone = StandIn::new("/bin/sleep", &["30"]);
+        assert_eq!((how_many(alone.pid()), runs_commands(alone.pid())), (1, false));
+    }
+
+    /// An npm install is node running the real program, and that one runs the commands. A program that is no agent has
+    /// shells of its own, and those are not the agent's commands.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_real_program_of_an_agent_runs_counts_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = "sh -c 'sleep 30; true'; true";
+        let below = |name: &str| {
+            let program = dir.path().join(name);
+            std::os::unix::fs::symlink("/bin/bash", &program).unwrap();
+            StandIn::new("/bin/sh", &["-c", "\"$0\" -c \"$1\"; true", program.to_str().unwrap(), inner])
+        };
+        let (codex, other) = (below("codex"), below("some-server"));
+        for agent in [&codex, &other] {
+            soon("all of it runs", || how_many(agent.pid()) == 4);
+        }
+        assert_eq!((runs_commands(codex.pid()), runs_commands(other.pid())), (true, false));
+    }
+
+    #[test]
+    fn the_memory_of_an_agent_is_that_of_all_it_has_started() {
+        #[cfg(unix)]
+        {
+            // It has read 64 MB and cannot get rid of them, as nobody reads.
+            let big = StandIn::new("/bin/sh", &["-c", "sh -c 'dd if=/dev/zero bs=67108864 count=1 2>/dev/null | sleep 30; true'; true"]);
+            soon("its child's child has them", || tree_mb(big.pid()) >= 60);
+            let small = StandIn::new("/bin/sh", &["-c", "sleep 30; true"]);
+            soon("the other has started its program", || how_many(small.pid()) == 2);
+            assert!(tree_mb(small.pid()) < 30, "{}", tree_mb(small.pid()));
+            assert!(tree_mb(std::process::id()) >= tree_mb(big.pid()), "both are below this one");
+        }
+        assert!(tree_mb(std::process::id()) > 0);
+        assert_eq!(tree_mb(99_999_999), 0);
     }
 
     /// A real process with an agent's name, in a real folder.
