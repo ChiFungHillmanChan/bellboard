@@ -1130,9 +1130,17 @@ fn a_word_about_more_than_the_page_has_got_changes_nothing() {
     assert_eq!(counted(&flood.seen) as u64, held, "there is still too much");
     flood.drawn(held - AHEAD_GO as u64);
     until("it goes on", || (counted(&flood.seen) as u64 > held).then_some(()));
+    // It is told that, and does not find it out when it has waited for `BEHIND_LONGEST`. Timed here, where its wait
+    // has only begun.
+    let held = flood.is_held_after(held as usize - AHEAD_GO);
+    std::thread::sleep(Duration::from_millis(200));
+    let told = Instant::now();
+    flood.drawn(held as u64);
+    until("it goes on again", || (counted(&flood.seen) > held).then_some(()));
+    assert!(told.elapsed() < AT_ONCE, "{:?}", told.elapsed());
     // Nobody shows it, and nobody has it.
     call(&window, "terminal_detach", json!({ "id": flood.id })).unwrap();
-    flood.drawn(held);
+    flood.drawn(held as u64);
     assert!(lock(&flood.written()).page.is_none());
     call(&window, "terminal_drawn", json!({ "id": 99, "drawn": 1 })).unwrap();
     flood.runs_on();
