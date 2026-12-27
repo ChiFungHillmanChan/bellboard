@@ -1092,6 +1092,15 @@ try {
     await run(automation);
     await shows(idleNames, ["C"]);
     assert.deepEqual(await said(), [false, ""], "nor in Settings later");
+    // Escape leaves Settings without a click there, which would take the message away by itself.
+    await asked("C");
+    await decide(true);
+    await shows(said, [missing, ""]);
+    await strike("Escape", 27);
+    await shows(async () => [(await settingsAt())[0], ...await said()], [false, false, ""], "nor after Escape");
+    await run(automation);
+    await shows(idleNames, ["C"]);
+    assert.deepEqual(await said(), [false, ""], "nor in Settings after that");
     // It can take seconds to fail. Whoever has left Settings by then sees it beside the agent.
     await run(`replies.stop = () => new Promise((_, no) => { window.refuse = () => no("notInstalled"); })`);
     await asked("C");
