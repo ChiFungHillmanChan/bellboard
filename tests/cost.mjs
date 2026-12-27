@@ -1,8 +1,8 @@
 // Measures what the app costs while nothing happens: the CPU time and the memory of its own process
 // and of the WebKit processes that draw its page, on the demo home. macOS only.
 //   cargo build --release --locked -p bellboard
-//   node tests/cost.mjs [--app <binary>] [--case front|hidden|busy|busy-shown|flood|flood-lines] [--seconds 30] [--check]
-// The two busy cases open six agents in the window that write 100 lines a second each: with none of
+//   node tests/cost.mjs [--app <binary>] [--case front|hidden|busy|busy-shown|flood|flood-lines] [--seconds 30] [--check] [--hold-busy]
+// With `--hold-busy` the app also reads how full the computer is, as when the user wants to be warned of that. The two busy cases open six agents in the window that write 100 lines a second each: with none of
 // them on the screen, and with one. The floods measure something else: a plain terminal on the screen in which
 // a program writes as fast as it can, 80 MB of long lines or 2 MB of short ones. A terminal gives short lines to the
 // app in very small pieces, and each piece costs the page something.
@@ -80,6 +80,7 @@ const { values: options } = parseArgs({
     case: { type: "string", default: "front" },
     seconds: { type: "string", default: "30" },
     check: { type: "boolean", default: false },
+    "hold-busy": { type: "boolean", default: false },
   },
 });
 const budget = BUDGETS[options.case];
@@ -114,7 +115,7 @@ process.on("exit", () => {
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(1));
 
 // No notifications and no network. The home is a stand-in too: the user's own agents would not be quiet.
-writeFileSync(join(data, "settings.json"), '{"notify":"off","updates":false,"usage":false,"onClose":"quit"}');
+writeFileSync(join(data, "settings.json"), JSON.stringify({ notify: "off", updates: false, usage: false, onClose: "quit", holdBusy: options["hold-busy"] }));
 const env = { ...process.env, HOME: demo, CLAUDE_CONFIG_DIR: demo, CODEX_HOME: join(demo, "codex-none"), BELLBOARD_CLAUDE: join(demo, "fake-claude"), BELLBOARD_DATA_DIR: data };
 if (options.case === "hidden") env.BELLBOARD_HIDDEN = "1";
 const busy = options.case.startsWith("busy");
