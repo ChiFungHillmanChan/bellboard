@@ -717,7 +717,9 @@ fn the_board_goes_on_without_the_tools_when_the_search_does_not_end() {
     let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
     let what = json!({ "shell": { "folder": place.base } });
     assert_eq!(call(&window, "open_here", json!({ "what": what, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })), Ok(json!(1)));
-    assert_eq!(shows("the board looks again", &|look| look["counts"]["open"] == 1), only_a_terminal);
+    // Its own row, and not how many are open: the board shows every agent of the computer that runs this.
+    let has_it = |look: &Value| look["groups"].as_array().unwrap().iter().flat_map(|g| g["sessions"].as_array().unwrap()).any(|s| s["key"] == "shell:1");
+    assert_eq!(shows("the board looks again", &has_it), only_a_terminal);
 
     drop(go);
     let found = shows("the page hears of the tools once they are found", &|look| look["tools"].as_array().unwrap().len() > 1);
