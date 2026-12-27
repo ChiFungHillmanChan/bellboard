@@ -833,7 +833,10 @@ try {
     assert.equal(await idleWord(), null, "not yet");
     await run(`rest(["a", 31, 900], ["b", 12, 640], ["c", 11, 610])`);
     assert.equal(await idleWord(), "3 idle, 2.1 GB", "all that the list has, once one of them has rested for so long");
-    assert.deepEqual(await run(`const node = $$("#idle")[0]; return [node.matches("#tools-row > button"), node.title]`), [true, "Show the idle terminals in Settings"]);
+    assert.deepEqual(await run(`const node = $$("#idle")[0]; return [node.matches("#tools-row > button"), node.title]`), [true, "Agents in this window that have been idle for 10 minutes or more. Click to see them in Settings."], "it says what it counts: the bar can say another number");
+    const looks = () => run(`return ["idle", "past-toggle"].map((id) => { const { backgroundColor, borderColor, borderRadius, color } = getComputedStyle($$("#" + id)[0]); return [backgroundColor, borderColor, borderRadius, color].join(); })`);
+    const [word, past] = await looks();
+    assert.equal(word, past, "it looks like something to press, as the button beside it");
     await click("#idle");
     assert.deepEqual(await settingsAt(), [true, "automation"]);
     assert.deepEqual(await marks(), [["automation", "3 idle, 2.1 GB"]], "the list of sections says the same");
