@@ -32,7 +32,8 @@ pub struct Auto {
     pub idle: Vec<IdleNow>,
     /// The next one is the first.
     pub queue: Vec<QueuedView>,
-    /// In whole percents. Only while the user wants to be warned of it: otherwise nobody looks.
+    /// In whole percents, and on a Mac with the system's own word for the memory. Only while the user wants to be warned
+    /// of it: otherwise nobody looks.
     pub load: Option<Load>,
     /// Why one more agent would have to wait. Known while someone does, and after a start was held.
     pub held: Option<Held>,
@@ -140,7 +141,7 @@ pub struct Line {
 
 impl Line {
     fn view(&self) -> Auto {
-        let whole = |load: Load| Load { cpu: load.cpu.round(), mem: load.mem.round() };
+        let whole = |load: Load| Load { cpu: load.cpu.round(), mem: load.mem.round(), ..load };
         let queue = self.waiting.iter().map(|one| one.view.clone()).collect();
         Auto { idle: self.idle.clone(), queue, load: self.load.map(whole), held: self.held, working: self.working }
     }

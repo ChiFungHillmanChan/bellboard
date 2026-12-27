@@ -2070,7 +2070,7 @@ impl Lined {
     fn new(claude: &str) -> Self {
         let place = place(claude);
         fs::write(place.base.join("bin/codex"), claude).unwrap();
-        let load = Arc::new(Mutex::new(Load { cpu: 10.0, mem: 10.0 }));
+        let load = Arc::new(Mutex::new(Load { cpu: 10.0, mem: 10.0, pressure: None }));
         let now = load.clone();
         let meter = move || {
             let now = now.clone();
@@ -2300,12 +2300,48 @@ fn what_the_user_has_said_about_the_phone_stays_with_an_agent_that_waits() {
     }
 }
 
+/// As on a Mac.
+#[test]
+fn where_the_system_has_a_word_for_the_memory_it_decides_who_is_held() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let (send, told) = channel();
+    lined.app.listen_any("auto", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
+    let is = |mem: f32, level: u8| *lock(&lined.load) = Load { cpu: 10.0, mem, pressure: Some(level) };
+    let shows = |what: &str, mem: u8, level: u8| {
+        let shown = json!({ "cpu": 10.0, "mem": f32::from(mem), "pressure": level });
+        until(what, || (lined.auto()["load"] == shown).then_some(()));
+    };
+    is(40.0, 2);
+    lined.set(json!({ "holdBusy": true }));
+    shows("the page has the word too", 40, 2);
+    let first = lined.ask("busy", json!({}), None).expect("the first agent always starts").as_u64().unwrap() as u32;
+    until("it works", || lined.hub().session_in(first).filter(|s| s.lamp() == Lamp::Working));
+    assert_eq!(lined.ask("next", json!({}), None), Err(json!("held")), "at 40 percent");
+    assert_eq!(lined.auto()["held"], "memory");
+    assert_eq!(lined.ask("next", json!({}), Some(true)), Err(json!("queued")));
+    assert_eq!(lined.auto()["queue"][0]["why"], "memory");
+    lined.stays();
+
+    is(95.0, 1);
+    until("it starts as soon as the system is content", || lined.is_open("next"));
+    shows("the percentage has come up", 95, 1);
+    assert!(lined.ask("third", json!({}), None).is_ok(), "at 95 percent");
+
+    lined.stays();
+    told.try_iter().for_each(drop);
+    is(95.0, 4);
+    // The list of idle agents can be news in between.
+    let news = until("the page hears of the word when the numbers are the same", || told.try_iter().find(|auto| auto["load"]["pressure"] != 1));
+    assert_eq!(news["load"], json!({ "cpu": 10.0, "mem": 95.0, "pressure": 4 }));
+    lined.end();
+}
+
 #[test]
 fn a_full_computer_holds_a_new_agent_only_when_the_user_wants_that() {
     let lined = Lined::new(RESTING_STAND_IN);
     let (send, told) = channel();
     lined.app.listen_any("auto", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
-    let is = |cpu: f32, mem: f32| *lock(&lined.load) = Load { cpu, mem };
+    let is = |cpu: f32, mem: f32| *lock(&lined.load) = Load { cpu, mem, pressure: None };
     let shows = |what: &str, cpu: u8, mem: u8| {
         let shown = json!({ "cpu": f32::from(cpu), "mem": f32::from(mem) });
         until(what, || (lined.auto()["load"] == shown).then_some(()));
