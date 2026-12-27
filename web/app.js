@@ -65,9 +65,8 @@ $("clear").addEventListener("click", () => {
 let trouble = null; // { key, text }: shown in the open view, or at the top. `boxed`: the message box says it too
 let past = null; // conversations from before, once they have been asked for
 const find = (key) => sessions().find((s) => s.key === key) ?? past?.find((s) => s.key === key);
-const HAS_ACCOUNTS = ["claude", "codex"]; // the makers that have a way to use several accounts
-const PHONE = ["claude", "antigravity"]; // the makers whose own phone app takes over a session
-const TELLS = ["claude", "codex", "antigravity"]; // the tools that say when they wait for the user
+/** What can be done with a tool: "full", "phone" or "accounts" (`ToolInfo` in core/src/types.rs). */
+const can = (id, what) => Boolean(state?.tools.find((tool) => tool.id === id)?.[what]);
 function fail(key, error) {
   trouble = { key, text: reason(error) };
   render();
@@ -402,7 +401,7 @@ function updateRow(row, s) {
   put(p.status, s.since && ["waiting", "working", "idle"].includes(lamp) ? `${state} · ${span(now - s.since)}` : state);
   put(p.age, s.startedAt ? t(lamp === "stalled" ? "startedAgo" : "openFor", span(now - s.startedAt)) : "");
   p.doing.hidden = s.tool === SHELL; // a shell is not expected to say anything
-  putDoing(p.doing, s.doing, s.cwd, TELLS.includes(s.tool) ? "noDoing" : "noProgress");
+  putDoing(p.doing, s.doing, s.cwd, can(s.tool, "full") ? "noDoing" : "noProgress");
   put(p.ago, s.doing?.at ? t("ago", span(now - s.doing.at)) : "");
 
   const open = opened.has(s.key) && s.subagentTotal > 0;
@@ -579,7 +578,7 @@ function render() {
   renderTabs();
   renderSubs(open);
   renderSideAccount(viewed);
-  $("side-phone").hidden = !open?.terminal || side.isPlain() || !PHONE.includes(open.tool) || lampOf(open) !== "idle";
+  $("side-phone").hidden = !open?.terminal || side.isPlain() || !can(open.tool, "phone") || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason);
   $("say-text").title = withKeys($("say-text").placeholder, "say");
@@ -683,7 +682,8 @@ function renderSettings() {
   button.classList.toggle("marked", Boolean(newer));
   // On a Mac the menu of the app says the shortcut. Windows has no such menu.
   button.title = [newer ? t("update.to", newer.version) : "", mac ? "" : withKeys(t("settings"), "settings")].filter(Boolean).join("\n");
-  drawSettings({ state, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update });
+  const tools = state?.tools.filter((tool) => tool.id !== SHELL);
+  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update });
 }
 function showSettings(id) {
   openSettings(id);
@@ -721,6 +721,7 @@ async function update() {
 let chosen = null;
 let account = ""; // its name, or ANOTHER
 const ANOTHER = "+"; // no account can have this name
+let phone = false; // whether the user can go on with it on a phone, where its maker has a way for that
 let recent = []; // folders used before, newest first
 try {
   recent = JSON.parse(localStorage.getItem("folders")) ?? [];
@@ -737,7 +738,7 @@ function createTool(tool) {
 }
 
 /** Only a terminal of this window can be typed to, and only once its tool says that it waits. */
-const hasFirst = () => TELLS.includes(chosen) && !$("outside").checked;
+const hasFirst = () => can(chosen, "full") && !$("outside").checked;
 /** Whether it opens in the user's own terminal app. For a shell they need no help with that. */
 const goesOutside = () => $("outside").checked && chosen !== SHELL;
 
@@ -751,7 +752,7 @@ function renderNew() {
     put(name, toolName(tool.id));
   });
   const accounts = accountsOf(chosen);
-  $("account-row").hidden = !HAS_ACCOUNTS.includes(chosen) || !accounts.length;
+  $("account-row").hidden = !can(chosen, "accounts") || !accounts.length;
   sync($("account"), [...accounts, { id: ANOTHER, name: ANOTHER }], (a) => a.id, (a) => { const o = el("option"); o.value = a.name; return o; }, (o, a) => put(o, a.name === ANOTHER ? t("accounts.add") : a.email ? `${accountName(a)} (${a.email})` : accountName(a)));
   $("account").value = account;
   $("account-name").hidden = account !== ANOTHER;
@@ -759,9 +760,10 @@ function renderNew() {
   $("first-row").hidden = !hasFirst();
   $("outside-check").hidden = chosen === SHELL;
   put($("launch-hint"), t(chosen === SHELL ? "shellHint" : "launchHint"));
-  $("phone-check").hidden = !PHONE.includes(chosen);
-  $("phone-check").querySelector("input").disabled = $("outside").checked;
-  put($("phone-hint"), PHONE.includes(chosen) ? ($("phone").checked ? t(`confirm.phone.${chosen}`) : "") : chosen === "codex" ? t("phoneCodex") : "");
+  $("phone-check").hidden = !can(chosen, "phone");
+  $("phone").disabled = $("outside").checked;
+  $("phone").checked = phone && !$("outside").checked; // there it starts without that
+  put($("phone-hint"), can(chosen, "phone") ? ($("phone").checked ? t(`confirm.phone.${chosen}`) : "") : chosen === "codex" ? t("phoneCodex") : "");
   const absent = state.tools.filter((tool) => !tool.installed).map((tool) => tool.name);
   put($("absent"), absent.length ? t("notInstalled", ...absent) : "");
   const folders = [...new Set([...recent, ...state.groups.map((g) => g.root)])].filter((f) => f && f !== state.home).slice(0, 6);
@@ -780,17 +782,18 @@ function openNew(another = false) {
   const usable = (id) => state.tools.some((tool) => tool.id === id && tool.installed);
   if (!usable(chosen)) chosen = [localStorage.getItem("tool"), ...state.tools.map((tool) => tool.id)].find(usable) ?? null;
   $("folder").value ||= shortPath(recent[0] ?? state.groups[0]?.root ?? "", state.home);
-  if (another && !HAS_ACCOUNTS.includes(chosen)) chosen = HAS_ACCOUNTS.find(usable) ?? chosen;
+  if (another && !can(chosen, "accounts")) chosen = state.tools.find((tool) => tool.accounts && tool.installed)?.id ?? chosen;
   account = another ? ANOTHER : chosenName(chosen);
   $("account-name").value = "";
-  $("phone").checked = false; // each time a new choice: it sends the conversation to the maker's servers
+  phone = state.settings.phoneNew; // each time a new choice: it sends the conversation to the maker's servers
   $("new").showModal();
   renderNew();
   $(another ? "account-name" : "folder").focus();
 }
 $("account").addEventListener("change", () => { account = $("account").value; renderNew(); if (account === ANOTHER) $("account-name").focus(); });
 $("account-name").addEventListener("input", renderNew);
-for (const id of ["phone", "outside"]) $(id).addEventListener("change", renderNew);
+$("phone").addEventListener("change", () => { phone = $("phone").checked; renderNew(); });
+$("outside").addEventListener("change", renderNew);
 
 $("new-cancel").addEventListener("click", () => $("new").close());
 $("new-form").addEventListener("submit", async (event) => {
@@ -801,7 +804,7 @@ $("new-form").addEventListener("submit", async (event) => {
   let undo = () => {};
   try {
     const folder = typed.startsWith("~") ? state.home + typed.slice(1) : typed;
-    const own = HAS_ACCOUNTS.includes(chosen);
+    const own = can(chosen, "accounts");
     // From now on it is there, also if the rest fails: the tool asks the user to sign in to it.
     if (own && account === ANOTHER) account = await invoke("add_account", { tool: chosen, name: $("account-name").value });
     const name = own ? account : null;
@@ -821,7 +824,7 @@ $("new-form").addEventListener("submit", async (event) => {
       side.prepare(about);
       render(); // whatever stands above and under it has its place before it is measured
       const first = hasFirst() && $("first").value.trim() ? $("first").value : null;
-      const what = chosen === SHELL ? { shell: { folder: typed } } : { new: { tool: chosen, folder: typed, account: name, phone: $("phone").checked && PHONE.includes(chosen), first } };
+      const what = chosen === SHELL ? { shell: { folder: typed } } : { new: { tool: chosen, folder: typed, account: name, phone: phone && can(chosen, "phone"), first } };
       const id = await openHere(what, about);
       began(id, first);
       if (first) $("first").value = "";

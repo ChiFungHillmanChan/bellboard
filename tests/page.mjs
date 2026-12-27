@@ -50,13 +50,16 @@ const plain = (terminal, more) => ({ id: "shop", key: "shell:" + terminal, tool:
 const screenText = () => $$(".term").find((n) => n.checkVisibility())?.querySelector(".xterm-rows").textContent.trim(); // the cursor is a space
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
 let look = {}; // what the beat says about the window
-let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false };
+let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false, phoneNew: false };
+/** A tool is found when it has a path here. */
+const paths = { claude: "/h/bin/claude", codex: "/h/bin/codex" };
+const tool = (id, name, can) => ({ id, name, installed: Boolean(paths[id]), path: paths[id] ?? null, full: false, phone: false, accounts: false, ...can });
 replies.set_settings = async ({ patch }) => (settings = { ...settings, ...patch });
 replies.get_version = async () => "1.2.3";
 const beat = () => on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1, ...look } });
 const push = (...list) => {
   beat();
-  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [{ id: "claude", name: "Claude Code", installed: true }, { id: "codex", name: "Codex", installed: true }, { id: "antigravity", name: "Antigravity", installed: false }, ...(window.moreTools ?? []), { id: "shell", name: "shell", installed: true }], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [tool("claude", "Claude Code", { full: true, phone: true, accounts: true }), tool("codex", "Codex", { full: true, accounts: true }), tool("antigravity", "Antigravity", { full: true, phone: true }), ...(window.moreTools ?? []).map(([id, name]) => tool(id, name)), tool("shell", "shell", { installed: true })], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -298,6 +301,81 @@ try {
     assert.equal(await run(`$$(".tool input")[1].click(); await wait(50); return $$("#phone-check")[0].hidden`), true, "Codex has its own way");
   });
 
+  await scene("with the switch for the phone on, the box starts ticked and says at once what leaves the computer", async () => {
+    await run(`settings.phoneNew = true; paths.antigravity = "/h/bin/agy"; push({ id: "a" }); $$("[data-new]")[0].click(); await wait(50); $$("#folder")[0].value = "/w/shop"`);
+    /** The box: is it there, is it ticked, can it be clicked. And what stands under it. */
+    const box = () => run(`await wait(50); const [check, phone, hint] = ["#phone-check", "#phone", "#phone-hint"].map((what) => $$(what)[0]); return [check.checkVisibility(), phone.checked, !phone.disabled, hint.textContent]`);
+    const [claude, antigravity, codex] = await run(`const { TEXT } = await import("/i18n.js"); return [TEXT.en.confirm.phone.claude, TEXT.en.confirm.phone.antigravity, TEXT.en.phoneCodex]`);
+    const pick = (i) => run(`$$("#tools input")[${i}].click()`);
+    assert.deepEqual(await box(), [true, true, true, claude], "without a click");
+    await pick(1);
+    assert.deepEqual(await box(), [false, true, true, codex]);
+    await pick(2);
+    assert.deepEqual(await box(), [true, true, true, antigravity], "each maker has its own words");
+    // In the user's own terminal app it starts without that.
+    await click("#outside");
+    assert.deepEqual(await box(), [true, false, false, ""]);
+    await click("#outside");
+    assert.deepEqual(await box(), [true, true, true, antigravity]);
+    await pick(0);
+    await click("#phone");
+    assert.deepEqual(await box(), [true, false, true, ""]);
+    const starts = async (phone, why) => {
+      await run(`calls.length = 0; $$("#new-start")[0].click()`);
+      await until(async () => assert.deepEqual((await called("open_here")).map((c) => c.what.new.phone), [phone], why));
+      await run(`$$("[data-new]")[0].click()`);
+    };
+    await starts(false, "it is off for this one");
+    assert.deepEqual(await box(), [true, true, true, claude], "and only for this one");
+    await starts(true);
+    await pick(1);
+    await starts(false, "Codex cannot, whatever the switch says");
+    await run(`$$("#new-cancel")[0].click(); settings.phoneNew = false; push({ id: "a" }); $$("[data-new]")[0].click(); $$("#tools input")[0].click()`);
+    assert.deepEqual(await box(), [true, false, true, ""]);
+  });
+
+  await scene("whoever switches the phone on can read first what leaves the computer", async () => {
+    await run(`push(); on["settings-asked"]({ payload: "phone" }); await wait(50); window.first = $$("#settings-body [role=switch]")[0]`);
+    const words = await run(`const { TEXT } = await import("/i18n.js"); return TEXT.en.confirm.phone`);
+    const said = await run(`return $$("#settings-body")[0].textContent`);
+    for (const part of [words.claude, words.antigravity, "Claude Code", "Antigravity", "no server", "no port"]) assert.ok(said.includes(part), part);
+    const knob = () => run(`await wait(50); const all = $$("#settings-body [role=switch]"); return [all.length, all[0] === first, first.getAttribute("aria-label"), first.getAttribute("aria-checked"), document.activeElement === first]`);
+    const name = "Connect every new agent to the phone";
+    assert.deepEqual(await knob(), [1, true, name, "false", false]);
+    assert.equal(await run(`return first.closest(".pref").querySelector("b").textContent`), name);
+    assert.ok(await run(`return $$("#settings-body .pref").at(-1).contains(first)`), "it stands under what it does");
+    await run(`first.focus()`);
+    for (const on of [true, false]) {
+      await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+      assert.deepEqual((await called("set_settings")).at(-1), { patch: { phoneNew: on } });
+      assert.deepEqual(await knob(), [1, true, name, String(on), true]);
+    }
+  });
+
+  await scene("every tool says whether it was found, where, and what can be done with it", async () => {
+    const long = `/w/${"a-folder-with-a-long-name/".repeat(9)}gemini`;
+    await run(`paths.gemini = "${long}"; moreTools = [["grok", "Grok Build"], ["gemini", "<b>Gemini</b>"]]; push(); on["settings-asked"]({ payload: "agents" })`);
+    const list = () => run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("b").textContent, ...[...r.querySelectorAll("p")].map((p) => p.textContent)])`);
+    const full = "State, questions, conversation and use.", missing = "Not found. Install it and it appears here.";
+    const basic = "Shows that it is open, where and since when. In a Bellboard terminal it also shows working, waiting and done when the tool reports them.";
+    const [claude, codex, gemini, antigravity, grok] = [["Claude Code", full, "Found ~/bin/claude"], ["Codex", full, "Found ~/bin/codex"], ["<b>Gemini</b>", basic, `Found ${long}`], ["Antigravity", full, missing], ["Grok Build", basic, missing]];
+    assert.deepEqual(await list(), [claude, codex, gemini, antigravity, grok], "those that are found come first");
+    assert.deepEqual(await run(`return $$("#settings-body .path").map((n) => n.title)`), ["/h/bin/claude", "/h/bin/codex", long, "", ""], "in full");
+    assert.equal(await run(`return $$("#settings-body .section > p").map((n) => n.textContent).join()`), "Dots (OpenAI), Muse (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears here like any other.");
+    for (const width of [560, 760, 1280]) {
+      await resize(width, 420);
+      const wide = await run(`await wait(20); const body = $$("#settings-body")[0], card = $$("#settings-body .rows")[0].getBoundingClientRect();
+        return [body.scrollWidth - body.clientWidth, $$("#settings-body .pref *").filter((n) => n.getBoundingClientRect().right > card.right).length]`);
+      assert.deepEqual(wide, [0, 0], `${width}: a long path makes nothing wider`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+    await run(`window.before = $$("#settings-body .pref"); window.changes = 0; new MutationObserver((all) => { changes += all.length; }).observe($$("#settings-body")[0], { subtree: true, childList: true, characterData: true, attributes: true }); push(); push()`);
+    assert.equal(await run(`await wait(50); return changes`), 0, "a look of the board that brings nothing new changes nothing");
+    await run(`paths.grok = "/h/bin/grok"; push()`);
+    assert.deepEqual(await list(), [claude, codex, ["Grok Build", basic, "Found ~/bin/grok"], gemini, antigravity], "one that was installed in the meantime");
+    assert.ok(await run(`return $$("#settings-body .pref").every((n) => before.includes(n))`), "in place");
+  });
+
   await scene("the phone command is sent only when it stands alone", async () => {
     /** The page looks for about two seconds, and longer on a slow computer. */
     const turnOn = async (line, steps) => {
@@ -455,7 +533,7 @@ try {
     const at = () => run(`await wait(50); return [$$("#settings")[0].hidden, $$("#main")[0].checkVisibility(), document.activeElement.id]`);
     await click("#open-settings");
     assert.deepEqual(await at(), [false, false, "settings-h"]);
-    assert.deepEqual(await run(`return $$("#settings-nav button").map((n) => [n.dataset.key, n.textContent])`), [["general", "General"], ["accounts", "Accounts and use"], ["calls", "What Bellboard may call"], ["about", "About"]]);
+    assert.deepEqual(await run(`return $$("#settings-nav button").map((n) => [n.dataset.key, n.textContent])`), [["general", "General"], ["agents", "Agents"], ["accounts", "Accounts and use"], ["phone", "Phone"], ["calls", "What Bellboard may call"], ["about", "About"]]);
     assert.deepEqual(await settingsAt(), [true, "general"]);
     await strike("Escape", 27);
     assert.deepEqual(await at(), [true, true, "open-settings"]);
@@ -472,9 +550,9 @@ try {
 
   await scene("a setting is one click, and its control stays the same one", async () => {
     await run(`push(); on["settings-asked"]({ payload: "general" }); await wait(50); $$("#settings-body button").find((b) => b.textContent === "中文").focus()`);
-    const picked = () => run(`await wait(50); return $$("#settings-body .pref").map((r) => r.querySelector("[aria-pressed=true]").textContent)`);
+    const picked = () => run(`await wait(50); return $$("#settings-body .pref:has(button)").map((r) => r.querySelector("[aria-pressed=true]").textContent)`);
     assert.deepEqual(await picked(), ["English", "1 s", "Needs me", "Ask me"]);
-    assert.ok(await run(`return $$("#settings-body .pref").every((r) => r.querySelector(".small").textContent.length > 10 && r.querySelector("[role=group]").getAttribute("aria-label") === r.querySelector("b").textContent)`), "each has a sentence, and a name for who cannot see it");
+    assert.ok(await run(`return $$("#settings-body .pref:has(button)").every((r) => r.querySelector(".small").textContent.length > 10 && r.querySelector("[role=group]").getAttribute("aria-label") === r.querySelector("b").textContent)`), "each has a sentence, and a name for who cannot see it");
     assert.deepEqual(await run(`return $$("#settings-body [lang]").map((n) => [n.lang, n.textContent])`), [["zh-Hant", "中文"], ["en", "English"]], "each is read with its own voice");
     await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
     assert.deepEqual(await called("set_settings"), [{ patch: { lang: "zh" } }]);
@@ -522,11 +600,11 @@ try {
       assert.equal(new Set(at.right).size, 1, `${lang}, ${width}: Done and all cards end at the same place: ${at.right}`);
     }
     await run(`const { addSection } = await import("/settings.js"); settings.lang = "en";
-      for (const id of ["agents", "automation", "phone"]) addSection({ id, title: "sections.accounts", draw() {}, mark: () => (id === "phone" ? "Look here" : "") }); push()`);
+      addSection({ id: "automation", title: "sections.accounts", draw() {}, mark: () => "Look here" }); push()`);
     const pills = () => run(`await wait(50); const nav = $$("#settings-nav")[0], all = [...nav.children], box = nav.getBoundingClientRect();
       const seen = all.filter((n) => { const r = n.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; }).map((n) => n.dataset.key);
       return { count: all.length, lines: new Set(all.map((n) => n.offsetTop)).size, slides: nav.scrollWidth > nav.clientWidth, seen, titled: $$("#settings-body h3")[0].checkVisibility() }`);
-    assert.deepEqual(await run(`return $$("#settings-nav .marked").map((n) => [n.dataset.key, n.title])`), [["phone", "Look here"]], "a mark says what it is for");
+    assert.deepEqual(await run(`return $$("#settings-nav .marked").map((n) => [n.dataset.key, n.title])`), [["automation", "Look here"]], "a mark says what it is for");
     const wide = await pills();
     assert.deepEqual([wide.count, wide.lines, wide.slides, wide.titled], [7, 7, false, true]);
     await resize(560, 480);
@@ -1485,7 +1563,7 @@ try {
   });
 
   await scene("the box says why nobody can type in it", async () => {
-    await run(`moreTools = [{ id: "gemini", name: "Gemini CLI", installed: true }]; openedByApp(1); push({ id: "O" }, { id: "G", tool: "gemini" }, { id: "S", status: "blocked", pid: null, job: "s" }, { id: "A", terminal: 1 })`);
+    await run(`paths.gemini = "/h/bin/gemini"; moreTools = [["gemini", "Gemini CLI"]]; openedByApp(1); push({ id: "O" }, { id: "G", tool: "gemini" }, { id: "S", status: "blocked", pid: null, job: "s" }, { id: "A", terminal: 1 })`);
     await choose(0);
     assert.deepEqual([await sayBox(), await run(`return [$$("#side-here")[0].checkVisibility(), $$("#say-send")[0].disabled]`)], [["", false, "Move it here to type to it"], [true, true]]);
     for (const other of [1, 2]) {
@@ -1661,7 +1739,7 @@ try {
   });
 
   await scene("the first message of a new agent", async () => {
-    await run(`moreTools = [{ id: "gemini", name: "Gemini CLI", installed: true }]; push({ id: "A" }); $$("[data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"`);
+    await run(`paths.gemini = "/h/bin/gemini"; moreTools = [["gemini", "Gemini CLI"]]; push({ id: "A" }); $$("[data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"`);
     const field = (tool) => run(`$$("#tools input").find((n) => n.value === "${tool}").click(); return $$("#first")[0].checkVisibility()`);
     assert.deepEqual([await field("codex"), await field("gemini"), await field("claude")], [true, false, true], "only for tools that say when they wait");
     assert.equal(await run(`$$("#outside")[0].click(); return $$("#first")[0].checkVisibility()`), false, "nor in another terminal app");
@@ -2382,6 +2460,23 @@ try {
     assert.deepEqual((await called("terminal_type")).map((c) => c.text), ["\u0003", "\u000c", "\u000e", "\u0012", "\u0014"]);
     assert.equal(await open(), false, "nor does the window do something else with them");
     assert.deepEqual((await tabs())[0], ["A", "idle", true]);
+    await send("Emulation.setUserAgentOverride", { userAgent: "" });
+  });
+
+  for (const mac of [true, false]) await scene(`Settings lists the shortcuts, ${mac ? "on a Mac" : "on Windows"}`, async () => {
+    await as(mac);
+    await run(`push(); on["settings-asked"]({ payload: "general" })`);
+    const list = () => run(`await wait(50); const box = $$("#shortcuts")[0]; return [box.querySelector("h3").textContent, ...[...box.querySelectorAll(".pref")].map((r) => [r.querySelector("b").textContent, r.querySelector(".control").textContent]), box.lastElementChild.textContent]`);
+    const keys = mac ? ["⌘T", "⇧⌘]", "⇧⌘[", "⌘1", "⌘9", "⇧⌘↩", "⌘L", "⌘,"] : ["Ctrl+Shift+T", "Ctrl+Shift+]", "Ctrl+Shift+[", "Ctrl+Shift+1", "Ctrl+Shift+9", "Ctrl+Shift+Enter", "Ctrl+Shift+L", "Ctrl+,"];
+    const named = (names, to) => names.map((name, i) => [name, i === 3 ? `${keys[3]} ${to} ${keys[4]}` : keys[i > 3 ? i + 1 : i]]);
+    const english = named(["New agent or terminal", "Next terminal", "Previous terminal", "Terminal 1 to 9", "Use the whole window", "Message box", "Settings"], "to");
+    assert.deepEqual(await list(), ["Keyboard shortcuts", ...english, "They work in a terminal too. Every other key belongs to the program in the terminal."]);
+    assert.deepEqual(await run(`return $$("#shortcuts kbd").map((n) => n.textContent)`), keys, "each is a box of its own");
+    await run(`window.changes = 0; new MutationObserver((all) => { changes += all.length; }).observe($$("#shortcuts")[0], { subtree: true, childList: true, characterData: true, attributes: true }); push(); push({ id: "A" })`);
+    assert.equal(await run(`await wait(50); return changes`), 0, "it is not built again with the page");
+    await run(`settings.lang = "zh"; push()`);
+    const [title, ...rest] = await list();
+    assert.deepEqual([title, rest.slice(0, -1)], ["鍵盤快速鍵", named(["開新 Agent 或 Terminal", "下一個 Terminal", "上一個 Terminal", "第 1 至第 9 個 Terminal", "用整個視窗顯示", "訊息欄", "設定"], "至")]);
     await send("Emulation.setUserAgentOverride", { userAgent: "" });
   });
 

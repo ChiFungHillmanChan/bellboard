@@ -77,6 +77,21 @@ test("the keys are written as they are pressed", () => {
   assert.deepEqual(written(false), ["Ctrl+Shift+T", "Ctrl+Shift+Enter", "Ctrl+Shift+]", "Ctrl+Shift+[", "Ctrl+Shift+L", "Ctrl+Shift+1", "Ctrl+Shift+9", "Ctrl+,"]);
 });
 
+/** The event of the keys that somebody reads, on a keyboard as in the United States. */
+function pressed(written, mac) {
+  const name = mac ? written.replace(/^[⇧⌘]+/, "") : written.split("+").at(-1);
+  const held = { metaKey: written.includes("⌘"), ctrlKey: written.includes("Ctrl"), shiftKey: /⇧|Shift/.test(written) };
+  const above = { "]": "}", "[": "{", ...Object.fromEntries([..."!@#$%^&*("].map((sign, i) => [i + 1, sign])) };
+  const code = { "]": "BracketRight", "[": "BracketLeft", ",": "Comma", "↩": "Enter", Enter: "Enter" }[name] ?? (/\d/.test(name) ? `Digit${name}` : `Key${name}`);
+  return key(code === "Enter" ? code : held.shiftKey ? above[name] ?? name : name.toLowerCase(), { ...held, code });
+}
+
+test("whoever presses the keys that are written gets what they stand for", () => {
+  for (const mac of [true, false]) for (const what of ["new", "next", "prev", ...Array.from({ length: 9 }, (_, i) => `nth:${i + 1}`), "wide", "say", "settings"]) {
+    assert.equal(shortcut(pressed(keysOf(what, mac), mac), mac), what, keysOf(what, mac));
+  }
+});
+
 test("no shortcut while a character is chosen", () => {
   for (const mac of [true, false]) for (const how of [{ isComposing: true }, { keyCode: 229 }]) {
     const mods = mac ? cmd : both;

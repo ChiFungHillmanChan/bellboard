@@ -1,7 +1,8 @@
 // The Settings view: the list of sections, and the one that is chosen. It covers the board, and is
 // drawn where the board is drawn, so it stands still while nobody looks.
 import { $, button, createMeter, el, put, putMeter } from "./dom.js";
-import { clock, freshness } from "./format.js";
+import { clock, freshness, shortPath } from "./format.js";
+import { keysOf } from "./keys.js";
 import { sync } from "./sync.js";
 
 /** Every section there can be, in the order of the list. */
@@ -135,6 +136,8 @@ function parts(root, make) {
   return root.children;
 }
 
+const onMac = () => document.documentElement.classList.contains("mac");
+
 // ---- the sections
 
 /** What there is to choose from. A setting that is not here is on or off. */
@@ -158,12 +161,69 @@ function drawOwn(root, ids, { state, lang, t, set }) {
   });
 }
 
+/** The shortcuts of the window (keys.js), or the first and the last of several, and what they do. */
+const SHORTCUTS = [["new", "tabs.add"], ["next", "tabs.next"], ["prev", "tabs.prev"], ["nth:1 nth:9", "shortcuts.nth"], ["wide", "wide"], ["say", "shortcuts.say"], ["settings", "settings"]];
+
+/** They never change, so this is written once for each language and not each time the page is drawn. */
+function drawShortcuts(node, { lang, t }) {
+  if (node.dataset.lang === lang) return;
+  node.dataset.lang = lang;
+  const rows = SHORTCUTS.map(([what, name]) => {
+    const [first, last] = what.split(" ").map((one) => el("kbd", "", keysOf(one, onMac())));
+    return row({ label: t(name), control: last ? el("span", "small", first, ` ${t("shortcuts.to")} `, last) : first });
+  });
+  node.replaceChildren(el("h3", "", t("shortcuts.h")), el("div", "rows", ...rows), el("p", "small", t("shortcuts.hint")));
+}
+
 addSection({
   id: "general",
   title: "sections.general",
   draw(root, ctx) {
-    const [rows] = parts(root, () => [el("div", "rows")]);
+    const [rows, shortcuts] = parts(root, () => {
+      const shortcuts = el("section", "project");
+      shortcuts.id = "shortcuts";
+      return [el("div", "rows"), shortcuts];
+    });
     drawOwn(rows, Object.keys(OPTIONS), ctx);
+    drawShortcuts(shortcuts, ctx);
+  },
+});
+
+/** Which tools this computer has, and what can be done with each. The app looks for them by itself now and
+ *  then, and tells the page only of what has changed: drawing this looks for nothing. */
+addSection({
+  id: "agents",
+  title: "sections.agents",
+  draw(root, { state, tools, t }) {
+    const [rows, elsewhere] = parts(root, () => [el("div", "rows"), el("p", "small")]);
+    sync(rows, [...tools].sort((a, b) => b.installed - a.installed), (tool) => tool.id, () => {
+      const node = row({});
+      node.found = [el("span"), el("span", "path")];
+      node.firstChild.append(el("p", "small", ...node.found));
+      return node;
+    }, (node, { name, installed, path, full }) => {
+      node.update({ label: name, hint: t(full ? "agents.full" : "agents.basic") });
+      node.classList.toggle("absent", !installed);
+      const [found, place] = node.found;
+      put(found, installed ? `${t("agents.found")} ` : t("agents.missing"));
+      put(place, shortPath(path ?? "", state.home));
+      if (place.title !== (path ?? "")) place.title = path ?? "";
+    });
+    put(elsewhere, t("agents.elsewhere"));
+  },
+});
+
+/** The makers' own remote control. What leaves the computer while it is on stands above the switch. */
+addSection({
+  id: "phone",
+  title: "sections.phone",
+  draw(root, ctx) {
+    const [about, makers, own] = parts(root, () => [el("p", "small"), el("div", "rows"), el("div", "rows")]);
+    put(about, ctx.t("phoneAbout"));
+    sync(makers, ctx.tools.filter((tool) => tool.phone), (tool) => tool.id, () => row({}), (node, { id, name }) => {
+      node.update({ label: name, hint: ctx.t(`confirm.phone.${id}`) });
+    });
+    drawOwn(own, ["phoneNew"], ctx);
   },
 });
 
@@ -174,7 +234,7 @@ addSection({
   title: "sections.calls",
   draw(root, ctx) {
     const [about, rows, needed] = parts(root, () => [el("p", "small"), el("div", "rows"), el("div", "rows")]);
-    const mac = document.documentElement.classList.contains("mac"); // only there a menu bar can show it, and a shell is asked
+    const mac = onMac(); // only there a menu bar can show it, and a shell is asked
     put(about, ctx.t("local"));
     drawOwn(rows, ["updates", "usage", ...(mac ? ["barUsage"] : [])], ctx);
     // The board does not work without these, so they have no switch.
