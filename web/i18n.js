@@ -154,7 +154,8 @@ export const TEXT = {
       for: (d) => `閒置了 ${d}`,
       sum: (n, memory) => [`${n} 個閒置`, memory].filter(Boolean).join("，"),
       open: "在這個視窗內閒置了 10 分鐘或以上的 agent。按一下便可在設定查看。",
-      closing: (past, commands) => `${past ? "對話會保留，可以在「以前的對話」繼續。" : "「以前的對話」沒有這個工具的對話，但工具本身可能有保留。"}${commands ? "它開始的指令仍在執行，關閉後通常會一併結束。" : ""}`,
+      runs: (more, ...names) => `仍在執行 ${names.join("、")}${more ? `\u00a0+${more}` : ""}`,
+      closing: (past, more, ...names) => `${past ? "對話會保留，可以在「以前的對話」繼續。" : "「以前的對話」沒有這個工具的對話，但工具本身可能有保留。"}${names.length ? `它開始的程式仍在執行：${names.join("、")}${more ? ` 和另外 ${more} 個` : ""}。關閉後通常會一併結束。` : ""}`,
     },
     did: {
       h: "Bellboard 自行做過的事",
@@ -405,7 +406,8 @@ export const TEXT = {
       for: (d) => `idle for ${d}`,
       sum: (n, memory) => [`${n} idle`, memory].filter(Boolean).join(", "),
       open: "Agents in this window that have been idle for 10 minutes or more. Click to see them in Settings.",
-      closing: (past, commands) => `${past ? "The conversation is kept and can be continued from Past." : "Past has no conversations of this tool. The tool itself may have kept this one."}${commands ? " It still runs a command it started. Closing usually ends that too." : ""}`,
+      runs: (more, ...names) => `runs ${names.join(", ")}${more ? `\u00a0+${more}` : ""}`,
+      closing: (past, more, ...names) => `${past ? "The conversation is kept and can be continued from Past." : "Past has no conversations of this tool. The tool itself may have kept this one."}${names.length ? ` It still runs what it started: ${names.join(", ")}${more ? ` and ${more} more` : ""}. Closing usually ends that too.` : ""}`,
     },
     did: {
       h: "What Bellboard did by itself",

@@ -22,6 +22,9 @@ export function idleWords(ctx) {
   return ctx.t("idle.sum", list.length, memory(list.reduce((sum, { mb }) => sum + mb, 0)));
 }
 
+/** So many of these names, and before them how many more there are. */
+export const few = (names, most) => [Math.max(0, names.length - most), ...names.slice(0, most)];
+
 let now = null; // as the section was last drawn
 /** A time or a size, which is only whole on one line. */
 const whole = (text) => text.replaceAll(" ", "\u00a0");
@@ -48,9 +51,10 @@ function drawIdle(node, ctx) {
   sync(rows, list, ({ key }) => key, ({ key }) => row({ control: button("btn", ({ currentTarget }) => {
     asked = document.activeElement === currentTarget ? currentTarget : null;
     now.closeIdle(key);
-  }) }), (line, { key, since, mb }) => {
+  }) }), (line, { key, since, mb, runs }) => {
     const s = find(key);
-    line.update({ label: nameOf(s), hint: [toolOf(s), apart(s).folder, t("idle.for", whole(span(Date.now() - since))), whole(memory(mb))].filter(Boolean).join(" · ") });
+    const hint = [toolOf(s), apart(s).folder, t("idle.for", whole(span(Date.now() - since))), whole(memory(mb)), runs.length && t("idle.runs", ...few(runs, 2))];
+    line.update({ label: nameOf(s), hint: hint.filter(Boolean).join(" · ") });
     line.querySelector("b").title = s.cwd;
     put(line.control, t("shut"));
     line.control.setAttribute("aria-label", t("tabs.close", fullName(s)));

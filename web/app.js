@@ -1,4 +1,4 @@
-import { idleWords, rests } from "./auto.js";
+import { few, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
 import { $, button, confirmed, createMeter, el, put, putMeter } from "./dom.js";
@@ -116,7 +116,7 @@ async function closeIdle(key) {
   if (!one || !s) return;
   const name = fullName(s);
   // Past has the conversations of the tools that are read in full, and no others.
-  if (!(await confirmed({ title: t("confirm.shutH", name), text: t("idle.closing", can(s.tool, "full"), one.commands), yes: t("shut") }))) return;
+  if (!(await confirmed({ title: t("confirm.shutH", name), text: t("idle.closing", can(s.tool, "full"), ...few(one.runs, 3)), yes: t("shut") }))) return;
   // Said above Settings while the user is there, also when the panel shows this agent.
   const failed = (error) => { trouble = { key: settingsOpen() ? "settings" : key, text: `${name}: ${reason(error)}` }; render(); };
   if (!rests(one, find)) return failed("changed"); // it has begun to work since the question came

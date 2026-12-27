@@ -134,6 +134,8 @@ impl AgentScanner {
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "pwsh", "powershell", "cmd"];
 /// Its helpers start with it. What it starts so many seconds later is a command.
 const LATER: u64 = 30;
+/// So many of its commands are named at most.
+const NAMES: usize = 8;
 
 /// What the list of all processes says of one.
 struct Listed {
@@ -142,6 +144,15 @@ struct Listed {
     name: String,
     /// In seconds since 1970.
     began: u64,
+}
+
+fn is_shell(p: &Listed) -> bool {
+    SHELLS.contains(&stem(&p.name.to_lowercase()))
+}
+
+/// Windows puts this one below a shell that has no window. Nobody has started it.
+fn is_console(p: &Listed) -> bool {
+    p.name.eq_ignore_ascii_case("conhost.exe")
 }
 
 /// Every process on the computer at one moment, with the one that started it. To list them is what costs, so whoever
@@ -182,20 +193,41 @@ impl Processes {
         found
     }
 
-    /// Whether this agent runs a command now, as well as the list can tell. A command is right below the agent, or below
-    /// its real program, which an npm install starts through node, and it is one of these:
-    /// - a shell, whenever it began;
+    /// What this agent runs now, as well as the list can tell: the names of the programs, as the system has them, the
+    /// oldest first. Never their arguments or folders. Each name is there once, and there are `NAMES` at most.
+    ///
+    /// A command is right below the agent, or below its real program, which an npm install starts through node, and it
+    /// is one of these:
+    /// - a shell, whenever it began. Its own name says little, so what it runs is named instead, if there is anything;
     /// - anything that began `LATER` seconds after the program above it, or more: a shell that has only one plain
     ///   command to run becomes that command, and no shell is left to be seen.
     ///
     /// It misses such a plain command from the first seconds of the agent, and all commands of a real program that has
-    /// only the name of its runtime, such as `node`. It says yes too often, which is the careful side, for a helper
-    /// that the tool starts late, such as a language server, and for one that is a shell script.
-    pub fn runs_commands(&self, pid: u32) -> bool {
-        let is_shell = |p: &Listed| SHELLS.contains(&stem(&p.name.to_lowercase()));
-        let is_command = |p: &Listed, above: &Listed| is_shell(p) || p.began >= above.began + LATER;
-        let below = |above: &Listed| self.children(above).any(|p| is_command(p, above));
-        self.get(pid).is_some_and(|agent| below(agent) || self.children(agent).any(|p| by_program(&p.name).is_some() && below(p)))
+    /// only the name of its runtime, such as `node`. It names too much, which is the careful side, when a helper is
+    /// started late, such as a language server, or is a shell script.
+    pub fn runs(&self, pid: u32) -> Vec<String> {
+        let Some(agent) = self.get(pid) else { return vec![] };
+        let real = self.children(agent).filter(|p| by_program(&p.name).is_some());
+        let mut next: Vec<&Listed> = std::iter::once(agent).chain(real).flat_map(|above| self.commands(above)).collect();
+        let mut runs: Vec<&Listed> = vec![];
+        while let Some(p) = next.pop() {
+            // Down to the first program that is no shell. Never through the agent again, whatever the list says.
+            let below: Vec<&Listed> = if is_shell(p) { self.children(p).filter(|p| p.pid != pid && !is_console(p)).collect() } else { vec![] };
+            if below.is_empty() { runs.push(p) } else { next.extend(below) }
+        }
+        runs.sort_by_key(|p| (p.began, p.pid));
+        let mut names: Vec<String> = vec![];
+        for p in runs {
+            if names.len() < NAMES && !names.contains(&p.name) {
+                names.push(p.name.clone());
+            }
+        }
+        names
+    }
+
+    /// The commands right below this program.
+    fn commands<'a>(&'a self, above: &'a Listed) -> impl Iterator<Item = &'a Listed> {
+        self.children(above).filter(|p| is_shell(p) || p.began >= above.began + LATER)
     }
 
     /// The memory of this process and of everything under it, in MB. What several of them share counts for each.
@@ -207,9 +239,9 @@ impl Processes {
     }
 }
 
-/// See `Processes::runs_commands`.
-pub fn runs_commands(pid: u32) -> bool {
-    Processes::now().runs_commands(pid)
+/// See `Processes::runs`.
+pub fn runs(pid: u32) -> Vec<String> {
+    Processes::now().runs(pid)
 }
 
 /// See `Processes::tree_mb`.
@@ -433,11 +465,11 @@ mod tests {
         let (with, without, program) = (StandIn::new("/bin/sh", &["-c", "sh -c 'sleep 30; true'; true"]), StandIn::new("/bin/sh", &["-c", "sleep 30; true"]), "sleep");
         #[cfg(windows)]
         let (with, without, program) = (StandIn::new("cmd", &["/D", "/C", "cmd", "/D", "/C", "ping", "-n", "30", "127.0.0.1"]), StandIn::new("cmd", &["/D", "/C", "ping", "-n", "30", "127.0.0.1"]), "ping");
-        soon("the first has started its shell", || runs_commands(with.pid()));
+        soon("the first runs its program in a shell, and that program has the name", || matches!(&runs(with.pid())[..], [one] if stem(&one.to_lowercase()) == program));
         // By its name: Windows puts a program of its own below a `cmd` that has no window, before anything else is there.
         soon("the other has started its program", || right_below(&Processes::now(), without.pid()).iter().any(|name| name == program));
-        assert!(!runs_commands(without.pid()), "that one is no shell");
-        assert!(!runs_commands(99_999_999), "nothing is there");
+        assert_eq!(runs(without.pid()), [""; 0], "that one is no shell");
+        assert_eq!(runs(99_999_999), [""; 0], "nothing is there");
     }
 
     /// The plain case, `sh -c 'sleep 30'`: the shell has nothing to do after its command, so it becomes that command,
@@ -448,41 +480,62 @@ mod tests {
         let agent = StandIn::new("/bin/sh", &["-c", "sh -c 'sleep 30'; true"]);
         soon("the shell has become its command", || right_below(&Processes::now(), agent.pid()) == ["sleep"]);
         let mut all = Processes::now();
-        assert!(!all.runs_commands(agent.pid()), "both began together, so it can be a helper of the agent");
+        assert_eq!(all.runs(agent.pid()), [""; 0], "both began together, so it can be a helper of the agent");
         // As if the agent had been there for half a minute before.
         all.all.iter_mut().find(|p| p.pid == agent.pid()).unwrap().began -= LATER;
-        assert!(all.runs_commands(agent.pid()));
+        assert_eq!(all.runs(agent.pid()), ["sleep"]);
+    }
+
+    /// What the agent 10, which began at 1000, runs beside these: of each its number, its parent, its name and when it
+    /// began.
+    fn runs_with(others: &[(u32, u32, &str, u64)]) -> Vec<String> {
+        let agent = (10, 1, "claude", 1000);
+        let all = [agent].iter().chain(others).map(|(pid, parent, name, began)| Listed { pid: *pid, parent: Some(*parent), name: name.to_string(), began: *began }).collect();
+        Processes { system: System::new(), all }.runs(10)
     }
 
     #[test]
     fn what_began_later_than_the_agent_is_a_command_and_what_came_with_it_is_not() {
-        // Of each its number, its parent, its name and when it began. The agent is 10 and began at 1000.
-        let runs = |others: &[(u32, u32, &str, u64)]| {
-            let agent = (10, 1, "claude", 1000);
-            let all = [agent].iter().chain(others).map(|(pid, parent, name, began)| Listed { pid: *pid, parent: Some(*parent), name: name.to_string(), began: *began }).collect();
-            Processes { system: System::new(), all }.runs_commands(10)
-        };
         for (what, others, expected) in [
-            ("nothing", &[][..], false),
-            ("helpers that came with it", &[(11, 10, "node", 1000), (12, 10, "uv", 1029)], false),
-            ("one more, half a minute later", &[(11, 10, "node", 1000), (12, 10, "sleep", 1030)], true),
-            ("a shell counts at once", &[(11, 10, "zsh", 1000)], true),
-            ("also as Windows writes it", &[(11, 10, "CMD.EXE", 1000)], true),
-            ("what a helper starts later is the helper's", &[(11, 10, "node", 1001), (12, 11, "sleep", 5000), (13, 11, "sh", 5000)], false),
-            ("a command of its real program", &[(11, 10, "codex", 1020), (12, 11, "sleep", 1050)], true),
-            ("a helper of its real program is measured from that one",&[(11, 10, "codex", 1020), (12, 11, "node", 1040)], false),
-            ("it began before its parent: that number was another's then", &[(11, 10, "sh", 900)], false),
-            ("another agent's", &[(20, 1, "claude", 1000), (21, 20, "sh", 5000)], false),
+            ("nothing", &[][..], &[][..]),
+            ("helpers that came with it", &[(11, 10, "node", 1000), (12, 10, "uv", 1029)], &[]),
+            ("one more, half a minute later", &[(11, 10, "node", 1000), (12, 10, "sleep", 1030)], &["sleep"]),
+            ("a shell counts at once", &[(11, 10, "zsh", 1000)], &["zsh"]),
+            ("also as Windows writes it", &[(11, 10, "CMD.EXE", 1000)], &["CMD.EXE"]),
+            ("what a helper starts later is the helper's", &[(11, 10, "node", 1001), (12, 11, "sleep", 5000), (13, 11, "sh", 5000)], &[]),
+            ("a command of its real program", &[(11, 10, "codex", 1020), (12, 11, "sleep", 1050)], &["sleep"]),
+            ("a helper of its real program is measured from that one", &[(11, 10, "codex", 1020), (12, 11, "node", 1040)], &[]),
+            ("it began before its parent: that number was another's then", &[(11, 10, "sh", 900)], &[]),
+            ("another agent's", &[(20, 1, "claude", 1000), (21, 20, "sh", 5000)], &[]),
         ] {
-            assert_eq!(runs(others), expected, "{what}");
+            assert_eq!(runs_with(others), expected, "{what}");
         }
+    }
+
+    #[test]
+    fn a_command_has_the_name_of_what_its_shell_runs() {
+        for (what, others, expected) in [
+            ("a dev server", &[(11, 10, "zsh", 5000), (12, 11, "node", 5001), (13, 12, "esbuild", 5002)][..], &["node"][..]),
+            ("a shell in a shell", &[(11, 10, "zsh", 5000), (12, 11, "sh", 5001), (13, 12, "git", 5002)], &["git"]),
+            ("every branch, the oldest first", &[(11, 10, "zsh", 5000), (12, 11, "tee", 5004), (13, 11, "bash", 5001), (14, 13, "next-server", 5003), (15, 10, "sleep", 5002)], &["sleep", "next-server", "tee"]),
+            ("in one second by their numbers", &[(11, 10, "sh", 5000), (13, 11, "tail", 5000), (12, 11, "grep", 5000)], &["grep", "tail"]),
+            ("a branch that ends in a shell", &[(11, 10, "zsh", 5000), (12, 11, "git", 5001), (13, 11, "sh", 5002)], &["git", "sh"]),
+            ("each name once", &[(11, 10, "sh", 5000), (12, 11, "git", 5000), (13, 10, "sh", 6000), (14, 13, "git", 6000), (15, 10, "git", 7000)], &["git"]),
+            ("what Windows puts below each shell without a window", &[(11, 10, "cmd.exe", 5000), (12, 11, "conhost.exe", 5000), (13, 11, "node.exe", 5001)], &["node.exe"]),
+            ("that alone is nothing that it runs", &[(11, 10, "cmd.exe", 5000), (12, 11, "conhost.exe", 5000)], &["cmd.exe"]),
+        ] {
+            assert_eq!(runs_with(others), expected, "{what}");
+        }
+        let many: Vec<String> = (0..20).map(|n| format!("tool-{n}")).collect();
+        let all: Vec<_> = many.iter().zip(0..).map(|(name, n)| (100 + n, 10, name.as_str(), 5000 + u64::from(n))).collect();
+        assert_eq!(runs_with(&all), many[..NAMES]);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_program_without_anything_below_it_runs_no_command() {
         let alone = StandIn::new("/bin/sleep", &["30"]);
-        assert_eq!((how_many(alone.pid()), runs_commands(alone.pid())), (1, false));
+        assert_eq!((how_many(alone.pid()), runs(alone.pid())), (1, vec![]));
     }
 
     /// An npm install is node running the real program, and that one runs the commands. A program that is no agent has
@@ -501,7 +554,7 @@ mod tests {
         for agent in [&codex, &other] {
             soon("all of it runs", || how_many(agent.pid()) == 4);
         }
-        assert_eq!((runs_commands(codex.pid()), runs_commands(other.pid())), (true, false));
+        assert_eq!((runs(codex.pid()), runs(other.pid())), (vec!["sleep".to_string()], vec![]));
     }
 
     #[test]

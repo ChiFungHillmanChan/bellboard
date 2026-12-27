@@ -814,9 +814,9 @@ try {
     window.tell = () => on.auto({ payload: { idle: idles.map((one) => one.told) } });
     window.board = (...others) => push(...idles.map((one) => one.seen), ...others);
     window.rest = (...list) => {
-      idles = list.map(([id, minutes, mb, { commands = false, ...more } = {}], i) => {
+      idles = list.map(([id, minutes, mb, { runs = [], ...more } = {}], i) => {
         const since = Date.now() - minutes * 60_000 - 5000;
-        return { seen: { id, terminal: i + 1, since, ...more }, told: { key: "claude:" + id, since, mb, commands } };
+        return { seen: { id, terminal: i + 1, since, ...more }, told: { key: "claude:" + id, since, mb, runs } };
       });
       tell();
       board();
@@ -852,7 +852,7 @@ try {
     assert.equal(await idleWord(), "1 idle", "nothing is drawn while nobody looks");
     await run(`look = {}; beat()`);
     assert.equal(await idleWord(), "1 idle, 640 MB");
-    await run(`sessionStorage.setItem("auto", JSON.stringify({ idle: [{ key: "claude:a", since: 5, mb: 700, commands: false }] })); window.old = true`);
+    await run(`sessionStorage.setItem("auto", JSON.stringify({ idle: [{ key: "claude:a", since: 5, mb: 700, runs: [] }] })); window.old = true`);
     await send("Page.reload");
     await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`), "the page is there again"));
     await run(`sessionStorage.clear(); push({ id: "a", terminal: 1, since: 5 })`);
@@ -956,7 +956,7 @@ try {
   });
 
   await scene("an idle agent is closed only after a yes, which says what ends with it", async () => {
-    await run(`${resting} openedByApp(1); openedByApp(2, "shell"); openedByApp(3); rest(["A", 90, 900], ["B", 40, 640, { commands: true }], ["C", 20, 300]); await wait(50); $$(".row .name")[2].click(); ${automation}`);
+    await run(`${resting} openedByApp(1); openedByApp(2, "shell"); openedByApp(3); rest(["A", 90, 900], ["B", 40, 640, { runs: ["next-server", "git"] }], ["C", 20, 300]); await wait(50); $$(".row .name")[2].click(); ${automation}`);
     const close = (name) => run(`await wait(50); $$("#idle-list .pref").find((n) => n.querySelector("b").textContent === "${name}").querySelector("button").click()`);
     const dialog = () => run(`await wait(50); return $$("#confirm")[0].open && ["h", "text", "yes"].map((part) => $$("#confirm-" + part)[0].textContent)`);
     const said = () => run(`await wait(50); return [$$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent, $$("#side-error")[0].textContent]`);
@@ -976,7 +976,7 @@ try {
     // This one runs in the user's own shell, and does not end by itself.
     await run(`replies.stop = ({ force }) => (force ? Promise.resolve() : Promise.reject("stillRunning"))`);
     await close("B");
-    assert.deepEqual(await dialog(), ['Close "B"?', `${kept} It still runs a command it started. Closing usually ends that too.`, "Close"]);
+    assert.deepEqual(await dialog(), ['Close "B"?', `${kept} It still runs what it started: next-server, git. Closing usually ends that too.`, "Close"]);
     await click("#confirm-yes");
     assert.equal((await dialog())[0], "It does not respond");
     await click("#confirm-yes");
@@ -1029,6 +1029,43 @@ try {
     await close("G");
     assert.equal((await dialog())[1], "Past has no conversations of this tool. The tool itself may have kept this one.");
     await click('#confirm button[value=""]');
+  });
+
+  await scene("what an idle agent still runs is named in its line and in the question", async () => {
+    const long = "a-program-with-a-name-of-sixty-characters-and-without-a-spac";
+    assert.equal(long.length, 60);
+    await run(`${resting} for (let id = 1; id <= 5; id++) openedByApp(id);
+      rest(["none", 95, 900], ["one", 95, 900, { runs: ["next-server"] }], ["three", 95, 900, { runs: ["node", "git", "tail"] }], ["five", 95, 0, { runs: ["node", "git", "tail", "sleep", "make"] }], ["strange", 95, 900, { runs: ["${long}", "<b>x</b>"] }]);
+      ${automation}`);
+    const seen = (lines) => until(async () => assert.deepEqual((await idleList()).map(([, line]) => line.split(" · ").slice(2)), lines));
+    await seen([["900_MB"], ["900_MB", "runs next-server"], ["900_MB", "runs node, git_+1"], ["runs node, git_+3"], ["900_MB", `runs ${long}, <b>x</b>`]]);
+    /** What the question about this one says, once it is open. */
+    const asks = async (name, title = `Close "${name}"?`) => {
+      await run(`$$("#idle-list .pref").find((n) => n.querySelector("b").textContent === "${name}").control.click()`);
+      await until(async () => assert.deepEqual(await run(`return [$$("#confirm")[0].open, $$("#confirm-h")[0].textContent]`), [true, title]));
+      return run(`return $$("#confirm-text")[0].textContent`);
+    };
+    /** Closes it without a yes, and waits until the page has heard that. */
+    const leave = async () => {
+      await run(`window.left = new Promise((done) => $$("#confirm")[0].addEventListener("close", done, { once: true })); $$('#confirm button[value=""]')[0].click(); await left`);
+    };
+    const kept = "The conversation is kept and can be continued from Past.";
+    for (const [name, runs] of [["none", ""], ["one", "next-server"], ["three", "node, git, tail"], ["five", "node, git, tail and 2 more"], ["strange", `${long}, <b>x</b>`]]) {
+      assert.equal(await asks(name), runs ? `${kept} It still runs what it started: ${runs}. Closing usually ends that too.` : kept);
+      await leave();
+    }
+    for (const width of [560, 861, 1280]) {
+      await resize(width);
+      await asks("strange");
+      assert.deepEqual(await run(`return ["#settings-body", "#idle-list .pref:last-child", "#confirm", "#confirm-text"].filter((what) => $$(what)[0].scrollWidth > $$(what)[0].clientWidth)`), [], `${width}`);
+      await leave();
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+    assert.equal(await run(`return $$("#idle-list p b, #confirm b").length`), 0, "a name is never HTML");
+    await run(`settings.lang = "zh"; board()`);
+    await seen([["900_MB"], ["900_MB", "仍在執行 next-server"], ["900_MB", "仍在執行 node、git_+1"], ["仍在執行 node、git_+3"], ["900_MB", `仍在執行 ${long}、<b>x</b>`]]);
+    assert.equal(await asks("five", "關閉「five」？"), "對話會保留，可以在「以前的對話」繼續。它開始的程式仍在執行：node、git、tail 和另外 2 個。關閉後通常會一併結束。");
+    await leave();
   });
 
   await scene("of two idle agents with the same name the list and the question say which is which", async () => {
@@ -3331,7 +3368,7 @@ try {
       window.counted = { working: 1, waiting: 0, idle: 3 };
       window.busy = { id: "new checkout", tool: "codex", status: "busy", since: now - 40000, startedAt: now - 9e6, doing: { text: "Edit src/cart.ts", at: now - 3000 } };
       window.one = ["fix the login page", 134, 640, { cwd: "/h/projects/shop" }];
-      window.some = [one, ["write the notes", 47, 1310, { commands: true, cwd: "/h/projects/notes" }], ["read the logs", 12, 200, { tool: "codex", cwd: "/h/projects/shop" }]];
+      window.some = [one, ["write the notes", 47, 1310, { runs: ["next-server"], cwd: "/h/projects/notes" }], ["read the logs", 12, 200, { runs: ["tail", "git", "node", "sleep", "a-program-with-a-long-name"], tool: "codex", cwd: "/h/projects/shop" }]];
       const long = "look for every place where the price is rounded, and say in one table which of them round up and which round down".repeat(2);
       window.many = [["the oldest one", 1500, 2150, { tool: "antigravity" }], [long, 600, 640, { cwd: "/h/" + "a-folder-with-a-long-name/".repeat(5) }], ["a-name-without-any-space-that-is-much-longer-than-the-line-has-room-for-in-a-small-window", 200, 900, { account: "work" }], ...some, ...Array.from({ length: 9 }, (_, i) => ["agent " + (i + 1), 29 - i, 310 + i])];
       const entry = (minutes, name, tool, folder, why, kind = "unsent") => ({ at: now - minutes * 60_000, kind, name, tool, folder, why });
@@ -3367,9 +3404,9 @@ try {
     await at("idle-close-same");
     await run(`$$("#confirm")[0].close(); await wait(250); rest(...some); did(entries.slice(0, 4))`);
     await at("automation-some", top);
-    for (const i of [0, 1]) {
+    for (const [i, name] of ["idle-close", "idle-close-command", "idle-close-five"].entries()) {
       await run(`$$("#idle-list button")[${i}].click()`);
-      await at(i ? "idle-close-command" : "idle-close");
+      await at(name);
       // The next question waits until the page has heard the end of this one.
       await run(`$$("#confirm button[value='']")[0].click(); await wait(250)`);
     }

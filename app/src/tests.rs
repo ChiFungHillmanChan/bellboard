@@ -2014,7 +2014,9 @@ fn agents_in_a_terminal_here_that_are_idle_for_long_are_listed_and_none_is_close
     assert_eq!(not.each_ref().map(long), [None; 4], "elsewhere, for nobody knows how long, without a program, and with subagents at work");
 
     let big = |one: &Value| one["mb"].as_u64().unwrap() >= 60;
-    let listed = until("all of them are listed", || Some(now()).filter(|list| list.as_array().unwrap().len() >= 4 && list.as_array().unwrap().iter().any(big)));
+    // The names of what runs below its shell, and none of a shell or of what was typed there.
+    let runs = |one: &Value| one["runs"] == json!(["dd", "sleep"]);
+    let listed = until("all of them are listed", || Some(now()).filter(|list| list.as_array().unwrap().len() >= 4 && list.as_array().unwrap().iter().any(|one| big(one) && runs(one))));
     let listed = listed.as_array().unwrap();
     let keys: HashSet<&str> = listed.iter().map(|one| one["key"].as_str().unwrap()).collect();
     assert_eq!(keys, HashSet::from([&*one, &*command, &*two, &*by_hand.key]));
@@ -2022,7 +2024,7 @@ fn agents_in_a_terminal_here_that_are_idle_for_long_are_listed_and_none_is_close
     for idle in listed {
         let key = idle["key"].as_str().unwrap();
         assert_eq!(idle["since"], json!(hub.session(key).unwrap().since));
-        assert_eq!((&idle["commands"], big(idle)), (&json!(key == command), key == command), "{idle}");
+        assert_eq!((runs(idle), idle["runs"] == json!([]), big(idle)), (key == command, key != command, key == command), "{idle}");
     }
 
     // The page hears of it, but only when something has changed.

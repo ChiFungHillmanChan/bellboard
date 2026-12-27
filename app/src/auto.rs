@@ -26,8 +26,8 @@ pub struct IdleNow {
     pub since: i64,
     /// The memory of its program and of all that this has started.
     pub mb: u64,
-    /// It still runs a command that it has started.
-    pub commands: bool,
+    /// The names of the programs that it has started and that still run. See `Processes::runs`.
+    pub runs: Vec<String>,
 }
 
 #[tauri::command]
@@ -63,7 +63,7 @@ pub fn look<R: Runtime>(app: &AppHandle<R>) {
     let mut idle = vec![];
     if !found.is_empty() {
         let mut processes = Processes::now();
-        idle.extend(found.into_iter().map(|(since, key, pid)| IdleNow { key, since, mb: processes.tree_mb(pid), commands: processes.runs_commands(pid) }));
+        idle.extend(found.into_iter().map(|(since, key, pid)| IdleNow { key, since, mb: processes.tree_mb(pid), runs: processes.runs(pid) }));
     }
     let changed = {
         let mut auto = lock(&hub.auto);
