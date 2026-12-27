@@ -1,4 +1,4 @@
-import { few, idleWords, rests } from "./auto.js";
+import { drawQueue, few, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
 import { $, askWith, button, confirmed, createMeter, el, put, putMeter, settleLast } from "./dom.js";
@@ -47,11 +47,10 @@ function apart(s) {
 }
 /** Its name, with that. */
 const fullName = (s) => [nameOf(s), ...Object.values(apart(s))].filter(Boolean).join(" · ");
-/** The page's own words for a code; anything else is the tool's own message. */
-const reason = (error) => {
-  const key = `error.${error}`;
-  return t(key) === key ? String(error || t("error.failed")) : t(key);
-};
+/** The page's own words for a code, from the first of these places that has some. */
+const wordsFor = (code, ...places) => places.map((place) => `${place}.${code}`).filter((key) => t(key) !== key).map((key) => t(key))[0];
+/** The same; anything else is the tool's own message. */
+const reason = (error) => wordsFor(error, "error") ?? String(error || t("error.failed"));
 
 // ---- the filter. Which states and tool are picked is remembered; the search is not.
 const filter = { chosen: new Set(), tool: "", text: "" };
@@ -282,6 +281,9 @@ const isSent = (s) => sent.has(askId(s)) && (beat?.at ?? 0) < sent.get(askId(s))
 const askId = (s) => s.ask?.id ?? (s.says ? `${s.terminal}:${s.says.number}` : undefined);
 // The cards have just moved, so a second click could land on another question.
 const settle = { shown: "", until: 0 };
+const settleLine = { shown: "", until: 0 }; // the same for the agents that wait in the line, which are under the cards
+/** `now`: all that decides where something stands. */
+const moved = (place, now) => { if (place.shown !== now) Object.assign(place, { shown: now, until: performance.now() + 600 }); };
 
 /** Sends one answer, and only while the terminal's screen shows what the user has just read: `seen`
  *  says whether it does. The terminal may be one that is not on the page's screen. */
@@ -542,9 +544,80 @@ function renderPast() {
   });
 }
 
-// ---- what the app finds and does by itself (auto.js)
-const NONE = { idle: [] };
+// ---- what the app finds and does by itself, and the new agents that wait in the line (auto.js)
+const NONE = { idle: [], queue: [], load: null, held: null, working: 0 };
 let auto = NONE;
+let heard = 0; // how often the app has told of it
+/** How full the computer is changes with each look at it. The page draws that where it can be seen with the next second,
+ *  as it does with every age, and nothing else for it. */
+function hear(news) {
+  const seen = () => JSON.stringify([auto.idle, auto.queue, auto.held]);
+  const before = seen();
+  heard++;
+  auto = { ...NONE, ...news };
+  if (seen() !== before) renderAwake();
+}
+/** Asks for it. What the app has told in the meantime is newer than the answer. */
+async function askAuto() {
+  const [before, now] = [heard, { ...NONE, ...(await invoke("get_auto")) }];
+  if (heard === before) hear(now);
+  return now;
+}
+
+/** What one of the line is called: it has no name yet, and nothing tells it from the others but this. */
+const nameInLine = (one) => `${toolOf(one)}, ${shortPath(one.folder, state?.home ?? "")}`;
+const inLine = (id) => auto.queue.find((one) => one.id === id);
+
+/** Starts one of the line now. Beside the button stands what it waits for, so there is no question. */
+async function startNow(id) {
+  const one = inLine(id);
+  if (!one) return;
+  trouble = null;
+  render();
+  await invoke("queue_start", { id }).catch((code) => {
+    if (code === "gone") return; // it is being opened already
+    trouble = { key: "line", text: `${nameInLine(one)}: ${wordsFor(code, "did.why") ?? reason(code)}` };
+    render();
+  });
+}
+
+/** Takes one out of the line. That is a question only when the user has typed something for it: the rest is quickly
+ *  chosen again. */
+async function takeOut(id) {
+  const one = inLine(id);
+  if (!one) return;
+  if (one.first && !(await confirmed({ title: t("queue.removeH", nameInLine(one)), text: t("queue.remove"), yes: t("remove") }))) return;
+  trouble = inLine(id) ? null : { key: "line", text: `${nameInLine(one)}: ${reason("leftLine")}` }; // it had its turn while that was asked
+  render();
+  if (!trouble) invoke("queue_remove", { id });
+}
+
+function renderQueue() {
+  const { queue } = auto;
+  $("queue").hidden = showsPast || !queue.length;
+  // With the mouse only what was under the pointer long enough to be read. A key goes to the button that has the focus.
+  const act = (run) => (id, event) => { if (!event.detail || performance.now() > settleLine.until) run(id); };
+  drawQueue($("queue"), { auto, most: state?.settings.mostWorking, home: state?.home ?? "", t, span, toolOf, nameInLine, onStart: act(startNow), onRemove: act(takeOut) }, bar.querySelector("[data-new]"));
+  $("in-line").hidden = !queue.length;
+  put($("in-line"), queue.length ? t("queue.count", queue.length) : "");
+  $("in-line").title = t("queue.open");
+}
+
+/** Brings the line into sight, wherever the user is: one that waits is not on the board, and in no terminal. `last`: the
+ *  one that has just come. */
+function showLine(last = false) {
+  closeSettings();
+  showsPast = false;
+  side.widen(false);
+  if (!$("home").offsetWidth) side.close(); // in a narrow window the panel covers the board
+  render();
+  const [newest, has] = [$("queue").querySelector(".rows").lastElementChild, document.activeElement];
+  ((last && newest) || $("queue")).scrollIntoView({ block: "nearest" });
+  // What had the keys may be out of sight now.
+  if (has === document.body || !has?.getClientRects().length) bar.querySelector("[data-new]").focus();
+}
+$("in-line").addEventListener("click", () => showLine());
+
 let log = [];
 let asks = 0;
 /** Asked for only when the app has said that it did something. */
@@ -619,9 +692,11 @@ function render() {
   waiting.filter(mayHaveMenu).forEach(readMenu);
   // All that stands above the cards and moves them when it comes or goes, and the cards themselves.
   const cards = JSON.stringify([settingsOpen(), notice, $("tool-filter").hidden, $("idle").hidden, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal])]);
-  if (settle.shown !== cards) Object.assign(settle, { shown: cards, until: performance.now() + 600 });
+  moved(settle, cards);
+  moved(settleLine, JSON.stringify([cards, !all.length, !groups.length, auto.queue.map(({ id, why }) => [id, why]), auto.held]));
   for (const known of [sent, read, reading]) for (const id of known.keys()) if (!all.some((s) => askId(s) === id)) known.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
+  renderQueue();
   renderUsage();
   put($("empty-text"), t(state ? "boardEmpty" : "starting"));
   $("empty-hint").hidden = !state;
@@ -679,7 +754,7 @@ let fitted = ""; // what stood in the bar when its words were chosen
 /** The button in the bar says in full what it opens, where nothing else there has to give way for that. How wide the
  *  words are depends on the font, so they are tried. `inFrame`: the page is about to be drawn with this size. */
 function fitNew(inFrame = false) {
-  const now = JSON.stringify([innerWidth, lang, $("counts").textContent, $("usage").textContent, Boolean(newer)]);
+  const now = JSON.stringify([innerWidth, lang, $("counts").textContent, $("in-line").textContent, $("usage").textContent, Boolean(newer)]);
   if (now === fitted) return;
   fitted = now;
   // Until the page is drawn the window can be small again. `sizes` tells only of another size than in the last frame,
@@ -780,7 +855,10 @@ async function update() {
         failure = reason(error);
         return render();
       }
-      if (!(await confirmed({ title: t("confirm.updateH", newer.version), text: t("confirm.update"), yes: t("confirm.updateYes") }))) return;
+      // The app refuses for an agent that runs here as for one that waits in the line.
+      const waiting = auto.queue.length;
+      const open = !waiting || [...terminals.values()].some((one) => !one.ended);
+      if (!(await confirmed({ title: t("confirm.updateH", newer.version, open), text: t("confirm.update", open, waiting), yes: t("confirm.updateYes") }))) return;
     }
   }
 }
@@ -790,6 +868,8 @@ let chosen = null;
 let account = ""; // its name, or ANOTHER
 const ANOTHER = "+"; // no account can have this name
 let phone = false; // whether the user can go on with it on a phone, where its maker has a way for that
+let held = null; // what the app said of the computer when it would hold this agent, while the user is asked about that
+let openings = 0; // how often the dialog was opened: an answer that comes late may be about another agent
 let recent = []; // folders used before, newest first
 try {
   recent = JSON.parse(localStorage.getItem("folders")) ?? [];
@@ -837,12 +917,16 @@ function renderNew() {
   const absent = state.tools.filter((tool) => !tool.installed).map((tool) => tool.name);
   put($("absent"), absent.length ? t("notInstalled", ...absent) : "");
   put($("new-start"), t("start", toolName(chosen))); // in a low window the tool itself can be out of sight
+  $("new-start").hidden = held !== null;
+  for (const id of ["held-why", "held-anyway", "held-wait"]) $(id).hidden = held === null;
+  put($("held-why"), held ? heldWords(held) : "");
+  $("launch-hint").hidden = held !== null; // the question has its place
   const folders = [...new Set([...recent, ...state.groups.map((g) => g.root)])].filter((f) => f && f !== state.home).slice(0, 6);
   sync($("folders"), folders, (folder) => folder, (folder) => {
     const button = el("button");
     button.type = "button";
     button.title = folder;
-    button.addEventListener("click", () => { $("folder").value = shortPath(folder, state.home); put($("new-error"), ""); });
+    button.addEventListener("click", () => { $("folder").value = shortPath(folder, state.home); put($("new-error"), ""); unhold(); });
     return button;
   }, (button, folder) => put(button, shortPath(folder, state.home)));
   markEdge();
@@ -859,6 +943,8 @@ new ResizeObserver(() => {
 function openNew(another = false) {
   if (!state || $("new").open) return;
   put($("new-error"), "");
+  held = null;
+  openings++;
   const usable = (id) => state.tools.some((tool) => tool.id === id && tool.installed);
   if (!usable(chosen)) chosen = [localStorage.getItem("tool"), ...state.tools.map((tool) => tool.id)].find(usable) ?? null;
   $("folder").value ||= shortPath(recent[0] ?? state.groups[0]?.root ?? "", state.home);
@@ -882,10 +968,47 @@ $("outside").addEventListener("change", renderNew);
 $("first").addEventListener("focus", () => $("first").scrollIntoView({ block: "nearest" }));
 
 $("new-cancel").addEventListener("click", () => $("new").close());
-$("new-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
+
+const heldWords = ({ held, working, load }) => (held === "most" ? t("queue.held.most", working, state.settings.mostWorking) : t(`queue.held.${held}`, Math.round((held === "memory" ? load?.mem : load?.cpu) ?? 0)));
+/** The question was about the agent as it was chosen then. */
+function unhold() {
+  if (!held) return;
+  held = null;
+  renderNew();
+}
+// A field with text says "change" only when the focus leaves it, and the question itself takes the focus. A menu says
+// "input" before what was chosen in it is known here, and would be drawn as it was.
+for (const [kind, ofText] of [["input", true], ["change", false]]) $("new-what").addEventListener(kind, ({ target }) => { if (target.matches("[type=text], textarea") === ofText) unhold(); });
+for (const [id, line] of [["held-anyway", false], ["held-wait", true]]) {
+  // One of them stands where the button was that has brought the question. Neither the second half of a double click
+  // there nor an Enter that is still held down is an answer.
+  $(id).addEventListener("click", ({ detail }) => { if (detail < 2) start(line); });
+  $(id).addEventListener("keydown", (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); });
+}
+
+/** Opens a terminal here: { id }, or { queued } when the agent waits in the line now, or { full }: nothing has happened,
+ *  and that is why the user has to be asked first. */
+async function openOrAsk(what, about, line) {
+  // There can be room again before the app has said why there was none. Then it is asked once more, and not for ever.
+  for (let i = 0; i < 4; i++) {
+    try {
+      return { id: await openHere(what, about, line) };
+    } catch (code) {
+      if (code === "queued") return { queued: true };
+      if (code !== "held") throw code;
+      const now = await askAuto();
+      if (now.held) return { full: now };
+    }
+  }
+  throw "failed";
+}
+
+/** Opens what the dialog is about. `line`: what the user has answered when they were asked whether it waits in the line. */
+async function start(line = null) {
+  if ($("new-start").disabled) return; // the app has not answered yet
   if (!chosen) return put($("new-error"), t("launchError.noTool"));
-  const typed = $("folder").value.trim();
+  const [typed, mine] = [$("folder").value.trim(), openings];
+  const stays = () => $("new").open && mine === openings; // the user has neither closed it nor begun anew
   $("new-start").disabled = true;
   let undo = () => {};
   try {
@@ -896,40 +1019,73 @@ $("new-form").addEventListener("submit", async (event) => {
     const name = own ? account : null;
     if (goesOutside()) await invoke("launch", { tool: chosen, folder: typed, account: name });
     else {
-      $("new").close(); // the terminal has to be visible to know its size
       const about = { tool: chosen, account: name, folder };
-      const [settings, has] = [settingsOpen(), document.activeElement];
-      undo = () => {
-        if (side.current.starting !== about) return; // the user has gone somewhere else by now
-        side.goBack();
-        if (settings) openSettings();
-        render();
-        has.focus(); // the dialog gives the keys back to that when it closes
-      };
-      closeSettings();
-      side.prepare(about);
-      render(); // whatever stands above and under it has its place before it is measured
       const first = hasFirst() && $("first").value.trim() ? $("first").value : null;
       const what = chosen === SHELL ? { shell: { folder: typed } } : { new: { tool: chosen, folder: typed, account: name, phone: phone && can(chosen, "phone"), first } };
-      const id = await openHere(what, about);
-      began(id, first);
-      if (first) $("first").value = "";
-      if (side.current.starting === about) side.open(null, id);
-      render();
+      // Where a question can come, nothing moves behind the dialog before it is clear that there is none.
+      const waits = chosen !== SHELL && (line ?? (state.settings.mostWorking > 0 || state.settings.holdBusy));
+      if (!waits) {
+        $("new").close(); // the terminal has to be visible to know its size
+        const [settings, has] = [settingsOpen(), document.activeElement];
+        undo = () => {
+          if (side.current.starting !== about) return; // the user has gone somewhere else by now
+          side.goBack();
+          if (settings) openSettings();
+          render();
+          has.focus(); // the dialog gives the keys back to that when it closes
+        };
+        closeSettings();
+        side.prepare(about);
+        render(); // whatever stands above and under it has its place before it is measured
+      }
+      const { id, queued, full } = await openOrAsk(what, about, line);
+      if (full) {
+        undo();
+        if (mine === openings && (stays() || !waits)) ask(full);
+        return;
+      }
+      if (first && $("first").value === first) $("first").value = "";
+      const shows = waits ? stays() : side.current.starting === about;
+      if (waits && shows) $("new").close();
+      if (queued) {
+        if (shows) showLine(true);
+      } else {
+        began(id, first);
+        if (shows) {
+          closeSettings();
+          side.open(null, id);
+        }
+        render();
+      }
     }
     recent = [folder, ...recent.filter((f) => f !== folder)].slice(0, 6);
     localStorage.setItem("folders", JSON.stringify(recent));
     localStorage.setItem("tool", chosen);
-    $("new").close();
+    if (stays()) $("new").close();
   } catch (code) {
     undo();
+    held = null;
     if (!$("new").open) $("new").showModal();
     render();
-    if (code === "noFolder") $("folder").focus(); // most likely a typing error
-    const key = `launchError.${code}`;
-    put($("new-error"), t(key) === key ? t("launchError.failed") : t(key));
+    if (code === "noFolder" || line !== null) $("folder").focus(); // most likely a typing error; and the buttons of the question are gone
+    put($("new-error"), wordsFor(code, "launchError", "error") ?? t("launchError.failed"));
+  } finally {
+    $("new-start").disabled = false;
   }
-  $("new-start").disabled = false;
+}
+
+/** Asks in the dialog itself whether the agent waits. */
+function ask(full) {
+  held = full;
+  put($("new-error"), "");
+  if (!$("new").open) $("new").showModal();
+  render();
+  $("held-wait").focus();
+}
+
+$("new-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!held) start(); // Enter in a field does not answer a question
 });
 document.addEventListener("click", (event) => {
   if (event.target.closest?.("[data-new]")) openNew();
@@ -980,10 +1136,10 @@ await listen("beat", ({ payload }) => {
 await listen("settings-asked", ({ payload }) => showSettings(payload));
 await listen("terminal-opened", ({ payload }) => adopt(payload));
 await listen("terminal-behind", ({ payload }) => behind(payload));
-await listen("auto", ({ payload }) => { auto = payload; renderAwake(); });
-await listen("first-unsent", ({ payload: { key, id, why } }) => {
-  firstUnsent(id, why);
-  readLog();
+await listen("auto", ({ payload }) => hear(payload));
+await listen("noted", readLog);
+await listen("first-unsent", ({ payload: { key, id, why, text } }) => {
+  firstUnsent(id, why, text);
   // Said where the user looks now: they think that it works.
   const s = side.current.terminal !== id && find(key);
   if (s) trouble = { key, text: `${nameOf(s)}: ${why === "unsent" ? reason(why) : t("say.first", reason(why))}`, boxed: true };
@@ -995,9 +1151,9 @@ await listen("terminal-ended", ({ payload }) => {
   side.forgetOld();
   renderAwake();
 });
-await listen("quit-asked", async ({ payload }) => {
+await listen("quit-asked", async ({ payload: { open, waiting } }) => {
   invoke("heard");
-  if (await confirmed({ title: t("confirm.quitH", payload), text: t("confirm.quit"), yes: t("quit") })) invoke("quit");
+  if (await confirmed({ title: t("confirm.quitH", open), text: t("confirm.quit", open, waiting), yes: t("quit") })) invoke("quit");
 });
 await listen("go-to", ({ payload }) => {
   const s = sessions().find((one) => one.key === payload);
@@ -1010,7 +1166,7 @@ await listen("close-asked", async ({ payload }) => {
   const dialog = $("closing");
   if (!settleLast(dialog)) return;
   const place = t(mac ? "closing.mac" : "closing.windows");
-  put($("closing-text"), t("closing.text", place));
+  put($("closing-text"), t("closing.text", place, auto.queue.length));
   const choice = await askWith(dialog, (value) => value);
   if (!choice) return;
   if ($("closing-box").checked) await invoke("set_settings", { patch: { onClose: choice } }).catch(() => {});
@@ -1024,8 +1180,7 @@ await listen("newer", ({ payload }) => {
 });
 await listen("update-asked", () => { showSettings("about"); update(); }); // there it says how far it is
 newer ??= await invoke("get_newer");
-const found = await invoke("get_auto");
-if (found && auto === NONE) auto = found; // unless there is news already
+await askAuto();
 readLog();
 version = await invoke("get_version");
 for (const terminal of await invoke("terminals")) adopt(terminal); // before the board can lead to one

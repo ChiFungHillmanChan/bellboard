@@ -78,7 +78,9 @@ select {
 }
 .usage:hover { background: var(--well); }
 .usage[hidden] + .btn { margin-left: auto; }
-.usage .meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; gap: 4px 7px; max-width: 100%; height: 34px; line-height: 1.2; }
+/* It has no width, and is there for the first account: with something before it, that goes to the second line too. */
+.usage::before { content: ""; height: 34px; margin-right: -18px; }
+.usage .meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; gap: 4px 7px; min-width: 64px; max-width: 100%; height: 34px; line-height: 1.2; }
 .usage .meter em { overflow: hidden; text-overflow: ellipsis; font-style: normal; text-align: left; }
 .usage .meter i { grid-area: 2 / 1 / auto / -1; width: 100%; height: 3px; }
 .usage .meter span { color: var(--text); font-weight: 500; }
@@ -141,7 +143,13 @@ select {
   #tool-filter { order: 2; max-width: 45%; margin-top: 8px; }
 }
 main { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 28px; }
-#board, #past { max-width: 1160px; margin: 0 auto; }
+#board, #past, #queue { max-width: 1160px; margin: 0 auto; }
+#queue { margin-bottom: 20px; }
+#queue b { font-weight: 600; }
+#queue .line { flex-wrap: wrap; gap: 2px 8px; }
+#queue .line > * { min-width: 0; max-width: 100%; }
+#queue .tag { overflow: hidden; text-overflow: ellipsis; }
+.pair { display: flex; gap: 8px; }
 .notice { background: var(--card); border: 1px solid var(--orange); border-radius: 12px; padding: 10px 14px; margin: 14px 20px 0; max-height: 30vh; overflow: auto; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .empty { display: grid; justify-items: center; gap: 12px; text-align: center; padding: 15vh 20px; overflow-wrap: anywhere; }
 .project { margin-bottom: 20px; }
@@ -265,14 +273,17 @@ button.choice:hover { border-color: var(--accent); }
 .pref + .pref, .account + .account { border-top: 1px solid var(--line); }
 #fresh.stale .small { color: var(--orange-text); font-weight: 600; }
 #shortcuts .pref { padding-block: 6px; }
-#shortcuts > .small { margin: 8px 6px 0; }
+:is(#shortcuts, #limit) > .small { margin: 8px 6px 0; }
+#load { margin-top: 4px; color: var(--text); font-variant-numeric: tabular-nums; }
 kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--control); box-shadow: inset 0 1px 0 var(--edge); color: var(--text); font: 500 12.5px/1.2 var(--ui); white-space: nowrap; }
 #idle-list .pref { flex-wrap: nowrap; } /* one short button for each: beside the words there is always room for it */
-#idle-list .pref .small { word-break: keep-all; } /* also "分鐘" is on one line: Chinese has no spaces to hold together */
+:is(#idle-list, #queue) .pref .small { word-break: keep-all; } /* also "分鐘" is on one line: Chinese has no spaces to hold together */
 /* What the app did by itself: when, and in words. */
 .did { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 0 12px; padding: 10px 16px; overflow-wrap: anywhere; }
 .did + .did { border-top: 1px solid var(--line); }
 .did .at { color: var(--second); font-size: 12.5px; line-height: 21px; font-variant-numeric: tabular-nums; }
+/* What stood last in a terminal that nobody saw. */
+.did pre { margin: 6px 0; padding: 8px 12px; border-radius: 10px; background: var(--well); font: 12px/1.5 var(--code); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 /* A tool that is not here steps back, so that the others are seen first. */
 .absent b { color: var(--second); }
 .path { font: 12px/1.5 var(--code); user-select: text; -webkit-user-select: text; }
@@ -423,6 +434,8 @@ dialog form, #new-form > div { padding: 20px 22px; display: grid; grid-template-
 #new-form > #new-what { flex: 0 1 auto; min-height: 0; overflow: hidden auto; padding-bottom: 8px; scroll-padding: 8px; }
 #new-form > #new-foot { flex: none; padding-top: 0; }
 #new-form.slides > #new-foot { padding-top: 10px; border-top: 1px solid var(--line); }
+/* Why the agent would have to wait. The two answers are under it. */
+#held-why { padding: 8px 12px; border: 1px solid var(--orange); border-radius: 12px; background: var(--card); font-weight: 600; }
 /* What a low window has no room for: the tools that are not here are in Settings too, and how a tool is run is the
    same each time. */
 @media (max-height: 560px) { #absent, #phone-hint:not(:empty) + #launch-hint { display: none; } }

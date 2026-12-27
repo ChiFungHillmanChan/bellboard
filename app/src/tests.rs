@@ -1,6 +1,7 @@
 //! The app's own commands, called the way the page calls them, with a stand-in for `claude`.
 
 use super::*;
+use bellboard_core::load::Load;
 use bellboard_core::types::{AccountInfo, Status, Subagent};
 use bellboard_core::usage::Limit;
 use serde_json::json;
@@ -162,10 +163,12 @@ done
 
 /// Says at once what the name of its folder says, "busy" or "asks", or else that it is idle, and stays like that. It
 /// waits without another program, except in a folder with the name "command": there it runs one in a shell, and that
-/// one holds 64 MB. In one with the name "stays" it does not end when it is asked to.
+/// one holds 64 MB. In one with the name "stays" it does not end when it is asked to, and in "sign-in" it ends at once.
+/// It ends too when "end" is typed. Its arguments are in its folder.
 const RESTING_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
-case "$PWD" in */busy) status=busy ;; */asks) status=waiting ;; *) status=idle ;; esac
+echo "$*" > args
+case "$PWD" in */busy) status=busy ;; */asks) status=waiting ;; */sign-in) printf 'not signed in'; exit ;; *) status=idle ;; esac
 case "$0" in
 *codex) printf '\033]7501;state=%s:app=codex\033\\' "$status" ;;
 *) echo "{\"pid\":$$,\"sessionId\":\"s$$\",\"cwd\":\"$PWD\",\"status\":\"$status\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" ;;
@@ -174,7 +177,7 @@ case "$PWD" in
 */command) sh -c 'dd if=/dev/zero bs=67108864 count=1 2>/dev/null | sleep 120; true' & ;;
 */stays) trap '' TERM ;;
 esac
-while read -r _; do :; done
+while read -r word; do [ "$word" = end ] && exit; done
 "#;
 
 /// Which programs are started, and in which folders they look, is in the environment. That is one for
@@ -513,9 +516,9 @@ fn open_answer_and_stop() {
     assert_eq!(call(&window, "get_newer", json!({})), Ok(json!({ "version": "9.9.9", "notes": "news", "percent": null })));
     assert_eq!(call(&window, "update_now", json!({ "end": false })), Err(json!("agentsRun")));
     assert!(nothing_runs().is_none());
-    let running: Vec<u32> = lock(&app.state::<Hub>().terminals).open.keys().copied().collect();
-    assert_eq!(update::leave(app.handle(), &[99]), Err("agentsRun"), "this one was started after the user had agreed");
-    assert_eq!(update::leave(app.handle(), &running), Ok(()));
+    let others = update::Agreed { terminals: vec![99], line: 0 };
+    assert_eq!(update::leave(app.handle(), &others), Err("agentsRun"), "this one was started after the user had agreed");
+    assert_eq!(update::leave(app.handle(), &update::Agreed::to_all(&app.state::<Hub>())), Ok(()));
     assert_eq!(open(json!({ "new": { "tool": "claude", "folder": work } })), Err(json!("updating")), "it would end at once");
     app.state::<Hub>().leaving.store(false, Ordering::SeqCst);
     lock(&app.state::<Hub>().newer).as_mut().unwrap().percent = Some(40);
@@ -578,7 +581,7 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
 
     // Opened by the app: nobody looks, and everything is kept.
     let written = |id: u32| lock(&lock(&hub.terminals).open[&id].written).scroll.copy();
-    let open_one = |name: &str| open(app.handle(), serde_json::from_value(new(name)).unwrap(), 100, 30, None);
+    let open_one = |name: &str| open(app.handle(), serde_json::from_value(new(name)).unwrap(), 100, 30, None, By::User);
     let id = open_one("three").unwrap();
     assert_eq!(opened(), Some(view(id, "three")));
     let text = |seen: &Mutex<Vec<Vec<u8>>>| String::from_utf8(lock(seen).concat()).unwrap();
@@ -703,7 +706,7 @@ fn the_window_does_not_wait_for_the_search_for_the_tools() {
     let _place = place(COUNTING_STAND_IN);
     let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
     let (go, search) = held();
-    start_with(&mut app, search).unwrap();
+    start_with(&mut app, search, Default::default()).unwrap();
     let hub = app.state::<Hub>();
     let found = || lock(&hub.tools).iter().any(|t| t.id == CODEX && t.installed);
     assert!(!found(), "the start is over, and the search goes on");
@@ -730,7 +733,7 @@ fn the_board_goes_on_without_the_tools_when_the_search_does_not_end() {
     let only_a_terminal = [(SHELL.to_string(), true)];
     let (go, search) = held();
     let began = Instant::now();
-    start_with(&mut app, search).unwrap();
+    start_with(&mut app, search, Default::default()).unwrap();
     assert_eq!(shows("the first look comes, though the search goes on", &|_| true), only_a_terminal);
     assert!(began.elapsed() >= Duration::from_secs(2), "it waits for them first: {:?}", began.elapsed());
 
@@ -979,7 +982,7 @@ impl<'a> Flood<'a> {
         }
         let (output, seen) = page();
         let what = serde_json::from_value(json!({ "shell": { "folder": folder } })).unwrap();
-        let id = open(window.app_handle(), what, 100, 30, Some(output)).unwrap();
+        let id = open(window.app_handle(), what, 100, 30, Some(output), By::User).unwrap();
         Flood { window, id, folder, seen }
     }
     fn attach(&self) -> Pieces {
@@ -1327,7 +1330,7 @@ impl<'a> Agent<'a> {
         let folder = place.base.join("work").join(tool).join(name);
         fs::create_dir_all(&folder).unwrap();
         let what = json!({ "new": { "tool": tool, "folder": folder, "first": first } });
-        let id = open(window.app_handle(), serde_json::from_value(what).unwrap(), 100, 30, None).unwrap();
+        let id = open(window.app_handle(), serde_json::from_value(what).unwrap(), 100, 30, None, By::User).unwrap();
         Agent { window, id, folder }
     }
     /// Its key, once the board shows it like this.
@@ -1938,10 +1941,10 @@ fn the_first_message_waits_until_the_agent_does() {
     fs::write(opens.folder.join("go"), "").unwrap();
     until("it is sent after all", || (opens.file("sent") == "3 tests\n").then_some(()));
     assert_eq!(opens.file("keys"), "\x1b[200~3 tests \x1b[201~\r");
-    assert_eq!(next(), json!({ "key": busy.key(Lamp::Working), "id": busy.id, "why": "notIdle" }));
+    assert_eq!(next(), json!({ "key": busy.key(Lamp::Working), "id": busy.id, "why": "notIdle", "text": "hello" }));
     assert_eq!(without_time(log()).last(), Some(&entry(&busy, "notIdle")));
     assert_eq!(busy.keys(), "", "never typed blind");
-    assert_eq!(next(), json!({ "key": newer.key(Lamp::Idle), "id": newer.id, "why": "asking" }), "only after all the time");
+    assert_eq!(next(), json!({ "key": newer.key(Lamp::Idle), "id": newer.id, "why": "asking", "text": "3 tests" }), "only after all the time");
     assert_eq!(without_time(log()), [entry(&newer, "asking"), entry(&busy, "notIdle")], "one for each, and none for those that were sent");
     assert_eq!(json!(Activities::open(place.base.join("data/activity.json")).list()), log(), "it is in the app's own folder");
     assert_eq!(newer.keys(), "");
@@ -2048,6 +2051,388 @@ fn agents_in_a_terminal_here_that_are_idle_for_long_are_listed_and_none_is_close
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
+/// What a stand-in for Claude Code writes when it begins to do something else.
+fn says(place: &Place, s: &Session, status: &str) {
+    let text = json!({ "pid": s.pid, "sessionId": s.session_id, "cwd": s.cwd, "status": status }).to_string();
+    fs::write(place.base.join(format!("config/sessions/{}.json", s.pid.unwrap())), text).unwrap();
+}
+
+/// The app with a line that counts only what works in the terminals of this app, on a computer that is as full as the
+/// test says. What else runs on the real one changes nothing.
+struct Lined {
+    place: Place,
+    app: App<MockRuntime>,
+    window: WebviewWindow<MockRuntime>,
+    load: Arc<Mutex<Load>>,
+}
+
+impl Lined {
+    fn new(claude: &str) -> Self {
+        let place = place(claude);
+        fs::write(place.base.join("bin/codex"), claude).unwrap();
+        let load = Arc::new(Mutex::new(Load { cpu: 10.0, mem: 10.0 }));
+        let now = load.clone();
+        let meter = move || {
+            let now = now.clone();
+            Box::new(move || *lock(&now)) as auto::Meter
+        };
+        let working = |board: &Snapshot| board.groups.iter().flat_map(|g| &g.sessions).filter(|s| s.terminal.is_some() && s.lamp() == Lamp::Working).count();
+        let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
+        start_with(&mut app, installed, auto::Around { working, meter: Box::new(meter) }).unwrap();
+        let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        Lined { place, app, window, load }
+    }
+    fn hub(&self) -> State<'_, Hub> {
+        self.app.state()
+    }
+    fn set(&self, patch: Value) {
+        call(&self.window, "set_settings", json!({ "patch": patch })).unwrap();
+    }
+    fn folder(&self, name: &str) -> PathBuf {
+        let folder = self.place.base.join("work").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+    /// What the page asks for when the user starts one in this folder. `line`: what they have said to the question.
+    fn ask(&self, name: &str, more: Value, line: Option<bool>) -> Result<Value, Value> {
+        let mut new = json!({ "tool": "claude", "folder": self.folder(name) });
+        new.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        call(&self.window, "open_here", json!({ "what": { "new": new }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7", "line": line }))
+    }
+    /// An agent that works, and the limit is one.
+    fn full(&self) -> Agent<'_> {
+        self.set(json!({ "mostWorking": 1 }));
+        let agent = Agent::new(&self.window, &self.place, "claude", "busy", None);
+        agent.key(Lamp::Working);
+        agent
+    }
+    /// It has nothing more to do.
+    fn rests(&self, agent: &Agent) {
+        says(&self.place, &self.hub().session_in(agent.id).unwrap(), "idle");
+    }
+    fn auto(&self) -> Value {
+        call(&self.window, "get_auto", json!({})).unwrap()
+    }
+    /// The names of the folders of those that wait, in the order of the line.
+    fn waits(&self) -> Vec<String> {
+        self.auto()["queue"].as_array().unwrap().iter().map(|one| last(&one["folder"])).collect()
+    }
+    fn is_open(&self, name: &str) -> Option<u32> {
+        lock(&self.hub().terminals).open.iter().find(|(_, open)| open.folder.ends_with(name)).map(|(id, _)| *id)
+    }
+    /// The app has had the time to start one, and has not done it.
+    fn stays(&self) {
+        let (open, waits) = (lock(&self.hub().terminals).last, self.waits());
+        for _ in 0..4 {
+            assert!(self.hub().look_now(BOARD_MUST_LOOK));
+        }
+        assert_eq!((lock(&self.hub().terminals).last, self.waits()), (open, waits));
+    }
+    /// What the log has of this kind, the oldest first: the name of the folder, and why.
+    fn log(&self, kind: &str) -> Vec<(String, String)> {
+        let log = call(&self.window, "activity", json!({})).unwrap();
+        log.as_array().unwrap().iter().rev().filter(|one| one["kind"] == kind).map(|one| (last(&one["folder"]), one["why"].as_str().unwrap().to_string())).collect()
+    }
+    fn end(&self) {
+        lock(&self.hub().terminals).open.values().for_each(Open::close);
+        until("all have ended", || lock(&self.hub().terminals).open.is_empty().then_some(()));
+    }
+}
+
+fn last(folder: &Value) -> String {
+    Path::new(folder.as_str().unwrap()).file_name().unwrap().to_string_lossy().into_owned()
+}
+
+fn entry(folder: &str, why: &str) -> (String, String) {
+    (folder.to_string(), why.to_string())
+}
+
+#[test]
+fn a_new_agent_over_the_limit_waits_and_starts_when_there_is_room() {
+    let lined = Lined::new(TYPING_STAND_IN);
+    let hub = lined.hub();
+    let (send, opened) = channel();
+    lined.app.listen_any("terminal-opened", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
+    let no = |code: &str| Err(json!(code));
+    lined.set(json!({ "mostWorking": 1 }));
+    let first = lined.ask("busy", json!({}), None).expect("the first agent always starts").as_u64().unwrap() as u32;
+    let s = until("it works", || hub.session_in(first).filter(|s| s.lamp() == Lamp::Working));
+
+    let more = json!({ "first": "go on\n", "phone": false });
+    // Nobody waits, so the next look at the board forgets why it was held. The page asks again then too.
+    let auto = until("the page can say why", || {
+        assert_eq!(lined.ask("next", more.clone(), None), no("held"));
+        Some(lined.auto()).filter(|auto| auto["held"] == "most")
+    });
+    assert_eq!((&auto["queue"], &auto["working"], &auto["load"]), (&json!([]), &json!(1), &Value::Null), "nothing has happened");
+    // What is wrong with it is said at once, and not when its turn comes.
+    for line in [None, Some(true)] {
+        assert_eq!(lined.ask("next", json!({ "folder": "/nope" }), line), no("noFolder"));
+        assert_eq!(lined.ask("next", json!({ "tool": "nothing" }), line), no("notInstalled"));
+        assert_eq!(lined.ask("next", json!({ "account": "nobody" }), line), no("noAccount"));
+        assert_eq!(lined.ask("next", json!({ "first": "x".repeat(20_001) }), line), no("tooLong"));
+    }
+    assert_eq!(lined.waits(), [""; 0]);
+
+    let before = now_ms();
+    assert_eq!(lined.ask("next", more, Some(true)), no("queued"));
+    assert_eq!(lined.ask("after", json!({ "tool": "codex" }), Some(true)), no("queued"));
+    let queue = lined.auto()["queue"].clone();
+    let since = queue[0]["since"].as_i64().unwrap();
+    assert!((before..=now_ms()).contains(&since));
+    assert_eq!(queue[0], json!({ "id": 1, "tool": "claude", "folder": lined.folder("next"), "account": null, "since": since, "why": "most", "schedule": null, "phone": false, "first": true }));
+    assert_eq!((&queue[1]["id"], &queue[1]["tool"], &queue[1]["first"]), (&json!(2), &json!("codex"), &json!(false)));
+    lined.stays();
+    assert_eq!(lined.log("started"), []);
+
+    // A plain terminal and an older conversation are no new agents, and wait for nobody.
+    let shell = call(&lined.window, "open_here", json!({ "what": { "shell": { "folder": lined.place.base } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    assert_eq!(shell, Ok(json!(2)));
+
+    says(&lined.place, &s, "idle");
+    let view = opened.recv_timeout(Duration::from_secs(20)).expect("the page hears of it");
+    assert_eq!(view, json!({ "id": 3, "key": null, "tool": "claude", "folder": lined.folder("next"), "cols": 100, "rows": 30 }));
+    let sent = || fs::read_to_string(lined.folder("next").join("sent")).unwrap_or_default();
+    until("its first message is sent", || (sent() == "go on\n").then_some(()));
+    until("the other one follows", || lined.is_open("after"));
+    until("nobody waits any more", || lined.waits().is_empty().then_some(()));
+    until("both are in the log", || (lined.log("started").len() == 2).then_some(()));
+    assert_eq!(lined.log("started"), [entry("next", "queue"), entry("after", "queue")], "one for each");
+    assert_eq!(lock(&hub.terminals).open.len(), 4, "and nothing was closed for it");
+    until("nothing is held then", || (lined.auto()["held"] == Value::Null).then_some(()));
+    lined.end();
+}
+
+#[test]
+fn the_user_can_start_one_of_the_line_at_once_or_take_it_out() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let hub = lined.hub();
+    let _works = lined.full();
+    for name in ["one", "two", "three"] {
+        assert_eq!(lined.ask(name, json!({}), Some(true)), Err(json!("queued")));
+    }
+    let on = |command: &str, id: u64| call(&lined.window, command, json!({ "id": id }));
+    assert_eq!(on("queue_start", 2), Ok(Value::Null));
+    assert!(lined.is_open("two").is_some(), "in spite of the limit");
+    assert_eq!(on("queue_start", 2), Err(json!("gone")), "a second click");
+    assert_eq!(on("queue_remove", 1), Ok(Value::Null));
+    assert_eq!(on("queue_remove", 1), Ok(Value::Null), "nor does this do anything twice");
+    assert_eq!(on("queue_start", 1), Err(json!("gone")));
+    assert_eq!(lined.waits(), ["three"]);
+
+    // One that cannot be opened keeps its place: the user has heard of it, and what they wrote is not lost.
+    fs::remove_dir(lined.folder("three")).unwrap();
+    assert_eq!(on("queue_start", 3), Err(json!("noFolder")));
+    assert_eq!(lined.auto()["queue"][0]["id"], 3);
+    lined.folder("three");
+    assert_eq!(on("queue_start", 3), Ok(Value::Null));
+    assert_eq!(lined.waits(), [""; 0]);
+
+    assert!(lined.ask("four", json!({}), Some(false)).is_ok(), "the user has said that it starts all the same");
+    assert_eq!(lock(&hub.terminals).open.len(), 4);
+    assert!(lined.is_open("one").is_none());
+    assert_eq!(call(&lined.window, "activity", json!({})), Ok(json!([])), "the app has done nothing by itself");
+    lined.end();
+}
+
+#[test]
+fn one_that_cannot_start_any_more_leaves_the_line_to_the_next() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let works = lined.full();
+    for name in ["gone", "next"] {
+        assert_eq!(lined.ask(name, json!({ "first": "hello" }), Some(true)), Err(json!("queued")));
+    }
+    fs::remove_dir(lined.folder("gone")).unwrap();
+    lined.rests(&works);
+    until("the next one starts", || lined.is_open("next"));
+    until("both are in the log", || (lined.log("started").len() + lined.log("skipped").len() == 2).then_some(()));
+    assert_eq!((lined.log("skipped"), lined.log("started")), (vec![entry("gone", "noFolder")], vec![entry("next", "queue")]));
+    assert_eq!(lined.waits(), [""; 0]);
+    lined.end();
+}
+
+/// There is nobody to ask when the app starts one by itself.
+#[test]
+fn an_agent_that_the_app_starts_by_itself_waits_in_the_line_without_a_question() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let hub = lined.hub();
+    let new = |name: &str| auto::New { tool: "claude".into(), folder: lined.folder(name).display().to_string(), account: None, phone: false, first: None };
+    let start = |name: &str, id: u64| auto::start(lined.app.handle(), new(name), By::Schedule(id));
+    let auto::Started::Opened(first) = start("busy", 7).unwrap() else { panic!("the first one always starts") };
+    lined.set(json!({ "mostWorking": 1 }));
+    until("it works", || hub.session_in(first).filter(|s| s.lamp() == Lamp::Working));
+    assert_eq!(start("later", 8), Ok(auto::Started::Queued(1)));
+    assert_eq!((lined.waits(), &lined.auto()["queue"][0]["why"]), (vec!["later".to_string()], &json!("most")));
+    assert_eq!(auto::start(lined.app.handle(), auto::New { folder: "/nope".into(), ..new("later") }, By::Schedule(9)), Err("noFolder"));
+    says(&lined.place, &hub.session_in(first).unwrap(), "idle");
+    let second = until("it starts", || lined.is_open("later"));
+    let by = |id: u32| hub.with_terminal(id, |open| open.by);
+    assert_eq!((by(first), by(second)), (Ok(By::Schedule(7)), Ok(By::Schedule(8))), "whose it is, is known as long as it is open");
+    lined.end();
+}
+
+/// Being on the phone sends the conversation to the maker of the tool. The switch for new agents can be moved while one
+/// waits, and has no say in it then.
+#[test]
+fn what_the_user_has_said_about_the_phone_stays_with_an_agent_that_waits() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let args = |name: &str| fs::read_to_string(lined.folder(name).join("args")).ok().filter(|args| args.ends_with('\n'));
+    for (switch, phone) in [(true, false), (false, true)] {
+        let name = |name: &str| format!("{name}-{phone}");
+        let works = lined.full();
+        lined.set(json!({ "phoneNew": phone }));
+        assert_eq!(lined.ask(&name("said"), json!({ "phone": phone }), Some(true)), Err(json!("queued")));
+        // One that does not say it means the switch as it is at that moment. Codex has no such way.
+        assert_eq!(lined.ask(&name("silent"), json!({}), Some(true)), Err(json!("queued")));
+        assert_eq!(lined.ask(&name("codex"), json!({ "tool": "codex", "phone": true }), Some(true)), Err(json!("queued")));
+        lined.set(json!({ "phoneNew": switch }));
+        let queue = lined.auto()["queue"].as_array().unwrap().iter().map(|one| one["phone"].as_bool().unwrap()).collect::<Vec<_>>();
+        assert_eq!(queue, [phone, phone, false], "the line says so");
+        lined.rests(&works);
+        for name in [name("said"), name("silent")] {
+            let args = until("it starts", || args(&name));
+            assert_eq!(args.contains("--remote-control"), phone, "{name}, and the switch is {switch}: {args}");
+        }
+        assert!(!until("it starts", || args(&name("codex"))).contains("remote"));
+        until("nobody waits", || lined.waits().is_empty().then_some(()));
+        lined.end();
+        until("the board knows it", || lined.hub().session_in(works.id).is_none().then_some(()));
+    }
+}
+
+#[test]
+fn a_full_computer_holds_a_new_agent_only_when_the_user_wants_that() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let (send, told) = channel();
+    lined.app.listen_any("auto", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
+    let is = |cpu: f32, mem: f32| *lock(&lined.load) = Load { cpu, mem };
+    let shows = |what: &str, cpu: u8, mem: u8| {
+        let shown = json!({ "cpu": f32::from(cpu), "mem": f32::from(mem) });
+        until(what, || (lined.auto()["load"] == shown).then_some(()));
+    };
+    is(20.4, 95.2);
+    lined.stays(); // for some looks at the board
+    assert_eq!((&lined.auto()["load"], told.try_iter().count()), (&Value::Null, 0), "nobody has asked for it");
+    assert!(lock(&lined.hub().meter).is_none());
+
+    lined.set(json!({ "holdBusy": true }));
+    shows("it is read, and shown in whole percents", 20, 95);
+    let first = lined.ask("busy", json!({}), None).expect("the first agent always starts").as_u64().unwrap() as u32;
+    until("it works", || lined.hub().session_in(first).filter(|s| s.lamp() == Lamp::Working));
+    assert_eq!(lined.ask("next", json!({}), None), Err(json!("held")));
+    assert_eq!((&lined.auto()["held"], &lined.auto()["load"]["mem"]), (&json!("memory"), &json!(95.0)));
+    assert_eq!(lined.ask("next", json!({}), Some(true)), Err(json!("queued")));
+    assert_eq!(lined.auto()["queue"][0]["why"], "memory");
+    lined.stays();
+    // The reason is the one of now, and not the one of the moment when it was put there.
+    is(99.0, 95.0);
+    until("the processors are busy too", || lined.auto()["load"]["cpu"].as_f64().filter(|cpu| *cpu > 90.0));
+    assert_eq!(lined.auto()["queue"][0]["why"], "memory", "that comes first");
+    is(99.0, 20.0);
+    until("it waits for something else", || (lined.auto()["queue"][0]["why"] == "cpu").then_some(()));
+    is(20.0, 20.0);
+    until("it starts", || lined.is_open("next"));
+    shows("the load comes down with the rest", 20, 20);
+    lined.stays();
+    let news: Vec<Value> = told.try_iter().map(|mut auto| {
+        auto["working"] = Value::Null;
+        auto
+    }).collect();
+    assert!(news.len() > 3 && news.windows(2).all(|two| two[0] != two[1]), "the page hears only of what is new to it: {news:?}");
+    lined.stays();
+    assert_eq!(told.try_iter().count(), 0, "a load that is the same is no news");
+
+    lined.set(json!({ "holdBusy": false }));
+    until("nobody looks at it any more", || lock(&lined.hub().meter).is_none().then_some(()));
+    assert_eq!((&lined.auto()["load"], &lined.auto()["held"]), (&Value::Null, &Value::Null));
+    is(99.0, 99.0);
+    assert!(lined.ask("third", json!({}), None).is_ok());
+    lined.end();
+}
+
+/// The line is only in the memory of the app, so whoever ends that has to know of it.
+#[test]
+fn the_app_asks_before_it_ends_with_agents_in_the_line() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let hub = lined.hub();
+    let (send, asked) = channel();
+    lined.app.listen_any("quit-asked", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
+    let asked = || asked.recv_timeout(Duration::from_secs(20)).unwrap();
+    call(&lined.window, "page_language", json!({ "zh": false })).unwrap();
+    assert!(may_quit(lined.app.handle()));
+    let works = lined.full();
+    for name in ["one", "two"] {
+        assert_eq!(lined.ask(name, json!({}), Some(true)), Err(json!("queued")));
+    }
+    assert!(!may_quit(lined.app.handle()));
+    assert_eq!(asked(), json!({ "open": 1, "waiting": 2 }));
+    call(&lined.window, "heard", json!({})).unwrap();
+
+    // While a new version is put in place nothing starts, and nothing is taken out for that.
+    hub.leaving.store(true, Ordering::SeqCst);
+    lock(&hub.terminals).open[&works.id].close();
+    until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+    until("the board knows it", || hub.session_in(works.id).is_none().then_some(()));
+    lined.stays();
+    assert_eq!((lined.waits(), lined.log("skipped")), (vec!["one".to_string(), "two".to_string()], vec![]));
+    assert_eq!(call(&lined.window, "queue_start", json!({ "id": 1 })), Err(json!("updating")));
+    assert!(!may_quit(lined.app.handle()), "nothing runs, but they would never start");
+    assert_eq!(asked(), json!({ "open": 0, "waiting": 2 }));
+    call(&lined.window, "heard", json!({})).unwrap();
+    assert_eq!(lined.ask("three", json!({}), Some(false)), Err(json!("updating")));
+    // The user is asked before that too, and again when one more has come into the line since.
+    *lock(&hub.newer) = Some(update::Newer { version: "9.9.9".into(), notes: "news".into(), percent: None });
+    assert_eq!(call(&lined.window, "update_now", json!({ "end": false })), Err(json!("agentsRun")));
+    assert_eq!(update::leave(lined.app.handle(), &update::Agreed { terminals: vec![], line: 1 }), Err("agentsRun"), "they were told of the first one only");
+    // It did not work, so the line goes on.
+    hub.leaving.store(false, Ordering::SeqCst);
+    until("both have started", || lined.is_open("one").and(lined.is_open("two")));
+    lined.end();
+}
+
+/// Nobody was there to see why it has ended, for example that it wanted a sign-in.
+#[test]
+fn the_last_words_of_an_agent_that_nobody_has_seen_are_in_the_log() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let hub = lined.hub();
+    let works = lined.full();
+    assert_eq!(lined.ask("sign-in", json!({}), Some(true)), Err(json!("queued")));
+    let types = |id: u32, text: &str| call(&lined.window, "terminal_type", json!({ "id": id, "text": text })).unwrap();
+    let ended = |id: u32| until("it has ended", || (!lock(&hub.terminals).open.contains_key(&id)).then_some(()));
+
+    // These end too, and are nobody's news: one that a page has shown once, one that the user has closed, and a plain
+    // terminal, whose rows are never written down.
+    let seen = Agent::new(&lined.window, &lined.place, "claude", "seen", None);
+    let (output, _pieces) = page();
+    terminal_attach(lined.app.handle().clone(), lined.app.state(), seen.id, output).unwrap();
+    call(&lined.window, "terminal_detach", json!({ "id": seen.id })).unwrap();
+    types(seen.id, "end\n");
+    ended(seen.id);
+    let closed = Agent::new(&lined.window, &lined.place, "claude", "closed", None);
+    call(&lined.window, "terminal_close", json!({ "id": closed.id })).unwrap();
+    ended(closed.id);
+    let shell = open(lined.app.handle(), What::Shell { folder: lined.folder("shell").display().to_string() }, 100, 30, None, By::User).unwrap();
+    types(shell, "echo mine; exit\n");
+    ended(shell);
+
+    lined.rests(&works);
+    let entries = until("it is in the log", || Some(lined.log("ended")).filter(|log| !log.is_empty()));
+    assert_eq!(entries, [entry("sign-in", "not signed in")]);
+    assert_eq!(lined.log("started"), [entry("sign-in", "queue")]);
+    lined.end();
+}
+
+#[test]
+fn last_words_are_the_last_rows_with_something_in_them_and_not_too_long() {
+    let rows = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>();
+    assert_eq!(last_words(&rows(&["", "a", "", "  b", "", ""])), "a\n  b");
+    let many: Vec<String> = (1..=30).map(|n| if n % 5 == 0 { String::new() } else { format!("row {n}") }).collect();
+    assert_eq!(last_words(&many), "row 16\nrow 17\nrow 18\nrow 19\nrow 21\nrow 22\nrow 23\nrow 24\nrow 26\nrow 27\nrow 28\nrow 29");
+    let long = last_words(&vec!["一".repeat(100); 30]);
+    assert_eq!((long.chars().count(), long.lines().count()), (1_000, 10), "the end of it, and no half of a character");
+    assert_eq!(last_words(&rows(&["", ""])), "");
+}
+
 /// The user's message goes first, and the agent works on it when the turn of the other one comes. That is known only
 /// after another look at the board: such a tool says something new under its input when a text is typed then.
 #[test]
@@ -2076,10 +2461,7 @@ fn an_agent_is_closed_as_an_idle_one_only_while_it_is() {
     let place = place(RESTING_STAND_IN);
     let (app, window) = started();
     let hub = app.state::<Hub>();
-    let says = |s: &Session, status: &str| {
-        let text = json!({ "pid": s.pid, "sessionId": s.session_id, "cwd": s.cwd, "status": status }).to_string();
-        fs::write(place.base.join(format!("config/sessions/{}.json", s.pid.unwrap())), text).unwrap();
-    };
+    let says = |s: &Session, status: &str| says(&place, s, status);
     let close = |s: &Session, force: bool| call(&window, "stop", json!({ "key": s.key, "remove": false, "force": force, "window": false, "since": s.since }));
     let runs = |s: &Session| !running(&[s.pid.unwrap()]).is_empty();
     let listed = |id: u32| {

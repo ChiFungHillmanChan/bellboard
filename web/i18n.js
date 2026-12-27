@@ -3,6 +3,9 @@
 const s = (n) => (n === 1 ? "" : "s");
 /** Names as they stand in a sentence. */
 const inOneLine = (names, comma, and) => [names.slice(0, -1).join(comma), names.at(-1)].filter(Boolean).join(and);
+/** The line for new agents is only in the memory of the app, so it is gone when that ends. */
+const lostZh = (waiting) => (waiting ? `輪候中的 ${waiting} 個 agent 不會再開啟。` : "");
+const lostEn = (waiting) => (waiting ? ` ${waiting} agent${s(waiting)} in line will not start.` : "");
 
 export const TEXT = {
   zh: {
@@ -72,11 +75,43 @@ export const TEXT = {
         claude: "使用 Claude 官方的 Remote Control。在手機的 Claude app 開啟 Code 分頁便會看到它，也可以在手機上回答問題。連線期間，對話內容會儲存在 Anthropic 的伺服器。電腦要保持開啟。",
         antigravity: "使用 Antigravity 官方的 Remote Control。連線期間，對話內容會經過 Google 的伺服器。電腦要保持開啟。",
       },
-      updateH: (version) => `更新到 ${version}，並關閉這裏的所有 Terminal？`,
-      update: "在這個視窗內執行的 agent 和其他程式會停止，因為 Bellboard 要重新開啟。Agent 的對話會保留，之後可以在「以前的對話」繼續。",
+      updateH: (version, open) => (open ? `更新到 ${version}，並關閉這裏的所有 Terminal？` : `更新到 ${version}？`),
+      update: (open, waiting) => `${open ? "在這個視窗內執行的 agent 和其他程式會停止，因為 Bellboard 要重新開啟。Agent 的對話會保留，之後可以在「以前的對話」繼續。" : "Bellboard 要重新開啟。"}${lostZh(waiting)}`,
       updateYes: "更新並重新開啟",
-      quitH: (n) => `結束 Bellboard，並關閉 ${n} 個 Terminal？`,
-      quit: "在這個視窗內執行的 agent 和其他程式會一併結束。Agent 的對話會保留。",
+      quitH: (open) => (open ? `結束 Bellboard，並關閉 ${open} 個 Terminal？` : "結束 Bellboard？"),
+      quit: (open, waiting) => `${open ? "在這個視窗內執行的 agent 和其他程式會一併結束。Agent 的對話會保留。" : ""}${lostZh(waiting)}`,
+    },
+    queue: {
+      h: "輪候中的 agent",
+      count: (n) => `${n} 個輪候中`,
+      open: "等待空位的新 agent。按一下便可查看。",
+      held: {
+        most: (n, most) => `有 ${n} 個 agent 正在執行，你的上限是 ${most} 個。`,
+        memory: (percent) => `記憶體快要用盡（${percent}%）。`,
+        cpu: (percent) => `處理器正忙（${percent}%）。`,
+      },
+      wait: "加入輪候",
+      anyway: "仍要開啟",
+      why: {
+        most: (most) => (most > 1 ? `少於 ${most} 個 agent 執行時便會開啟` : "沒有其他 agent 執行時便會開啟"),
+        memory: "記憶體較充裕時便會開啟",
+        cpu: "處理器較空閒時便會開啟",
+      },
+      soon: "即將開啟",
+      phone: "會連接手機",
+      now: "立即開啟",
+      nowOf: (name) => `立即開啟：${name}`,
+      removeOf: (name) => `移走：${name}`,
+      removeH: (name) => `不再輪候開啟「${name}」？`,
+      remove: "它不會開啟，你為它輸入的第一則訊息亦會失去。",
+    },
+    limit: {
+      h: "電腦繁忙時",
+      most: { name: "最多同時有多少個 agent 執行", hint: "看板上每個執行中的 agent 都計算在內，包括在其他 Terminal 的；閒置的不計算。" },
+      busy: { name: "記憶體或處理器快要用盡時，開啟 agent 前先提醒我", hint: "指記憶體用了超過 90%，或處理器用了超過 85%。其他監察程式計算記憶體的方法可能不同。" },
+      off: "不限",
+      load: (mem, cpu) => `記憶體 ${mem}%，處理器 ${cpu}%`,
+      promise: "Bellboard 絕不會暫停、減慢或停止任何正在執行的程式。你自己開啟 agent 時會先問你；由排程開啟的 agent 會輪候。第一個 agent 一定會開啟。",
     },
     ask: {
       permission: (tool) => `要求批准：${tool}`,
@@ -101,6 +136,7 @@ export const TEXT = {
       cannotContinue: "這個 session 未能在這裏接續。",
       changed: "它的狀態剛剛改變了，所以沒有執行。請再看一次。",
       worksAgain: "它又開始執行了，所以沒有強制結束。",
+      leftLine: "它當時已經不在輪候名單。",
       notSeen: "在它的畫面上未能確認這個問題，所以沒有送出答案。請直接在 Terminal 回答。",
       isOpen: "這個對話已經在別處開啟。",
       updating: "正在換上新版本，暫時不能開啟新的 agent。",
@@ -161,8 +197,19 @@ export const TEXT = {
     did: {
       h: "Bellboard 自行做過的事",
       none: "暫時沒有。",
-      says: { unsent: (name, why) => `給「${name}」的第一則訊息沒有送出。${why}` },
+      says: {
+        unsent: (name, why) => `給「${name}」的第一則訊息沒有送出。${why}`,
+        started: (name, why) => `開啟了「${name}」。${why}`,
+        skipped: (name, why) => `沒有開啟「${name}」。${why}`,
+        ended: (name, words) => `「${name}」的 Terminal 還未顯示過，它便已結束。${words ? "它最後的畫面是：" : ""}`,
+      },
       why: {
+        queue: "它一直輪候，直至有空位。",
+        noFolder: "當時找不到它的資料夾。",
+        notInstalled: "當時找不到它的工具。",
+        noAccount: "當時找不到它的帳戶的資料夾。",
+        tooLong: "它的第一則訊息太長。",
+        failed: "當時未能開啟 Terminal。",
         notIdle: "等了一段時間，agent 仍未準備好。",
         asking: "當時 agent 正在提問。",
         unsent: "文字已輸入到 Terminal，但當時看不到輸入列，所以沒有按 Enter。",
@@ -175,6 +222,7 @@ export const TEXT = {
     needed: {
       agents: { name: "列出 Claude Code 的 agent", hint: "如已安裝 Claude Code，Bellboard 每 30 秒會在這部電腦為它的每個帳戶執行一次「claude agents --json」；看板要靠它找到在背景執行的 agent，所以沒有開關。" },
       shell: { name: "尋找你的工具", hint: "開啟時，Bellboard 會像新開的 Terminal 視窗一樣執行你的 shell，只讀取程式的位置，以及 Claude Code 和 Codex 使用哪個資料夾；沒有這些，看板便可能找不到你的工具，所以沒有開關。" },
+      line: { name: "開啟輪候中的 agent", hint: "你讓新 agent 輪候後，一有空位，Bellboard 便會按你當時的選擇自行開啟它。每次讀取看板時都會看看有沒有空位；只有在開啟了相關提醒時，才會讀取記憶體和處理器的用量。每個輪候中的 agent 都是你自己決定的，也可以隨時移走，所以沒有開關。" },
     },
     seconds: (n) => `${n} 秒`,
     updatedAt: (time) => `更新於 ${time}`,
@@ -200,7 +248,7 @@ export const TEXT = {
     close: { ask: "每次問我", stay: "繼續執行", quit: "結束程式" },
     closing: {
       h: "關閉視窗後讓 agent 繼續執行？",
-      text: (place) => `Bellboard 會留在${place}，有 agent 等你時會通知你。如果結束程式，這個視窗內的 agent 和 Terminal 會一併結束。`,
+      text: (place, waiting) => `Bellboard 會留在${place}，有 agent 等你時會通知你。如果結束程式，這個視窗內的 agent 和 Terminal 會一併結束。${lostZh(waiting)}`,
       mac: "畫面頂部的選單列",
       windows: "工作列右邊的通知區域",
       stay: "留在背景",
@@ -325,11 +373,43 @@ export const TEXT = {
         claude: "Uses Claude's own Remote Control. It shows up in the Code tab of the Claude app on your phone, where you can also answer questions. While connected, the conversation is stored on Anthropic's servers. This computer has to stay on.",
         antigravity: "Uses Antigravity's own Remote Control. While connected, the conversation passes through Google's servers. This computer has to stay on.",
       },
-      updateH: (version) => `Update to ${version} and close every terminal here?`,
-      update: "Agents and other programs that run inside this window stop, because Bellboard has to open again. The conversations of agents are kept; you can go on with them under Past.",
+      updateH: (version, open) => (open ? `Update to ${version} and close every terminal here?` : `Update to ${version}?`),
+      update: (open, waiting) => `${open ? "Agents and other programs that run inside this window stop, because Bellboard has to open again. The conversations of agents are kept; you can go on with them under Past." : "Bellboard has to open again."}${lostEn(waiting)}`,
       updateYes: "Update and open again",
-      quitH: (n) => `Quit Bellboard and close ${n} terminal${s(n)}?`,
-      quit: "Agents and other programs that run inside this window end with it. The conversations of agents are kept.",
+      quitH: (open) => (open ? `Quit Bellboard and close ${open} terminal${s(open)}?` : "Quit Bellboard?"),
+      quit: (open, waiting) => `${open ? "Agents and other programs that run inside this window end with it. The conversations of agents are kept." : ""}${lostEn(waiting)}`.trim(),
+    },
+    queue: {
+      h: "In line",
+      count: (n) => `${n} in line`,
+      open: "New agents that wait until there is room. Click to see them.",
+      held: {
+        most: (n, most) => `${n} agent${s(n)} ${n === 1 ? "is" : "are"} working, your limit is ${most}.`,
+        memory: (percent) => `Memory is nearly full (${percent}%).`,
+        cpu: (percent) => `The processor is busy (${percent}%).`,
+      },
+      wait: "Wait in line",
+      anyway: "Start anyway",
+      why: {
+        most: (most) => (most > 1 ? `starts when fewer than ${most} are working` : "starts when no other agent is working"),
+        memory: "starts when more memory is free",
+        cpu: "starts when the processor is less busy",
+      },
+      soon: "starts in a moment",
+      phone: "On the phone",
+      now: "Start now",
+      nowOf: (name) => `Start now: ${name}`,
+      removeOf: (name) => `Remove: ${name}`,
+      removeH: (name) => `Take "${name}" out of the line?`,
+      remove: "It will not start, and the first message that you typed for it is lost.",
+    },
+    limit: {
+      h: "When the computer is full",
+      most: { name: "At most this many agents working at once", hint: "Every agent on the board that works counts, also in other terminals. One that is idle does not." },
+      busy: { name: "Warn before starting an agent while memory or the processor is nearly full", hint: "That is more than 90% of the memory or 85% of the processor in use. Other monitors may count memory in another way." },
+      off: "Off",
+      load: (mem, cpu) => `Memory ${mem}%, processor ${cpu}%`,
+      promise: "Nothing is ever paused, slowed or stopped. When you start an agent yourself you are asked; an agent that a schedule starts waits in line. The first agent always starts.",
     },
     ask: {
       permission: (tool) => `Asks permission: ${tool}`,
@@ -354,6 +434,7 @@ export const TEXT = {
       cannotContinue: "This session cannot be continued here.",
       changed: "Its state has just changed, so nothing was done. Please look again.",
       worksAgain: "It has begun to work again, so it was not forced to end.",
+      leftLine: "It had already left the line.",
       notSeen: "This question could not be found on its screen, so no answer was sent. Please answer in the terminal.",
       isOpen: "This conversation is open somewhere already.",
       updating: "The new version is being put in place, so no agent can be opened now.",
@@ -414,8 +495,19 @@ export const TEXT = {
     did: {
       h: "What Bellboard did by itself",
       none: "Nothing yet.",
-      says: { unsent: (name, why) => `The first message for "${name}" was not sent. ${why}` },
+      says: {
+        unsent: (name, why) => `The first message for "${name}" was not sent. ${why}`,
+        started: (name, why) => `"${name}" was started. ${why}`,
+        skipped: (name, why) => `"${name}" was not started. ${why}`,
+        ended: (name, words) => `"${name}" ended before its terminal was ever shown.${words ? " The last of what stood in it:" : ""}`,
+      },
       why: {
+        queue: "It had waited in line until there was room.",
+        noFolder: "Its folder was not there.",
+        notInstalled: "Its tool was not found.",
+        noAccount: "The folder of its account was not there.",
+        tooLong: "Its first message was too long.",
+        failed: "Its terminal could not be opened.",
         notIdle: "The agent was not ready for it in time.",
         asking: "The agent was asking a question.",
         unsent: "It was typed in the terminal, but the input line could not be seen, so Enter was not pressed.",
@@ -428,6 +520,7 @@ export const TEXT = {
     needed: {
       agents: { name: "List the agents of Claude Code", hint: "Every 30 seconds, if Claude Code is installed, Bellboard runs “claude agents --json” on this computer, once for each of its accounts; the board needs it to find agents that run in the background, so it has no switch." },
       shell: { name: "Find your tools", hint: "When it starts, Bellboard runs your shell the way a new terminal window does, and reads only where programs are and which folders Claude Code and Codex use; without that the board may not find your tools, so it has no switch." },
+      line: { name: "Start agents that wait in line", hint: "When you let a new agent wait in line, Bellboard starts it by itself once there is room, just as you asked for it. It looks for room each time it reads the board, and reads how full memory and processor are only while the warning for that is on. Each of these agents is your own choice, and you can remove it from the line, so this has no switch." },
     },
     seconds: (n) => `${n} s`,
     updatedAt: (time) => `Updated ${time}`,
@@ -453,7 +546,7 @@ export const TEXT = {
     close: { ask: "Ask me", stay: "Keep running", quit: "Quit" },
     closing: {
       h: "Keep the agents running after the window closes?",
-      text: (place) => `Bellboard stays in ${place} and tells you when an agent needs you. If you quit, the agents and terminals inside this window end with it.`,
+      text: (place, waiting) => `Bellboard stays in ${place} and tells you when an agent needs you. If you quit, the agents and terminals inside this window end with it${waiting ? `, and ${waiting} agent${s(waiting)} in line will not start` : ""}.`,
       mac: "the menu bar at the top of the screen",
       windows: "the notification area of the taskbar",
       stay: "Keep running",

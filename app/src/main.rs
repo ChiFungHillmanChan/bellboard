@@ -52,6 +52,7 @@ mod words;
 use mac as system;
 #[cfg(windows)]
 use win as system;
+use auto::By;
 use words::Words;
 
 /// Other systems have no notifications yet.
@@ -92,6 +93,8 @@ const PHONE_DECIDES: Duration = Duration::from_secs(6);
 /// For a new agent to wait for its first message. The user may have to trust the folder before.
 const FIRST_WAITS: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 90 });
 
+/// For the last output of a program that has ended to be read.
+const LAST_ARRIVES: Duration = Duration::from_secs(2);
 /// How many of the terminals that have ended keep their last words: those that ended last.
 const LAST_WORDS: usize = 8;
 
@@ -259,6 +262,13 @@ struct Open {
     saying: Arc<Mutex<Option<Instant>>>,
     /// When its tool was last asked to draw its screen again: see `draw_again`.
     redrawn: Option<Instant>,
+    since: Instant,
+    /// Who has asked for it.
+    #[cfg_attr(not(test), allow(dead_code))] // for the schedules
+    by: By,
+    /// An agent that the app has opened by itself, and that no page has shown yet. Should it end like that, the user
+    /// hears what stood in it: see `last_words`.
+    unseen: bool,
 }
 
 struct First {
@@ -387,8 +397,11 @@ struct Hub {
     /// What the app did by itself. Its file is written while this is held, so nobody waits for it who holds
     /// something else, or who draws the window.
     activities: Mutex<Activities>,
-    /// What `auto` found at its last look.
-    auto: Mutex<auto::Auto>,
+    /// What `auto` has found, and the new agents that wait for a place. The last lock of all: see `auto::Line`.
+    line: Mutex<auto::Line>,
+    /// How full the computer is. There only while the user wants to be warned of that.
+    meter: Mutex<Option<auto::Meter>>,
+    around: auto::Around,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -557,15 +570,36 @@ enum What {
     Shell { folder: String },
 }
 
-/// Opens a terminal inside the window and returns its number.
+/// Opens a terminal inside the window and returns its number. A new agent that is over the user's limit, or that would
+/// start while the computer is nearly full, is `held`: the user is asked, and nothing has happened. `line` is the answer:
+/// `true` puts it in the line, and it is `queued`; `false` starts it all the same.
 #[tauri::command(async)]
-fn open_here<R: Runtime>(app: AppHandle<R>, what: What, cols: u16, rows: u16, output: Channel<InvokeResponseBody>) -> Result<u32, &'static str> {
-    open(&app, what, cols, rows, Some(output))
+fn open_here<R: Runtime>(app: AppHandle<R>, what: What, cols: u16, rows: u16, output: Channel<InvokeResponseBody>, line: Option<bool>) -> Result<u32, &'static str> {
+    let what = match what {
+        What::New { tool, folder, account, phone, first } if line != Some(false) => {
+            let hub = app.state::<Hub>();
+            let phone = phone.unwrap_or_else(|| lock(&hub.settings).get().phone_new);
+            let new = auto::New { tool, folder, account, phone, first };
+            if let Err(why) = auto::room(&app) {
+                // What is wrong with it is said first: nobody is asked about an agent that cannot start.
+                let new = new.certain(&hub)?;
+                if line.is_none() {
+                    return Err("held");
+                }
+                auto::wait(&app, new, By::User, why)?;
+                return Err("queued");
+            }
+            new.into()
+        }
+        what => what,
+    };
+    open(&app, what, cols, rows, Some(output), By::User)
 }
 
 /// Opens a terminal of this app and returns its number. `output`: the page that asked for it and
-/// shows it. Without one the app opens it by itself, and the page is told that it is there.
-fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output: Option<Channel<InvokeResponseBody>>) -> Result<u32, &'static str> {
+/// shows it. Without one the app opens it by itself, and the page is told that it is there. No limit holds it here:
+/// see `auto::room`.
+fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output: Option<Channel<InvokeResponseBody>>, by: By) -> Result<u32, &'static str> {
     let hub = app.state::<Hub>();
     let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
     let (mut conversation, mut first) = (None, None);
@@ -642,7 +676,9 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let screen = if plain { Screen::none(cols, rows) } else { Screen::new(cols, rows) };
     let written = Arc::new(Mutex::new(Written::new(screen, output.map(Page::new))));
     let (listener, writes, handle) = (listening.clone(), written.clone(), app.clone());
+    let (reads, read) = channel::<()>();
     let on_output = Box::new(move |bytes: &[u8], reply: &dyn Fn(Vec<u8>)| {
+        let _ = &reads; // its reader has this, and drops it when there is nothing more to read
         let mut listener = lock(&listener);
         let before = listener.says();
         let mut answer = listener.hear(bytes, now_ms());
@@ -672,9 +708,15 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let on_end = Box::new(move || {
         let hub = handle.state::<Hub>();
         let mut terminals = lock(&hub.terminals);
-        let mut missed = false;
+        let (mut missed, mut alone) = (false, None);
         if let Some(open) = terminals.open.remove(&id) {
-            missed = lock(&open.written).missed;
+            let written = lock(&open.written);
+            missed = written.missed;
+            // One that was closed from here did not end by itself.
+            if open.unseen && !written.closing {
+                alone = Some((open.written.clone(), open.tool, open.folder));
+            }
+            drop(written);
             terminals.ended.push_back((id, open.written));
             if terminals.ended.len() > LAST_WORDS {
                 terminals.ended.pop_front();
@@ -686,11 +728,19 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         }
         let _ = handle.emit("terminal-ended", id);
         hub.refresh_now();
+        if let Some((written, tool, folder)) = alone {
+            // The last of it can still be on its way. A program that it has left behind can keep the terminal open.
+            let _ = read.recv_timeout(LAST_ARRIVES);
+            let words = last_words(&lock(&written).screen.rows());
+            auto::note(&handle, Kind::Ended, String::new(), tool, folder.to_string_lossy().into_owned(), &words);
+        }
     });
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
     let terminal = Terminal { id, pid: pty.pid, account: account.as_ref().map(|account| account.name.clone()), key, listening, plain: plain.then(|| folder.clone()) };
     let first = first.map(|text| First { text, since: Instant::now() });
-    let open = Open { pty, terminal, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None };
+    // Never a plain terminal: what the user's shell shows is nobody else's, and goes into no log.
+    let unseen = by_itself && !plain;
+    let open = Open { pty, terminal, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None, since: Instant::now(), by, unseen };
     let view = open.view();
     terminals.last = id;
     terminals.open.insert(id, open);
@@ -703,6 +753,13 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     }
     hub.refresh_now();
     Ok(id)
+}
+
+/// What stood at the end in the terminal of an agent that nobody has seen. The user reads it in the log.
+fn last_words(rows: &[String]) -> String {
+    let rows: Vec<&str> = rows.iter().map(String::as_str).filter(|row| !row.is_empty()).collect();
+    let words = rows[rows.len().saturating_sub(12)..].join("\n");
+    words.chars().skip(words.chars().count().saturating_sub(1_000)).collect()
 }
 
 /// Every terminal of this app, for a page that has just loaded.
@@ -719,7 +776,10 @@ fn terminals(hub: State<Hub>) -> Vec<TerminalView> {
 /// still have to read.
 #[tauri::command]
 fn terminal_attach<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u32, output: Channel<InvokeResponseBody>) -> Result<(), &'static str> {
-    let terminals = lock(&hub.terminals);
+    let mut terminals = lock(&hub.terminals);
+    if let Some(open) = terminals.open.get_mut(&id) {
+        open.unseen = false;
+    }
     let mut written = lock(terminals.written(id).ok_or("gone")?);
     written.show(Page::new(output));
     let dropped = written.scroll.dropped();
@@ -1100,6 +1160,8 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
         key: Option<String>,
         id: u32,
         why: &'static str,
+        /// The page does not know it when the agent comes from the line.
+        text: String,
     }
     let hub = app.state::<Hub>();
     let waiting: Vec<u32> = lock(&hub.terminals).open.iter().filter(|(_, open)| open.first.is_some()).map(|(id, _)| *id).collect();
@@ -1121,9 +1183,8 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
                 }
             }
             let (key, name) = hub.session_in(id).map(|s| (s.key, s.name)).unzip();
-            // First this: the page reads the log again when it hears of it.
-            auto::note(&hub, Kind::Unsent, name.unwrap_or_default(), tool, folder, why);
-            let _ = app.emit("first-unsent", Unsent { key, id, why });
+            auto::note(&app, Kind::Unsent, name.unwrap_or_default(), tool, folder, why);
+            let _ = app.emit("first-unsent", Unsent { key, id, why, text: first.text });
         });
     }
 }
@@ -1219,15 +1280,20 @@ fn ask_page<R: Runtime>(app: &AppHandle<R>, event: &str, about: impl serde::Seri
 }
 
 /// `true` when the app may close now. Otherwise the page asks first, because agents that run
-/// inside this window end with it.
+/// inside this window end with it, and those that wait in the line would never start.
 fn may_quit<R: Runtime>(app: &AppHandle<R>) -> bool {
+    #[derive(Clone, Serialize)]
+    struct Lost {
+        open: usize,
+        waiting: usize,
+    }
     let hub = app.state::<Hub>();
-    let open = lock(&hub.terminals).open.len();
-    if open == 0 || lock(&hub.page).is_none() {
+    let lost = Lost { open: lock(&hub.terminals).open.len(), waiting: auto::waiting(&hub) };
+    if lost.open + lost.waiting == 0 || lock(&hub.page).is_none() {
         return true;
     }
     bring_up(app, None);
-    ask_page(app, "quit-asked", open);
+    ask_page(app, "quit-asked", lost);
     false
 }
 
@@ -1295,7 +1361,7 @@ fn open_asked<R: Runtime>(app: &AppHandle<R>, file: &Path) {
     }
     let list: Vec<Asked> = std::fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
     for Asked { what, show } in list {
-        let Some(id) = open(app, what, 100, 30, None).ok().filter(|_| show) else { continue };
+        let Some(id) = open(app, what, 100, 30, None, By::User).ok().filter(|_| show) else { continue };
         let app = app.clone();
         std::thread::spawn(move || {
             let hub = app.state::<Hub>();
@@ -1375,7 +1441,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
     // the search takes too long it says so all the same, and a later look has them.
     let _ = searched.recv_timeout(SEARCH_LONGEST);
     drop(searched);
-    let mut waiting = 0;
+    let (mut waiting, mut board) = (0, None);
     loop {
         let started = Instant::now();
         let settings = lock(&hub.settings).get();
@@ -1411,10 +1477,14 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
             waiting = now;
             tell(&app, &monitor.news, &snapshot, settings);
             tray::update(&app, &hub.words(), &snapshot);
-            let _ = app.emit("state", snapshot);
+            let _ = app.emit("state", &snapshot);
+            board = Some(snapshot);
         }
         let _ = app.emit("beat", beat);
         say_first(&app);
+        if let Some(board) = &board {
+            auto::tick(&app, board, now_ms());
+        }
         let _ = woken.recv_timeout(Duration::from_millis(beat.every_ms));
         while woken.try_recv().is_ok() {}
     }
@@ -1476,12 +1546,13 @@ fn menu_chosen<R: Runtime>(app: &AppHandle<R>, id: &str) {
 
 /// Finds the folders, and starts the two threads that watch. This one is the window's, so nothing here takes long.
 fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>> {
-    start_with(app, installed)
+    start_with(app, installed, auto::Around::default())
 }
 
 /// `search` is `installed`, except in a test: that has one that it can hold, as a folder in PATH does that never
-/// answers. So a test can say what comes before what, and needs no search that is slow by itself.
-fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInfo> + Send + 'static) -> Result<(), Box<dyn std::error::Error>> {
+/// answers. So a test can say what comes before what, and needs no search that is slow by itself. `around`: the same
+/// for what the line has to know of the computer.
+fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInfo> + Send + 'static, around: auto::Around) -> Result<(), Box<dyn std::error::Error>> {
     let home = app.path().home_dir()?;
     let data_dir = env_path("BELLBOARD_DATA_DIR").map_or_else(|| app.path().app_data_dir(), Ok)?;
 
@@ -1537,7 +1608,9 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         told: Mutex::default(),
         answered: Mutex::default(),
         activities: Mutex::new(Activities::open(data_dir.join("activity.json"))),
-        auto: Mutex::default(),
+        line: Mutex::default(),
+        meter: Mutex::default(),
+        around,
     });
     let (searched, first) = channel();
     let handle = app.handle().clone();
@@ -1578,6 +1651,8 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             accounts::add_account,
             auto::activity,
             auto::get_auto,
+            auto::queue_start,
+            auto::queue_remove,
             update::get_newer,
             update::update_now
         ])

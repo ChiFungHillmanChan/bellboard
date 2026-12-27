@@ -11,6 +11,7 @@
 <body>
 <header class="bar" data-tauri-drag-region>
   <div class="counts" id="counts" role="group" data-tauri-drag-region></div>
+  <button type="button" class="chip" id="in-line" hidden></button>
   <button type="button" class="usage" id="usage" hidden></button>
   <button type="button" class="btn go" data-new data-label="tabs.add" data-keys="new"></button>
   <button type="button" class="btn" id="open-settings" data-t="settings" aria-expanded="false" aria-controls="settings"></button>
@@ -42,6 +43,7 @@
           <h2 data-t="noMatch"></h2>
           <button type="button" class="btn" id="clear" data-t="showAll"></button>
         </div>
+        <section class="project" id="queue" aria-labelledby="queue-h" hidden><h3 id="queue-h" data-t="queue.h"></h3><div class="rows"></div></section>
         <div id="board"></div>
         <div id="past" hidden></div>
       </main>
@@ -114,9 +116,13 @@
       <p class="small" id="phone-hint"></p>
       <p class="small" id="launch-hint"></p>
       <p class="error" id="new-error" role="alert"></p>
+      <!-- In place of the button that opens, while the computer is full: the user decides. -->
+      <p id="held-why" hidden></p>
       <div class="actions">
         <button type="button" class="btn" id="new-cancel" data-t="cancel"></button>
         <button type="submit" class="btn go" id="new-start"></button>
+        <button type="button" class="btn" id="held-anyway" data-t="queue.anyway" aria-describedby="held-why" hidden></button>
+        <button type="button" class="btn go" id="held-wait" data-t="queue.wait" aria-describedby="held-why" hidden></button>
       </div>
     </div>
   </form>

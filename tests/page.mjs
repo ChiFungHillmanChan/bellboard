@@ -83,7 +83,7 @@ const plain = (terminal, more) => ({ id: "shop", key: "shell:" + terminal, tool:
 const screenText = () => $$(".term").find((n) => n.checkVisibility())?.querySelector(".xterm-rows").textContent.trim(); // the cursor is a space
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
 let look = {}; // what the beat says about the window
-let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false, phoneNew: false };
+let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false, phoneNew: false, mostWorking: 0, holdBusy: false };
 const names = ${JSON.stringify(Object.fromEntries(table))};
 /** A tool is found when it has a path here. */
 let paths = { claude: "/h/bin/claude", codex: "/h/bin/codex" };
@@ -647,7 +647,8 @@ try {
 
   await scene("the bar has the counts, the use of every account, and two buttons", async () => {
     const usage = () => run(`await wait(50); return $$("#usage .meter").map((m) => [m.textContent, m.dataset.level])`);
-    assert.deepEqual(await run(`push(); await wait(50); return [...$$(".bar")[0].children].map((n) => n.id || (n.matches("[data-new]") ? "new" : n.outerHTML))`), ["counts", "usage", "new", "open-settings"]);
+    assert.deepEqual(await run(`push(); await wait(50); return [...$$(".bar")[0].children].map((n) => n.id || (n.matches("[data-new]") ? "new" : n.outerHTML))`), ["counts", "in-line", "usage", "new", "open-settings"]);
+    assert.equal(await run(`return $$("#in-line")[0].hidden`), true, "nobody waits");
     assert.equal(await run(`return $$("#usage")[0].hidden`), true, "nothing is known");
     await run(`${accounts} push()`);
     assert.deepEqual(await usage(), [["Claude91%", "full"], ["Codex14%", "fine"]], "an account without limits has nothing to show");
@@ -659,12 +660,16 @@ try {
 
   await scene("in a narrow window the bar shows what fits, and never half of it", async () => {
     await run(`${accounts} madeAccounts[1].limits = [limit(300, 75)]; window.counted = { working: 3, waiting: 1, idle: 2, open: 1, stalled: 1 }; push()`);
-    for (const [width, least] of [[1280, 3], [900, 2], [560, 1]]) {
+    // With twelve in line there is less room for the accounts, and in the smallest window there may be none.
+    for (const [width, least, inLine] of [[1280, 3, 0], [900, 2, 0], [560, 1, 0], [560, 0, 12], [900, 1, 12], [1280, 3, 12]]) {
       await resize(width);
+      await run(`on.auto({ payload: { idle: [], queue: Array.from({ length: ${inLine} }, (_, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account: null, since: Date.now(), why: "most", schedule: null, phone: false, first: false })), load: null, held: null, working: 0 } })`);
       const [over, whole, half] = await run(`await wait(100); const bar = $$(".bar")[0], box = $$("#usage")[0].getBoundingClientRect();
-        const seen = $$("#usage .meter").map((m) => m.getBoundingClientRect()).filter((r) => r.top < box.bottom);
-        const whole = seen.filter((r) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.bottom <= box.bottom + 0.5).length;
+        const inside = (n, r = n.getBoundingClientRect()) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.bottom <= box.bottom + 0.5;
+        const seen = $$("#usage .meter").filter((m) => m.getBoundingClientRect().top < box.bottom);
+        const whole = seen.filter((m) => inside(m) && inside(m.lastElementChild) && m.firstElementChild.clientWidth > 10).length;
         return [bar.scrollWidth - bar.clientWidth, whole, seen.length - whole]`);
+      assert.equal(await run(`return $$("#in-line")[0].checkVisibility() && $$("#in-line")[0].textContent`), inLine ? "12 in line" : false);
       assert.ok(over <= 0 && whole >= least && half === 0, `${width}: ${[over, whole, half]}`);
     }
     await send("Emulation.clearDeviceMetricsOverride");
@@ -672,7 +677,8 @@ try {
 
   await scene("the bar says in full what can be opened, where nothing has to give way for that", async () => {
     const TEXTS = { en: ["New agent", "New agent or terminal"], zh: ["開新 Agent", "開新 Agent 或 Terminal"] };
-    await run(`${accounts} window.of = (count) => Array.from({ length: count }, (_, i) => ({ ...madeAccounts[0], id: "claude@" + i, name: i ? "work" + i : "", limits: [limit(300, 90 - i)] })); window.counted = { working: 3, waiting: 1, idle: 2 }`);
+    await run(`${accounts} window.of = (count) => Array.from({ length: count }, (_, i) => ({ ...madeAccounts[0], id: "claude@" + i, name: i ? "work" + i : "", limits: [limit(300, 90 - i)] })); window.counted = { working: 3, waiting: 1, idle: 2 };
+      window.waitsFor = (count) => on.auto({ payload: { idle: [], queue: Array.from({ length: count }, (_, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account: null, since: Date.now(), why: "most", schedule: null, phone: false, first: false })), load: null, held: null, working: 0 } })`);
     /** Whether the bar has its order, and whether the long words are there exactly if they move and cut nothing:
      *  both are tried here. */
     const bar = ([short, long]) => run(`const box = (n) => n.getBoundingClientRect(), node = $$(".bar [data-new]")[0], words = node.textContent;
@@ -684,15 +690,30 @@ try {
     const good = { right: true, apart: true, inside: true, line: true };
     for (const [lang, texts] of Object.entries(TEXTS)) for (const width of [1700, 1280, 1000, 900, 760, 660, 560]) {
       await resize(width);
-      for (const count of [0, 1, 3, 9]) {
-        await run(`settings.lang = "${lang}"; madeAccounts = of(${count}); push()`);
+      for (const count of [0, 1, 3, 9]) for (const inLine of [0, 2, 12]) {
+        await run(`settings.lang = "${lang}"; madeAccounts = of(${count}); push(); waitsFor(${inLine})`);
         await until(async () => {
           const { words, ...rest } = await bar(texts);
-          assert.deepEqual(rest, { ...good, named: [true, texts[1]] }, `${lang}, ${width}, ${count} accounts, "${words}"`);
+          assert.deepEqual(rest, { ...good, named: [true, texts[1]] }, `${lang}, ${width}, ${count} accounts, ${inLine} in line, "${words}"`);
           if (width === 1700 && count < 9) assert.equal(words, texts[1], "there is room for all");
         });
       }
     }
+    // Someone who waits takes some of that room, and gives it back.
+    await run(`settings.lang = "en"; madeAccounts = of(3); push()`);
+    let madeWay = 0;
+    for (let width = 1300; width > 560; width -= 20) {
+      await resize(width);
+      const both = [];
+      for (const inLine of [2, 0]) {
+        await run(`waitsFor(${inLine})`);
+        const { words, right } = await bar(TEXTS.en);
+        assert.equal(right, true, `${inLine} in line, at ${width}`);
+        both.push(words);
+      }
+      if (both[0] !== both[1]) madeWay++;
+    }
+    assert.ok(madeWay, "at some width it was the line that decided");
     // Only the size of the window changes. The name of this account has no room in a narrow one, whatever the font.
     // At once: the page draws itself each second, and nobody should see the wrong words for so long.
     for (const [lang, [short, long]] of Object.entries(TEXTS)) {
@@ -793,12 +814,13 @@ try {
     await run(`push(); on["settings-asked"]({ payload: "calls" })`);
     const rows = await run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("[role=switch]")?.getAttribute("aria-label") ?? null, r.querySelector("[role=switch]")?.getAttribute("aria-checked"), r.querySelector("b").textContent, r.querySelector(".small").textContent])`);
     const mac = process.platform === "darwin";
-    assert.deepEqual(rows.map(([, on]) => on ?? "always"), ["true", "true", ...(mac ? ["false"] : []), "always", ...(mac ? ["always"] : [])]);
+    assert.deepEqual(rows.map(([, on]) => on ?? "always"), ["true", "true", ...(mac ? ["false"] : []), "always", ...(mac ? ["always"] : []), "always"]);
     for (const [label, on, name] of rows) assert.equal(label, on ? name : null, "a switch has the name of its row");
     assert.match(rows[0][3], /github\.com/);
     for (const word of ["“claude auth status”", "“codex app-server”", "“agy usage”", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][3].includes(word), word);
-    assert.match(rows.at(mac ? -2 : -1)[3], /30 seconds.*“claude agents --json”.*no switch/);
-    if (mac) assert.match(rows.at(-1)[3], /shell.*no switch/);
+    assert.match(rows.at(mac ? -3 : -2)[3], /30 seconds.*“claude agents --json”.*no switch/);
+    if (mac) assert.match(rows.at(-2)[3], /shell.*no switch/);
+    assert.deepEqual([rows.at(-1)[2], /starts it by itself.*your own choice.*no switch/.test(rows.at(-1)[3])], ["Start agents that wait in line", true]);
     await click("#settings-body [role=switch]");
     assert.deepEqual(await called("set_settings"), [{ patch: { updates: false } }]);
     assert.equal(await run(`return $$("#settings-body [role=switch]")[0].getAttribute("aria-checked")`), "false");
@@ -909,9 +931,9 @@ try {
     await shows(lampsAndWord, [["working", "idle", "idle"], null], "it works again");
     await run(`rest(["a", 90, 0])`);
     await shows(idleWord, "1 idle", "its memory is not known");
-    // The page asks for the log after the news about a first message, so it has heard all that came before that.
+    // The page asks for the log after the news that there is something new in it, so it has heard all that came before.
     const before = (await called("activity")).length;
-    await run(`look = { visible: false, front: false }; beat(); rest(["a", 90, 640]); on["first-unsent"]({ payload: { key: null, id: 99, why: "asking" } }); await asked("activity", ${before + 1})`);
+    await run(`look = { visible: false, front: false }; beat(); rest(["a", 90, 640]); on.noted({ payload: null }); await asked("activity", ${before + 1})`);
     assert.equal(await idleWord(), "1 idle", "nothing is drawn while nobody looks");
     await run(`look = {}; beat()`);
     await shows(idleWord, "1 idle, 640 MB");
@@ -1224,7 +1246,7 @@ try {
     const marked = [`「${"資料夾".repeat(20)}」`, `“${"folder".repeat(20)}”`];
     await run(`${resting} openedByApp(1); openedByApp(2); openedByApp(3); openedByApp(9);
       replies.activity = async () => ${JSON.stringify(marked)}.map((name) => ({ at: Date.now(), kind: "unsent", name, tool: "claude", folder: "/w/" + name, why: name }));
-      on["first-unsent"]({ payload: { key: null, id: 99, why: "asking" } });
+      on.noted({ payload: null });
       window.named = (folder, runs) => { rest(["1", 90, 900, { name: "", cwd: "/w/" + folder + "/shop" }], ["2", 80, 640, { name: "", cwd: "/w/shop" }], ["three", 70, 300, { runs: [runs, "git"] }]); board({ id: "beside", terminal: 9 }); };
       named("old", "node"); ${automation}`);
     /** Of each Close: how far it is from the right end of the lines, how wide it is, and whether it can be seen in full. */
@@ -1328,14 +1350,16 @@ try {
     const idle = (name) => async () => { await closeOf(name); await question(`Close "${name}"?`); };
     const steps = {
       A: idle("A"), B: idle("B"), C: idle("C"),
-      quits: async () => { await run(`on["quit-asked"]({ payload: 3 })`); await question("Quit Bellboard and close 3 terminals?"); },
+      // One that waits in the line, and has a first message.
+      L: async () => { await run(`$$("#queue button")[1].click()`); await question('Take "Claude Code, /w/line" out of the line?'); },
+      quits: async () => { await run(`on["quit-asked"]({ payload: { open: 3, waiting: 0 } })`); await question("Quit Bellboard and close 3 terminals?"); },
       closes: async () => { await run(`on["close-asked"]({ payload: "ask" })`); await until(async () => assert.ok(await run(`return $$("#closing")[0].open`))); },
       yes: () => presses("yes"), no: () => presses(""), quit: () => presses("quit"), stay: () => presses("stay"),
       escape: () => ends(() => strike("Escape", 27)),
       told: () => run(`tellOne()`),
     };
     /** What the page has asked the app to do since: whom to stop, to quit, or to hide the window. */
-    const done = async () => { await called("stop"); return run(`return calls.flatMap(([c, { key }]) => (c === "stop" ? [key.split(":")[1]] : c === "quit" || c === "hide" ? [c] : [])).join(" ")`); };
+    const done = async () => { await called("stop"); return run(`return calls.flatMap(([c, { key }]) => (c === "stop" ? [key.split(":")[1]] : c === "queue_remove" ? ["L"] : c === "quit" || c === "hide" ? [c] : [])).join(" ")`); };
     const play = async (order, expected) => {
       await run(`calls.length = 0`);
       for (const step of order.split(" ")) await steps[step]();
@@ -1360,7 +1384,7 @@ try {
       assert.deepEqual((await called("stop")).map((c) => [c.key, c.window]), [["claude:one", first]]);
     }
 
-    await run(`${resting} rest(["A", 90, 900], ["B", 80, 640], ["C", 70, 300]); ${automation}`);
+    await run(`${resting} rest(["A", 90, 900], ["B", 80, 640], ["C", 70, 300]); on.auto({ payload: { idle: idles.map((one) => one.told), queue: [{ id: 1, tool: "claude", folder: "/w/line", account: null, since: Date.now(), why: "most", schedule: null, phone: false, first: true }], load: null, held: "most", working: 3 } }); ${automation}`);
     for (const [order, expected] of [
       // One question after the other, as it is on a fast computer.
       ["A yes told", "A"], ["A no told", ""], ["A escape told", ""], ["A no told A yes told", "A"], ["A no told B yes told", "B"], ["A yes told B no told", "A"],
@@ -1370,6 +1394,7 @@ try {
       ["A no B told yes told", "B"], ["A escape B told yes told", "B"], ["A yes B told no told", "A"], ["A yes B told escape told", "A"], ["A yes B told yes told", "A B"], ["A no B told no told", ""], ["A no A told yes told", "A"],
       ["A no B yes C no told told told", "B"], ["A yes B no C yes told told told", "A C"], ["A no B no C told yes told told", "C"], ["A yes B told no C told yes told", "A C"],
       // About other things than the first one.
+      ["L yes told", "L"], ["L no told", ""], ["L no A yes told told", "A"], ["L yes A no told told", "L"], ["A no L told yes told", "L"], ["A yes L told no told", "A"], ["L no L yes told told", "L"], ["L yes quits told no told", "L"], ["closes no L yes told told", "L"],
       ["A no quits yes told told", "quit"], ["A yes quits told no told", "A"], ["quits no A yes told told", "A"], ["quits yes A told no told", "quit"],
       // The one about the window that closes has a dialog of its own.
       ["closes stay told", "hide"], ["closes no told", ""], ["closes no closes quit told told", "quit"], ["closes no closes told quit told", "quit"], ["closes stay closes told no told", "hide"], ["closes stay closes told quit told", "hide quit"], ["closes no A yes told told", "A"], ["A no closes quit told told", "quit"],
@@ -1397,7 +1422,7 @@ try {
     await shows(async () => [await log(), await words()], [[], ["What Bellboard did by itself", "Nothing yet."]]);
     const x = "<img src=x onerror=window.hacked=1>";
     await run(`replies.activity = async () => [entry(0, "unsent", { why: "asking" }), entry(1, "later", { name: "", tool: "codex", folder: "/w/api", why: "code" }), entry(40, "unsent", { name: "${x}", why: "a.newer code" })];
-      on["first-unsent"]({ payload: { key: null, id: 9, why: "asking" } })`);
+      on.noted({ payload: null })`);
     const [first, second, third] = await until(async () => { const lines = await log(); assert.equal(lines.length, 3, "the page asks for it again when there is something new"); return lines; });
     assert.deepEqual(first, ["Today 09:05", 'The first message for "fix it" was not sent. The agent was asking a question.', "Claude Code · ~/shop"]);
     assert.deepEqual(second, ["Yesterday 09:05", "api", "Codex · /w/api"], "of a kind that this page has no words for");
@@ -1409,6 +1434,477 @@ try {
     assert.deepEqual([await run(`return changes`), (await called("activity")).length], [0, 2], "it is neither drawn nor asked for with the page");
     await run(`settings.lang = "zh"; push()`);
     await shows(async () => [(await log())[0], await words()], [["今日 09:05", "給「fix it」的第一則訊息沒有送出。當時 agent 正在提問。", "Claude Code · ~/shop"], ["Bellboard 自行做過的事"]]);
+  });
+
+  await scene("the log says what became of the agents that waited, with the last words of one that nobody has seen", async () => {
+    const x = "<img src=x onerror=window.hacked=1>";
+    const last = [`  ${x}`, "", "Please sign in: run /login", "a word ".repeat(60)].join("\n");
+    await run(`window.entry = (kind, why, more) => ({ at: Date.now(), kind, name: "", tool: "claude", folder: "/h/shop", why, ...more });
+      replies.activity = async () => [entry("started", "queue"), entry("skipped", "noFolder"), entry("skipped", "notInstalled"), entry("skipped", "noAccount"), entry("skipped", "tooLong"), entry("skipped", "failed"),
+        entry("ended", ${JSON.stringify(last)}), entry("ended", "gone"), entry("ended", "")];
+      push(); on.noted({ payload: null }); ${automation}`);
+    const log = () => run(`return $$("#did .did").map((n) => [n.querySelector("p").textContent, n.querySelector("pre")?.textContent ?? null])`);
+    const seen = '"shop" ended before its terminal was ever shown.';
+    await shows(log, [['"shop" was started. It had waited in line until there was room.', null], ...["Its folder was not there.", "Its tool was not found.", "The folder of its account was not there.", "Its first message was too long.", "Its terminal could not be opened."].map((why) => [`"shop" was not started. ${why}`, null]),
+      [`${seen} The last of what stood in it:`, last], [`${seen} The last of what stood in it:`, "gone"], [seen, null]], "what a program has written is never one of the app's own codes");
+    assert.deepEqual(await run(`const node = $$("#did pre")[0], { fontFamily, whiteSpace } = getComputedStyle(node); return [$$("#did img").length, window.hacked ?? 0, fontFamily === getComputedStyle($$("#terms")[0]).getPropertyValue("--code").trim() || /mono/i.test(fontFamily), whiteSpace]`), [0, 0, true, "pre-wrap"], "in the type of a terminal, and never HTML");
+    for (const width of [560, 1280]) {
+      await resize(width);
+      await shows(() => run(`return ["#settings-body", "#did .rows", "#did pre"].filter((what) => $$(what)[0].scrollWidth > $$(what)[0].clientWidth)`), [], `${width}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+    await run(`settings.lang = "zh"; push()`);
+    await shows(async () => (await log()).map(([words]) => words).filter((_, i) => [0, 1, 6].includes(i)), ["開啟了「shop」。它一直輪候，直至有空位。", "沒有開啟「shop」。當時找不到它的資料夾。", "「shop」的 Terminal 還未顯示過，它便已結束。它最後的畫面是："]);
+  });
+
+  // ---- the line for new agents
+
+  /** `news({ … })`: what the app says of its line now. `waits([folder, more], …)`: these wait in it. `holds(why, more)`: from
+   *  now on the app holds each new agent and has the user asked, and puts it in the line when they want that. */
+  const full = `window.now = { idle: [], queue: [], load: null, held: null, working: 0 };
+    replies.get_auto = async () => structuredClone(now);
+    window.news = (more) => { Object.assign(now, more); on.auto({ payload: structuredClone(now) }); };
+    window.given = 0;
+    window.waiting = ([folder, more]) => ({ id: ++given, tool: "claude", folder, account: null, since: Date.now() - 125_000, why: "most", schedule: null, phone: false, first: false, ...more });
+    window.waits = (...list) => news({ held: "most", queue: list.map(waiting) });
+    window.holds = (held, more) => {
+      Object.assign(now, { held, working: 3, ...more });
+      replies.open_here = async ({ what, line }) => {
+        if (line === false) return ++made;
+        if (!line) throw "held";
+        const { tool, folder, account, phone, first } = what.new;
+        news({ queue: [...now.queue, waiting([folder.replace("~", "/h"), { tool, account: account || null, why: held, phone, first: Boolean(first) }])] });
+        throw "queued";
+      };
+    };
+    settings.mostWorking = 3;`;
+  const pressEnter = (more) => send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13, ...more });
+  /** Opens the dialog for this folder and presses Open there. */
+  const opens = (folder = "/w/shop") => run(`$$(".bar [data-new]")[0].click(); $$("#folder")[0].value = "${folder}"; $$("#new-start")[0].click()`);
+  /** The foot of that dialog: whether it is open, why the app would hold the agent, the buttons, and what has the focus. */
+  const foot = () => run(`const why = $$("#held-why")[0]; return [$$("#new")[0].open, why.checkVisibility() ? why.textContent : "", $$("#new-foot .actions button").filter((n) => n.checkVisibility()).map((n) => n.textContent), document.activeElement.id]`);
+  const heldFor = (why) => [true, why, ["Cancel", "Start anyway", "Wait in line"], "held-wait"];
+  const over = "3 agents are working, your limit is 3.";
+  /** What the page has asked the app to open, by what it said about the line. */
+  const answers = async () => (await called("open_here")).map((c) => c.line);
+  /** Those in the line, as it is on the screen: the folder, the marks beside it, and what is under them. */
+  const inLine = () => run(`return $$("#queue .pref").filter((n) => n.checkVisibility()).map((n) => [n.querySelector("b").textContent, [...n.querySelectorAll(".tag")].filter((tag) => tag.checkVisibility()).map((tag) => tag.textContent), n.querySelector(".small").textContent.replaceAll("\\u00a0", " ")])`);
+  const whoWaits = async () => (await inLine()).map(([folder]) => folder);
+  /** What the bar says of them, or null. */
+  const barSays = () => run(`const node = $$("#in-line")[0]; return node.checkVisibility() ? node.textContent : null`);
+  /** Whether all of something can be seen: nothing cuts it off, and nothing lies over it. */
+  const sees = `const sees = (node) => { const { left, right, top, bottom } = node.getBoundingClientRect(), [x, y] = [(left + right) / 2, (top + bottom) / 2];
+    return [[left + 1, y], [right - 1, y], [x, top + 1], [x, bottom - 1]].every(([x, y]) => node.contains(document.elementFromPoint(x, y))); };`;
+
+  await scene("a new agent that would be held is a question in the dialog, and nothing starts before the answer", async () => {
+    await run(`${full}paths.antigravity = "/h/bin/agy"; holds("most"); push({ id: "A" })`);
+    await opens();
+    await shows(foot, heldFor(over));
+    assert.deepEqual(await answers(), [null]);
+    assert.deepEqual(await run(`const [has, why] = [document.activeElement, $$("#held-why")[0]]; return [$$(".term").length, $$("#side")[0].checkVisibility(), document.getElementById(has.getAttribute("aria-describedby")) === why, $$("#held-anyway")[0].getAttribute("aria-describedby")]`), [0, false, true, "held-why"], "nothing has moved behind it, and who cannot see it hears why");
+    // In a field Enter means Open, and that is no answer.
+    await run(`$$("#folder")[0].focus()`);
+    await pressEnter();
+    await run(`$$("#new-form")[0].requestSubmit()`);
+    assert.deepEqual([await answers(), await foot()], [[null], [...heldFor(over).slice(0, 3), "folder"]]);
+    await run(`$$("#held-anyway")[0].focus()`);
+    await strike("Escape", 27);
+    await shows(async () => [(await foot())[0], await whoWaits(), await answers()], [false, [], [null]], "Escape is neither of the two");
+    await run(`$$(".bar [data-new]")[0].click()`);
+    await shows(foot, [true, "", ["Cancel", "Open Claude Code"], "folder"], "the next time it begins anew");
+    await click("#new-cancel");
+
+    for (const [held, more, lang, words] of [["memory", { load: { cpu: 20, mem: 92 } }, "en", "Memory is nearly full (92%)."], ["cpu", { load: { cpu: 88, mem: 50 } }, "en", "The processor is busy (88%)."], ["most", { working: 1 }, "en", "1 agent is working, your limit is 3."],
+      ["most", {}, "zh", "有 3 個 agent 正在執行，你的上限是 3 個。"], ["memory", { load: { cpu: 20, mem: 92 } }, "zh", "記憶體快要用盡（92%）。"], ["cpu", { load: { cpu: 88, mem: 50 } }, "zh", "處理器正忙（88%）。"]]) {
+      await run(`holds("${held}", ${JSON.stringify(more)}); settings.lang = "${lang}"; push({ id: "A" })`);
+      await opens();
+      await shows(async () => (await foot()).slice(1), [words, lang === "en" ? heldFor("")[2] : ["取消", "仍要開啟", "加入輪候"], "held-wait"]);
+      await strike("Escape", 27);
+    }
+
+    // Wait in line: the same agent, with all that the user has chosen for it.
+    await run(`holds("most"); settings.lang = "en"; push({ id: "A" }); calls.length = 0; $$(".bar [data-new]")[0].click(); $$("#folder")[0].value = "~/shop"; $$("#first")[0].value = "fix it"; $$("#phone")[0].click(); $$("#new-start")[0].click()`);
+    await shows(foot, heldFor(over));
+    await pressEnter();
+    await shows(async () => [(await foot())[0], await inLine(), await barSays()], [false, [["~/shop", ["Claude Code", "On the phone"], "waiting for 2 min · starts when fewer than 3 are working"]], "1 in line"]);
+    const [asked, given] = await called("open_here");
+    assert.deepEqual([asked.line, given.line, given.what], [null, true, asked.what]);
+    assert.deepEqual(given.what, { new: { tool: "claude", folder: "~/shop", account: "", phone: true, first: "fix it" } });
+    assert.deepEqual(await run(`return [$$("#side")[0].checkVisibility(), $$("#first")[0].value, JSON.parse(localStorage.getItem("folders"))[0]]`), [false, "", "/h/shop"], "it has the message now");
+
+    // Start anyway: as every other start.
+    await run(`calls.length = 0`);
+    await opens();
+    await shows(foot, heldFor(over));
+    await click("#held-anyway");
+    await terminalHasKeys();
+    assert.deepEqual([await answers(), (await foot())[0], await whoWaits()], [[null, false], false, ["~/shop"]]);
+    await run(`localStorage.clear()`);
+  });
+
+  await scene("whatever the user changes in the dialog takes the question back, and the box for the phone goes with the answer", async () => {
+    await run(`${full}localStorage.setItem("folders", '["/w/old"]'); window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`), "the page is there again"));
+    await run(`${accounts} ${full} holds("most"); push({ id: "A" })`);
+    const usual = (tool = "Claude Code") => [true, "", ["Cancel", `Open ${tool}`]];
+    await opens();
+    for (const [change, tool, back = ""] of [
+      [async () => { await run(`$$("#folder")[0].focus()`); await press("x"); }],
+      [async () => { await run(`$$("#first")[0].focus()`); await press("x"); }],
+      [() => run(`$$("#tools input")[1].click()`), "Codex", `$$("#tools input")[0].click()`],
+      [() => run(`$$("#outside")[0].click()`), undefined, `$$("#outside")[0].click()`],
+      [() => run(`$$("#folders button")[0].click()`)],
+      [() => run(`const node = $$("#account")[0]; node.value = "work"; node.dispatchEvent(new Event("input", { bubbles: true })); node.dispatchEvent(new Event("change", { bubbles: true }))`)],
+    ]) {
+      await shows(foot, heldFor(over), `before ${change}`);
+      await change();
+      await shows(async () => (await foot()).slice(0, 3), usual(tool), String(change));
+      await run(`${back}; $$("#new-start")[0].click()`);
+    }
+    await shows(foot, heldFor(over));
+    assert.deepEqual((await answers()).filter((one) => one !== null), [], "a change is no answer");
+    await click("#phone");
+    await shows(async () => (await foot()).slice(0, 2), [true, over], "who may see it does not change whether there is room");
+    await click("#held-wait");
+    await shows(async () => [(await foot())[0], (await called("open_here")).at(-1).what.new.phone, (await inLine())[0]?.[1]], [false, true, ["Claude Code · work", "On the phone"]]);
+    await run(`localStorage.clear()`);
+  });
+
+  await scene("neither the second half of a double click nor a key that is held down answers the question", async () => {
+    await run(`${full}holds("most"); push({ id: "A" })`);
+    await opens();
+    await shows(foot, heldFor(over));
+    // "Wait in line" stands where Open was.
+    const [x, y] = await run(`const r = $$("#held-wait")[0].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 2 });
+    for (let i = 0; i < 3; i++) await pressEnter({ autoRepeat: true });
+    assert.deepEqual([await answers(), await foot()], [[null], heldFor(over)]);
+    await click("#held-wait");
+    await shows(whoWaits, ["/w/shop"], "and a click does");
+    assert.deepEqual(await answers(), [null, true]);
+  });
+
+  await scene("what the app says when it is asked counts, and not what the page knows", async () => {
+    // Between the refusal and the page's question why, there was room.
+    await run(`${full}window.refusals = 2; replies.open_here = async () => { if (refusals-- > 0) throw "held"; return ++made; }; push({ id: "A" })`);
+    await opens();
+    await terminalHasKeys();
+    assert.deepEqual([await answers(), (await foot())[0]], [[null, null, null], false], "it is asked again");
+    // It never says why. Then it is an error like others, and not a circle.
+    await run(`refusals = 1e9; calls.length = 0`);
+    await opens();
+    await until(async () => assert.equal(await run(`return $$("#new")[0].open && $$("#new-error")[0].textContent`), "Could not open a terminal."));
+    assert.ok((await answers()).length < 10);
+    await click("#new-cancel");
+    // The page has not heard yet that the user wants to be warned, and has made room for the terminal already.
+    await run(`holds("memory", { load: { cpu: 20, mem: 92 } }); settings.mostWorking = 0; push({ id: "A" }); $$(".row .name")[0].click(); calls.length = 0`);
+    await opens();
+    await shows(foot, heldFor("Memory is nearly full (92%)."));
+    assert.equal(await run(`return $$("#side-name")[0].textContent`), "A", "what was there before is there again");
+    await strike("Escape", 27);
+    // What is wrong with it is said as always, also with the answer.
+    await run(`holds("most"); settings.mostWorking = 3; push({ id: "A" })`);
+    await opens();
+    await shows(foot, heldFor(over));
+    await run(`replies.open_here = async () => { throw "noFolder"; }`);
+    await click("#held-wait");
+    await until(async () => assert.match(await run(`return $$("#new-error")[0].textContent`), /was not found/));
+    assert.deepEqual(await foot(), [true, "", ["Cancel", "Open Claude Code"], "folder"]);
+    // Whoever has closed the dialog while the app was looking is not asked any more.
+    await run(`replies.open_here = () => new Promise((_, no) => { window.refuse = () => no("held"); }); $$("#new-start")[0].click(); await till(() => window.refuse)`);
+    await strike("Escape", 27);
+    await run(`refuse(); await till(() => !$$("#new-start")[0].disabled)`);
+    assert.equal((await foot())[0], false, "and can begin again");
+  });
+
+  await scene("in every window the question is in sight as a whole, with the words for the phone", async () => {
+    await run(`localStorage.setItem("folders", JSON.stringify(Array.from({ length: 6 }, (_, i) => "/w/some-project-" + i))); localStorage.setItem("tool", "claude"); window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`)));
+    await run(`${full}madeAccounts = [{ id: "claude", tool: "claude", name: "", email: "me@example.com", plan: "", limits: [], chosen: true, signedIn: true, at: 1 }]; paths = Object.fromEntries(["claude", "codex", "antigravity", "grok", "gemini", "copilot"].map((id) => [id, "/h/bin/" + id]))`);
+    for (const lang of ["en", "zh"]) for (const [width, height] of [[560, 420], [1000, 600], [1280, 820]]) for (const on of [true, false]) {
+      await resize(width, height);
+      for (const held of ["most", "memory", "cpu"]) {
+        const where = `${width}x${height} ${lang}, ${held}, ${on}`;
+        await run(`holds("${held}", { working: 24, load: { cpu: 100, mem: 100 } }); settings.lang = "${lang}"; settings.phoneNew = ${on}; push({ id: "a" })`);
+        await opens();
+        await shows(() => run(`${sees} const parts = ["#held-why", "#held-anyway", "#held-wait", "#new-cancel", "#phone-check", ...(${on} ? ["#phone-hint"] : [])].map((what) => $$(what)[0]);
+          return [parts.map((n) => Boolean(n.textContent) && sees(n)), document.activeElement.id, $$("#held-why, #new-foot .actions button").filter((n) => n.checkVisibility() && n.scrollWidth > n.clientWidth).length]`), [Array(on ? 6 : 5).fill(true), "held-wait", 0], where);
+        // What was asked for can still be reached above it.
+        await run(`$$("#folder")[0].focus()`);
+        await shows(() => run(`${sees} return sees(document.activeElement)`), true, `${where}: the folder`);
+        await strike("Escape", 27);
+      }
+    }
+    await run(`localStorage.clear()`);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("after Wait in line the line is on the screen, wherever the user was", async () => {
+    await run(`${full}holds("most"); openedByApp(1); window.board = () => push({ id: "A", terminal: 1 }, ...Array.from({ length: 30 }, (_, i) => ({ id: "b" + i }))); board()`);
+    const waits = async (why) => {
+      await opens();
+      await shows(foot, heldFor(over));
+      const before = (await run(`return now.queue.length`));
+      await click("#held-wait");
+      await until(async () => assert.deepEqual(await run(`${sees} const line = $$("#queue .pref").at(-1); return [now.queue.length, Boolean(line) && sees(line.querySelector("b"))]`), [before + 1, true], why));
+    };
+    await run(`$$("#main")[0].scrollTop = 1e4`);
+    await waits("far down on the board");
+    await run(`on["settings-asked"]({ payload: "general" })`);
+    await waits("in Settings");
+    await run(`$$("#past-toggle")[0].click()`);
+    await shows(whoWaits, [], "the board and all that belongs to it make way for Past");
+    await waits("in Past");
+    await run(`$$(".row .name")[0].click(); await till(() => $$("#side-name")[0].checkVisibility()); $$("#side-wide")[0].click()`);
+    await waits("at a terminal in the whole window");
+    await resize(700);
+    await run(`$$(".row .name")[0].click(); await till(() => $$("#side-name")[0].checkVisibility())`);
+    assert.deepEqual(await whoWaits(), [], "in a narrow window the panel covers the board");
+    await waits("in a narrow window");
+    // The word in the bar leads there too.
+    await run(`$$(".row .name")[0].click(); await till(() => $$("#side-name")[0].checkVisibility())`);
+    assert.equal(await barSays(), "5 in line");
+    await click("#in-line");
+    await shows(async () => (await whoWaits()).length, 5);
+    await run(`localStorage.clear()`);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("those that wait stand above the board, each with what it waits for, and stay as they are under the mouse", async () => {
+    await run(`${full}push({ id: "A" })`);
+    const there = () => run(`return $$("#queue")[0].checkVisibility()`);
+    await shows(async () => [await there(), await barSays()], [false, null], "nobody waits");
+    await run(`waits(["/h/projects/shop"], ["/w/<b>api</b>", { account: "<i>work</i>", why: "memory", phone: true }], ["/w/x", { tool: "codex", why: "cpu" }])`);
+    const all = [["~/projects/shop", ["Claude Code"], "waiting for 2 min · starts when fewer than 3 are working"], ["/w/<b>api</b>", ["Claude Code · <i>work</i>", "On the phone"], "waiting for 2 min · starts when more memory is free"], ["/w/x", ["Codex"], "waiting for 2 min · starts when the processor is less busy"]];
+    await shows(async () => [await inLine(), await barSays()], [all, "3 in line"]);
+    assert.deepEqual(await run(`const box = (what) => $$(what)[0].getBoundingClientRect(); return [box("#queue").bottom <= box("#board .project").top, $$("#main > #queue").length, $$("#queue h3")[0].textContent, $$("#queue b b, #queue i").length, $$("#queue .pref b").map((n) => n.title), $$("#in-line")[0].title]`), [true, 1, "In line", 0, ["/h/projects/shop", "/w/<b>api</b>", "/w/x"], "New agents that wait until there is room. Click to see them."]);
+    assert.deepEqual(await run(`return $$("#queue button").map((n) => [n.textContent, n.getAttribute("aria-label")]).slice(0, 4)`), [["Start now", "Start now: Claude Code, ~/projects/shop"], ["Remove", "Remove: Claude Code, ~/projects/shop"], ["Start now", "Start now: Claude Code · <i>work</i>, /w/<b>api</b>"], ["Remove", "Remove: Claude Code · <i>work</i>, /w/<b>api</b>"]], "which one it is, for who cannot see the line");
+    // The first one has its turn, and the others wait for something else now.
+    await run(`window.kept = $$("#queue button")[3]; kept.focus(); news({ queue: now.queue.slice(1).map((one) => ({ ...one, why: "most" })) })`);
+    await shows(async () => (await inLine()).map(([folder, , words]) => [folder, words.split(" · ")[1]]), [["/w/<b>api</b>", "starts when fewer than 3 are working"], ["/w/x", "starts when fewer than 3 are working"]]);
+    assert.equal(await run(`return kept === $$("#queue button")[1] && document.activeElement === kept`), true, "the same button, with the focus");
+    await run(`settings.mostWorking = 1; push({ id: "A" })`);
+    await shows(async () => (await inLine())[0][2], "waiting for 2 min · starts when no other agent is working");
+    await run(`news({ held: null })`);
+    await shows(async () => (await inLine())[0][2], "waiting for 2 min · starts in a moment", "there is room");
+    await run(`settings.lang = "zh"; settings.mostWorking = 3; push({ id: "A" }); news({ held: "most" })`);
+    await shows(async () => [(await inLine())[0], await barSays()], [["/w/<b>api</b>", ["Claude Code · <i>work</i>", "會連接手機"], "已等了 2 分鐘 · 少於 3 個 agent 執行時便會開啟"], "2 個輪候中"]);
+    await run(`news({ queue: [] })`);
+    await shows(async () => [await there(), await barSays()], [false, null], "nobody waits any more");
+  });
+
+  await scene("one of the line starts at once or leaves it with one click, and is asked about only when something is lost", async () => {
+    await run(`${full}push({ id: "A" }); waits(["/w/one"], ["/w/two", { first: true }], ["/w/three"])`);
+    const button = (folder, i) => run(`const line = () => $$("#queue .pref").find((n) => n.querySelector("b").textContent === "${folder}"); await till(line); line().querySelectorAll("button")[${i}].click()`);
+    const said = () => run(`return $$("#notice")[0].checkVisibility() ? $$("#notice")[0].textContent : ""`);
+    const dialogs = () => run(`return $$("dialog[open]").length`);
+    await button("/w/one", 0);
+    assert.deepEqual([await called("queue_start"), await dialogs()], [[{ id: 1 }], 0], "the line beside it says already what that goes over");
+    await button("/w/three", 1);
+    assert.deepEqual([await called("queue_remove"), await dialogs()], [[{ id: 3 }], 0], "nothing is lost with it");
+    await button("/w/two", 1);
+    assert.deepEqual(await question('Take "Claude Code, /w/two" out of the line?'), ["It will not start, and the first message that you typed for it is lost.", "Remove"]);
+    await decide(false);
+    assert.equal((await called("queue_remove")).length, 1, "Cancel means no");
+    await button("/w/two", 1);
+    await question('Take "Claude Code, /w/two" out of the line?');
+    await decide(true);
+    await shows(async () => (await called("queue_remove")).slice(1), [{ id: 2 }]);
+    // It had its turn while the question was open.
+    await button("/w/two", 1);
+    await question('Take "Claude Code, /w/two" out of the line?');
+    await run(`news({ queue: now.queue.filter((one) => one.id !== 2) })`);
+    await decide(true);
+    await shows(said, "Claude Code, /w/two: It had already left the line.");
+    assert.equal((await called("queue_remove")).length, 2);
+    // What stands in the way of a start is said, and it keeps its place.
+    await run(`replies.queue_start = async () => { throw "noFolder"; }`);
+    await button("/w/one", 0);
+    await shows(async () => [await said(), await whoWaits()], ["Claude Code, /w/one: Its folder was not there.", ["/w/one", "/w/three"]]);
+    // The app has begun with it already.
+    await run(`replies.queue_start = async () => { throw "gone"; }`);
+    await button("/w/one", 0);
+    await shows(said, "", "that is no news");
+    await run(`settings.lang = "zh"; news({ queue: [waiting(["/w/two", { first: true }])] }); push({ id: "A" })`);
+    await button("/w/two", 1);
+    assert.deepEqual(await question("不再輪候開啟「Claude Code, /w/two」？"), ["它不會開啟，你為它輸入的第一則訊息亦會失去。", "移走"]);
+    await decide(false);
+  });
+
+  await scene("a click in the line never reaches the agent that has moved under the pointer", async () => {
+    await run(`${full}push({ id: "A" }); waits(["/w/one"], ["/w/two"], ["/w/three"])`);
+    await shows(whoWaits, ["/w/one", "/w/two", "/w/three"]);
+    // It takes no click for 600 ms after a change. That is a time, and nothing on the page says when it is over.
+    await run(`await wait(700)`);
+    const hit = await run(`const { x, y, width, height } = $$("#queue button")[1].getBoundingClientRect();
+      news({ queue: now.queue.slice(1) });
+      const node = document.elementFromPoint(x + width / 2, y + height / 2).closest("button");
+      node.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      return node.getAttribute("aria-label")`);
+    assert.equal(hit, "Remove: Claude Code, /w/two");
+    assert.deepEqual(await called("queue_remove"), [], "nobody has meant that one");
+    await run(`await wait(700)`);
+    await click("#queue button:nth-child(2)");
+    await shows(() => called("queue_remove"), [{ id: 2 }], "once it can have been read, it works");
+  });
+
+  await scene("the line works with the keyboard, and who goes through it goes on from the next one", async () => {
+    await run(`${full}push({ id: "A" }); waits(["/w/a"], ["/w/b", { first: true }], ["/w/c"], ["/w/d"]); replies.queue_remove = async ({ id }) => news({ queue: now.queue.filter((one) => one.id !== id) }); replies.queue_start = replies.queue_remove`);
+    await shows(whoWaits, ["/w/a", "/w/b", "/w/c", "/w/d"]);
+    const at = () => run(`const has = document.activeElement; return has === document.body ? "nowhere" : has.getAttribute("aria-label") ?? has.textContent`);
+    const [now, remove] = ["Start now: Claude Code, ", "Remove: Claude Code, "];
+    await run(`$$("#queue button")[0].focus()`);
+    await strike("Tab", 9);
+    assert.equal(await at(), `${remove}/w/a`);
+    assert.ok(await run(`const { outlineStyle, outlineWidth } = getComputedStyle(document.activeElement); return outlineStyle !== "none" && parseFloat(outlineWidth) > 1`), "the ring of the focus");
+    await pressEnter();
+    await shows(at, `${remove}/w/b`, "the same button of the next one");
+    await pressEnter();
+    await question('Take "Claude Code, /w/b" out of the line?');
+    await run(`$$("#confirm-yes")[0].focus()`);
+    await closes(() => pressEnter());
+    await shows(at, `${remove}/w/c`);
+    await strike("Tab", 9, 8);
+    assert.equal(await at(), `${now}/w/c`);
+    await run(`news({ queue: now.queue.filter((one) => one.folder !== "/w/c") })`);
+    await shows(at, `${now}/w/d`, "it had its turn");
+    await pressEnter();
+    await shows(async () => [await whoWaits(), await at()], [[], "New agent or terminal"], "none is left");
+    assert.deepEqual([(await called("queue_remove")).map((c) => c.id), (await called("queue_start")).map((c) => c.id)], [[1, 2], [4]]);
+    // Who is somewhere else stays there.
+    await run(`waits(["/w/e"], ["/w/f"]); $$("#search")[0].focus(); news({ queue: now.queue.slice(1) })`);
+    await shows(whoWaits, ["/w/f"]);
+    assert.equal(await run(`return document.activeElement.id`), "search");
+  });
+
+  await scene("a folder or an account with quotation marks in its name leaves every button of the line and of the question in its place", async () => {
+    const marked = [`「${"資料夾".repeat(20)}」`, `“${"folder".repeat(20)}”`];
+    await run(`${full}openedByApp(9); window.named = (folder, account) => { waits(["/w/" + folder + "/shop"], ["/w/shop", { account, phone: true }], ["/w/last"]); push({ id: "beside", terminal: 9 }); }; named("old", "work")`);
+    /** Of each button: how far it is from the right end of the line, how wide it is, and whether it can be seen in full. */
+    const buttons = () => run(`const right = $$("#queue .rows")[0].getBoundingClientRect().right;
+      return $$("#queue button").map((n) => { const r = n.getBoundingClientRect(); return [Math.round(right - r.right), Math.round(r.width), n.scrollWidth <= n.clientWidth && r.right <= right]; })`);
+    const wide = (...what) => run(`return ${JSON.stringify(what)}.filter((what) => $$(what).some((n) => n.scrollWidth > n.clientWidth))`);
+    for (const beside of [false, true]) {
+      if (beside) await run(`$$(".row .name")[0].click(); await till(() => $$("#side-name")[0].checkVisibility())`);
+      for (const width of beside ? [900, 1280] : [560, 861, 1280]) {
+        await resize(width);
+        await run(`named("old", "work")`);
+        const place = await until(async () => { const all = await buttons(); assert.deepEqual([all.length, all.every(([, , whole]) => whole)], [6, true]); return all; });
+        for (const name of marked) for (const [folder, account] of [[name, "work"], ["old", name]]) {
+          await run(`named("${folder}", "${account}")`);
+          const where = `${width}, ${beside ? "beside an agent" : "alone"}, ${account === name ? "an account" : "a folder"}: ${name.slice(0, 4)}`;
+          await until(async () => assert.ok(JSON.stringify(await inLine()).includes(name), `the line has the name: ${where}`));
+          await shows(buttons, place, where);
+          assert.deepEqual(await wide("#main", "#queue .rows", "#queue .pref"), [], where);
+        }
+      }
+    }
+    await run(`$$("#side-close")[0].click()`);
+    // And the dialog, whose reason has no name in it, with such a folder above it.
+    await run(`holds("most")`);
+    for (const width of [560, 1280]) {
+      await resize(width);
+      const places = [];
+      for (const name of ["old", ...marked]) {
+        await opens(`/w/${name}/shop`);
+        await shows(foot, heldFor(over));
+        places.push(await run(`return $$("#held-why, #new-foot .actions button").filter((n) => n.checkVisibility()).map((n) => { const r = n.getBoundingClientRect(); return [r.left, r.right, r.width].map(Math.round); })`));
+        assert.deepEqual(await wide("#new-what", "#new-foot", "#held-why"), [], `${width}, ${name.slice(0, 4)}`);
+        await strike("Escape", 27);
+      }
+      assert.deepEqual([places[1], places[2]], [places[0], places[0]], `${width}`);
+    }
+    // The question about one of them has the names too.
+    await resize(560);
+    for (const name of marked) {
+      await run(`waits(["/w/${name}/shop", { first: true }])`);
+      await shows(async () => (await whoWaits()).length, 1);
+      await run(`$$("#queue button")[1].click()`);
+      await question(`Take "Claude Code, /w/${name}/shop" out of the line?`);
+      await shows(() => wide("#confirm", "#confirm-h", "#confirm-text"), [], name.slice(0, 4));
+      await decide(false);
+    }
+    await run(`localStorage.clear()`);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("Settings has the limit and the warning, with what the computer has to do now", async () => {
+    await run(`${full}settings.mostWorking = 0; push(); ${automation}`);
+    const rows = () => run(`return $$("#limit .pref").map((n) => [n.querySelector("b").textContent, n.querySelector("[aria-pressed=true]")?.textContent ?? n.querySelector("[role=switch]").getAttribute("aria-checked")])`);
+    const [most, busy] = ["At most this many agents working at once", "Warn before starting an agent while memory or the processor is nearly full"];
+    await shows(rows, [[most, "Off"], [busy, "false"]]);
+    assert.deepEqual(await run(`return [$$("#settings-body .section > .project").map((n) => n.id), $$("#limit .seg button").map((n) => n.textContent), $$("#limit > .small").at(-1).textContent]`), [["idle-list", "limit", "did"], ["Off", "1", "2", "3", "4", "6", "8"],
+      "Nothing is ever paused, slowed or stopped. When you start an agent yourself you are asked; an agent that a schedule starts waits in line. The first agent always starts."]);
+    assert.deepEqual(await run(`return [$$("#limit [role=group]")[0].getAttribute("aria-label"), $$("#limit [role=switch]")[0].getAttribute("aria-label")]`), [most, busy], "each has a name for who cannot see it");
+    const load = () => run(`const node = $$("#load")[0]; return node.checkVisibility() ? node.textContent : null`);
+    assert.equal(await load(), null, "nobody looks at it");
+    await run(`window.kept = $$("#limit button")`);
+    await click("#limit .seg button:nth-child(4)");
+    await shows(rows, [[most, "3"], [busy, "false"]]);
+    await run(`$$("#limit [role=switch]")[0].focus()`);
+    await pressEnter();
+    await shows(rows, [[most, "3"], [busy, "true"]]);
+    assert.deepEqual(await called("set_settings"), [{ patch: { mostWorking: 3 } }, { patch: { holdBusy: true } }]);
+    await shows(load, "Reading…", "until the app has looked twice");
+    await run(`news({ load: { cpu: 23, mem: 61 } }); push()`);
+    await shows(load, "Memory 61%, processor 23%");
+    assert.equal(await run(`return kept.every((n, i) => n === $$("#limit button")[i]) && document.activeElement === kept.at(-1)`), true, "every button is the one that it was");
+    await run(`settings.lang = "zh"; push()`);
+    await shows(load, "記憶體 61%，處理器 23%");
+    for (const lang of ["zh", "en"]) for (const width of [560, 861, 1280]) {
+      await resize(width);
+      await run(`settings.lang = "${lang}"; push()`);
+      await shows(() => run(`const end = $$("#limit .rows")[0].getBoundingClientRect().right; return [document.documentElement.lang.slice(0, 2), $$("#settings-body")[0].scrollWidth > $$("#settings-body")[0].clientWidth, $$("#limit *").filter((n) => n.getBoundingClientRect().right > end).length]`), [lang, false, 0], `${width}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+    await click("#limit [role=switch]");
+    await shows(load, null, "nor when it is off again");
+  });
+
+  await scene("how full the computer is costs the page nothing while nobody looks at that", async () => {
+    await run(`${full}settings.holdBusy = true; push({ id: "A" }); waits(["/w/shop"]); on["settings-asked"]({ payload: "general" }); await till(() => $$("#settings-body .pref").length > 3)`);
+    // How often the page is drawn: each time it looks for what has to be translated.
+    await run(`window.drawn = 0; const all = document.querySelectorAll.bind(document); document.querySelectorAll = (what) => { if (what === "[data-t]") drawn++; return all(what); }`);
+    /** How often it is drawn when the app says this. The page also draws itself each second, so it counts at once. */
+    const draws = (more) => run(`const before = drawn; for (let i = 0; i < 20; i++) news(${more}); return drawn - before`);
+    const load = "{ load: { cpu: i, mem: 60 + i }, working: i }";
+    assert.equal(await draws(load), 0, "in another section");
+    await run(`$$("#settings-done")[0].click()`);
+    assert.equal(await draws(load), 0, "on the board");
+    assert.equal(await draws("{ queue: i % 2 ? [] : [waiting(['/w/x'])] }"), 20, "but the line is always as the app says");
+    await run(`look = { visible: false, front: false }; beat()`);
+    assert.equal(await draws("{ queue: i % 2 ? [] : [waiting(['/w/x'])], load: { cpu: i, mem: 60 } }"), 0, "nothing at all while the window is hidden");
+    await run(`news({ queue: [waiting(["/w/y"])], load: { cpu: 7, mem: 70 } }); look = {}; beat()`);
+    await shows(whoWaits, ["/w/y"], "it is all there when the window is seen again");
+    await run(automation);
+    await shows(() => run(`return $$("#load")[0].textContent`), "Memory 70%, processor 7%");
+  });
+
+  await scene("whoever ends the app hears that those in the line will not start", async () => {
+    await run(`${full}openedByApp(1); push({ id: "A", terminal: 1 })`);
+    const [ends, keeps] = ["Agents and other programs that run inside this window end with it. The conversations of agents are kept.", "Agents and other programs that run inside this window stop, because Bellboard has to open again. The conversations of agents are kept; you can go on with them under Past."];
+    for (const [open, waiting, title, text] of [[3, 0, "Quit Bellboard and close 3 terminals?", ends], [1, 2, "Quit Bellboard and close 1 terminal?", `${ends} 2 agents in line will not start.`], [0, 1, "Quit Bellboard?", "1 agent in line will not start."]]) {
+      await run(`on["quit-asked"]({ payload: { open: ${open}, waiting: ${waiting} } })`);
+      assert.deepEqual(await question(title), [text, "Quit"]);
+      await decide(false);
+    }
+    assert.equal((await called("quit")).length, 0);
+    const closing = async () => { await run(`on["close-asked"]({ payload: "ask" })`); const text = await until(async () => { assert.ok(await run(`return $$("#closing")[0].open`)); return run(`return $$("#closing-text")[0].textContent`); }); await strike("Escape", 27); await until(async () => assert.equal(await run(`await framed(); return $$("#closing")[0].open`), false)); return text; };
+    assert.match(await closing(), /inside this window end with it\.$/);
+    await run(`waits(["/w/one"], ["/w/two"])`);
+    assert.match(await closing(), /inside this window end with it, and 2 agents in line will not start\.$/);
+    // A new version ends the app too.
+    await run(`replies.update_now = () => Promise.reject("agentsRun"); on.newer({ payload: { version: "9.9.9", notes: "", percent: null } }); on["update-asked"]({})`);
+    assert.equal((await question("Update to 9.9.9 and close every terminal here?"))[0], `${keeps} 2 agents in line will not start.`);
+    await decide(false);
+    await run(`on["terminal-ended"]({ payload: 1 }); on["update-asked"]({})`);
+    assert.equal((await question("Update to 9.9.9?"))[0], "Bellboard has to open again. 2 agents in line will not start.");
+    await decide(false);
+    await run(`settings.lang = "zh"; push({ id: "A" }); on["quit-asked"]({ payload: { open: 0, waiting: 2 } })`);
+    assert.deepEqual(await question("結束 Bellboard？"), ["輪候中的 2 個 agent 不會再開啟。", "結束程式"]);
+    await decide(false);
   });
 
   await scene("about says how fresh the board is and what it costs", async () => {
@@ -1470,7 +1966,7 @@ try {
     await run(`push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus()`);
     await strike(",", 188, 2);
     assert.deepEqual([await settingsAt(), await called("terminal_type")], [[true, "general"], []]);
-    assert.equal(await run(`$$("#settings-nav [data-key=calls]")[0].click(); await wait(50); return $$("#settings-body .pref").length`), 3, "there is no menu bar, and no shell to ask");
+    assert.equal(await run(`$$("#settings-nav [data-key=calls]")[0].click(); await wait(50); return $$("#settings-body .pref").length`), 4, "there is no menu bar, and no shell to ask");
     await send("Emulation.setUserAgentOverride", { userAgent: "" });
   });
 
@@ -2598,7 +3094,7 @@ try {
     await run(`$$("#say-text")[0].focus()`);
     await press("other");
     await enter();
-    await run(`on["first-unsent"]({ payload: { key: "claude:N", id: 1, why: "notIdle" } })`);
+    await run(`on["first-unsent"]({ payload: { key: "claude:N", id: 1, why: "notIdle", text: "fix it\\nplease " } })`);
     const [text, , note] = await sayBox();
     assert.deepEqual([text, /first message was not sent.*busy/i.test(note)], ["fix it\nplease ", true], note);
     // The next one has none, and the user looks at something else when the news comes.
@@ -2608,11 +3104,16 @@ try {
     await until(async () => assert.equal((await called("open_here")).at(-1).what.new.first, null));
     await run(`push({ id: "N", terminal: 1 }, { id: "M", terminal: 2 })`);
     await until(async () => assert.deepEqual(await sayBox(), ["", true, hint], "the new one is on the screen"));
-    await run(`on["first-unsent"]({ payload: { key: "claude:N", id: 1, why: "unsent" } })`);
+    await run(`on["first-unsent"]({ payload: { key: "claude:N", id: 1, why: "unsent", text: "fix it\\nplease " } })`);
     assert.deepEqual([await run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), (await sayBox())[2]], [`N: ${unsent}`, hint]);
     await choose(0);
     assert.deepEqual(await run(`return [$$("#notice")[0].hidden, $$("#side-error")[0].textContent]`), [true, ""]);
     assert.equal((await sayBox())[2], unsent, "said once, where one can do something about it");
+    // One that the app has started from the line. This page has never seen its message, and may be a newer one.
+    await run(`openedByApp(7); push({ id: "L", terminal: 7 }); await till(() => $$(".row .name").length === 1); $$(".row .name")[0].click()`);
+    await until(async () => assert.deepEqual(await sayBox(), ["", true, hint]));
+    await run(`on["first-unsent"]({ payload: { key: "claude:L", id: 7, why: "asking", text: "from the line" } })`);
+    await until(async () => assert.equal((await sayBox())[0], "from the line", "it is not lost"));
   });
 
   const space = async () => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: " ", code: "Space", text: type === "keyDown" ? " " : undefined, windowsVirtualKeyCode: 32 }); };
@@ -3283,7 +3784,7 @@ try {
     await strike("Escape", 27);
     await goes("nth:2", "B");
     await run(`$$("#say-text")[0].focus()`);
-    await run(`on["quit-asked"]({ payload: 1 })`);
+    await run(`on["quit-asked"]({ payload: { open: 1, waiting: 0 } })`);
     await until(async () => assert.equal(await run(`return $$("#confirm")[0].open`), true));
     assert.deepEqual([await passes(...(mac ? ["metaKey"] : ["ctrlKey", "shiftKey"])), await open()], [true, false], "a question comes first");
     await strike("Escape", 27);
@@ -3635,7 +4136,7 @@ try {
       const entry = (minutes, name, tool, folder, why, kind = "unsent") => ({ at: now - minutes * 60_000, kind, name, tool, folder, why });
       window.entries = [entry(5, "fix the login page", "claude", "/h/projects/shop", "asking"), entry(90, "", "codex", "/h/projects/notes", "notIdle"), entry(1500, long, "claude", "/h/" + "a-folder-with-a-long-name/".repeat(5), "unsent"),
         entry(3000, "read the logs", "codex", "/h/projects/shop", "", "started"), ...["taken", "noLine", "gone", "notIdle"].flatMap((why, i) => [1, 2, 3, 4].map((n) => entry(5000 * n + 900 * i, "agent " + n, "claude", "/h/projects/shop", why)))];
-      window.did = (list) => { replies.activity = async () => list; on["first-unsent"]({ payload: { key: null, id: 99, why: "asking" } }); };
+      window.did = (list) => { replies.activity = async () => list; on.noted({ payload: null }); };
       rest(); board(busy)`);
     await at("idle-word-none");
     await run(`openedByApp(1); rest(...some); board(busy)`);
@@ -3688,6 +4189,75 @@ try {
     await at("idle-close-failed", top);
     await run(`$$("#settings-done")[0].click(); $$(".row .name")[0].click(); on["settings-asked"]({ payload: "automation" })`);
     await at("automation-beside", top, [[1280, 820], [900, 600]]);
+  });
+
+  if (shots) for (const lang of ["en", "zh"]) for (const look of ["light", "dark"]) await scene(`pictures of the line: ${lang}, ${look}`, async () => {
+    const [r, g, b] = look === "dark" ? [43, 43, 46] : [236, 236, 238];
+    await send("Emulation.setDefaultBackgroundColorOverride", { color: { r, g, b, a: 1 } });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: look }] });
+    await run(`localStorage.setItem("folders", JSON.stringify(["shop", "notes", "the-website", "bookkeeping"].map((name) => "/h/projects/" + name))); localStorage.setItem("tool", "claude"); window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`)));
+    const at = async (name, before = "", sizes = [[1280, 820], [560, 420]]) => {
+      for (const [width, height] of sizes) {
+        await resize(width, height);
+        await run(`${before}; await wait(250)`);
+        writeFileSync(join(shots, `${name}-${width}-${lang}-${look}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+      }
+    };
+    await run(`${accounts} ${full} settings.lang = "${lang}"; settings.usage = true;
+      window.busy = () => push({ id: "fix the login page", status: "busy", cwd: "/h/projects/shop", since: Date.now() - 95000, startedAt: Date.now() - 4e6, doing: { text: "Edit src/login.ts", at: Date.now() - 3000 } }, { id: "read the logs", tool: "codex", status: "busy", cwd: "/h/projects/shop", since: Date.now() - 8000, startedAt: Date.now() - 5e5, doing: { text: "rg timeout logs/", at: Date.now() - 1000 } }, { id: "write the notes", status: "busy", cwd: "/h/projects/notes", since: Date.now() - 20000, startedAt: Date.now() - 7e6, doing: { text: "Read notes/january.md", at: Date.now() - 2000 } });
+      window.counted = { working: 3, waiting: 0, idle: 0 };
+      busy()`);
+    // The question in the dialog, with each of the three reasons, and with the words for the phone.
+    for (const [why, more, phone] of [["most", "", false], ["memory", "load: { cpu: 20, mem: 92 }", false], ["cpu", "load: { cpu: 88, mem: 50 }", false], ["most", "", true]]) {
+      await run(`holds("${why}", { ${more} }); settings.phoneNew = ${phone}; busy()`);
+      await opens("~/projects/shop");
+      await until(async () => assert.ok(await run(`return $$("#held-why")[0].checkVisibility()`)));
+      await strike("Shift", 16); // as with the keyboard: with the ring of the focus
+      await at(`held-${why}${phone ? "-phone" : ""}`, "", [[1280, 820], [1000, 600], [560, 420]]);
+      await strike("Escape", 27);
+    }
+    await run(`settings.phoneNew = false; waits(["/h/projects/shop"]); busy()`);
+    await at("line-one", "", [[1280, 820], [900, 600], [560, 420]]);
+    await run(`waits(["/h/projects/shop", { why: "memory", since: Date.now() - 3 * 3600_000 }], ["/h/projects/notes", { tool: "codex", why: "memory", since: Date.now() - 47 * 60_000 }], ["/h/" + "a-folder-with-a-long-name/".repeat(5) + "shop", { account: "work", why: "memory", phone: true }], ["/h/projects/the-website", { tool: "antigravity", why: "memory", phone: true, since: Date.now() - 9000 }]); busy()`);
+    await at("line-many", "", [[1280, 820], [900, 600], [560, 420]]);
+    await at("line-many-end", `$$("#queue")[0].scrollIntoView({ block: "end" })`, [[560, 420]]);
+    await run(`news({ held: null })`);
+    await at("line-soon", "", [[1280, 820]]);
+    // With all that can be in the bar.
+    await run(`counted = { working: 3, waiting: 1, idle: 2, open: 1, stalled: 1 }; busy(); waits(...Array.from({ length: 12 }, (_, i) => ["/h/projects/shop-" + i]))`);
+    await at("in-line-bar", "", [[1280, 420], [900, 420], [560, 420]]);
+    // Beside an agent.
+    await run(`counted = { working: 3, waiting: 0, idle: 0 }; waits(["/h/projects/shop"], ["/h/projects/notes", { account: "work", phone: true }]); busy(); $$(".row .name")[0].click()`);
+    await at("line-beside", "", [[1280, 820], [900, 600]]);
+    await run(`$$("#side-close")[0].click(); waits(["/h/projects/shop", { first: true }]); await till(() => $$("#queue button").length === 2); $$("#queue button")[1].click()`);
+    await until(async () => assert.ok(await run(`return $$("#confirm")[0].open`)));
+    await at("line-remove");
+    await decide(false);
+    await run(`replies.queue_start = async () => { throw "noFolder"; }; $$("#queue button")[0].click(); await till(() => $$("#notice")[0].checkVisibility())`);
+    await at("line-failed");
+    // Settings.
+    await run(`replies.queue_start = null; ${automation}`);
+    await at("limit-off", `$$("#limit")[0].scrollIntoView()`);
+    await run(`settings.mostWorking = 3; settings.holdBusy = true; news({ load: { cpu: 23, mem: 61 } }); busy()`);
+    await at("limit-on", `$$("#limit")[0].scrollIntoView()`);
+    await at("limit-on-end", `$$("#limit > .small")[0].scrollIntoView({ block: "end" })`, [[560, 420]]);
+    await run(`on["settings-asked"]({ payload: "calls" })`);
+    await at("calls-line", `$$("#settings-body")[0].scrollTop = 1e4`);
+    const rows = Array.from({ length: 12 }, (_, i) => (i % 4 === 3 ? "" : `${i + 1}  ${["error: could not read the settings of this folder", "  at /h/projects/shop/node_modules/some-package-with-a-long-name/dist/index.js:1024:17", "Please run /login and then start again"][i % 3]} ${"and more of the same line ".repeat(i % 3)}`)).join("\n");
+    await run(`const entry = (minutes, kind, folder, why, more) => ({ at: Date.now() - minutes * 60_000, kind, name: "", tool: "claude", folder, why, ...more });
+      replies.activity = async () => [entry(1, "started", "/h/projects/shop", "queue"), entry(8, "ended", "/h/projects/notes", ${JSON.stringify(rows)}, { tool: "codex" }), entry(30, "skipped", "/h/projects/old-shop", "noFolder"), entry(55, "ended", "/h/projects/the-website", ""), entry(90, "ended", "/h/projects/shop", "command not found: claude")];
+      on.noted({ payload: null }); ${automation}; await till(() => $$("#did .did").length === 5)`);
+    await at("log-line", `$$("#did")[0].scrollIntoView()`);
+    await at("log-line-end", `$$("#settings-body")[0].scrollTop = 1e4`, [[560, 420]]);
+    // Whoever ends the app hears of them.
+    await run(`$$("#settings-done")[0].click(); on["quit-asked"]({ payload: { open: 2, waiting: 3 } })`);
+    await at("quit-line");
+    await decide(false);
+    await run(`waits(["/h/projects/shop"], ["/h/projects/notes"]); on["close-asked"]({ payload: "ask" })`);
+    await at("close-line");
+    await run(`localStorage.clear()`);
   });
 } catch (error) {
   failed = error;

@@ -339,8 +339,10 @@ export function remember(sessions) {
 
 /** `what` is { new: { tool, folder } }, { shell: { folder } } or { continue: { key } }, and `about` what runs in
  *  it: { tool, account, folder, name }. Answers the terminal's number.
- *  It stays out of sight until `showTerminal`: the user may be typing in another one. */
-export async function openHere(what, about) {
+ *  It stays out of sight until `showTerminal`: the user may be typing in another one.
+ *  `line`: whether a new agent waits in the line while the computer is full. Null when the user was not asked: then
+ *  the app may refuse with "held". One that waits now is refused with "queued". */
+export async function openHere(what, about, line = null) {
   const area = $("terms");
   const { hidden } = area;
   area.hidden = false; // only for a moment, to measure
@@ -355,7 +357,7 @@ export async function openHere(what, about) {
   const output = entry.output = channel(null, (bytes) => first.push(bytes));
   entry.live = entry.answers = true;
   try {
-    const id = output.terminal = await invoke("open_here", { what, cols, rows, output });
+    const id = output.terminal = await invoke("open_here", { what, cols, rows, output, line });
     add(id, entry);
     output.take = (bytes) => draw(entry, output, bytes);
     first.forEach((bytes) => hear(output, bytes));

@@ -4,7 +4,8 @@
 //! names the newest version. Nothing about the user or their agents goes with it. What it then
 //! downloads must carry the signature of this project, or it is thrown away.
 
-use crate::{end_terminals, lock, refresh_tray, Hub};
+use crate::auto::Line;
+use crate::{end_terminals, lock, refresh_tray, Hub, Terminals};
 use serde::Serialize;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -84,8 +85,8 @@ fn must_move(program: &Path) -> bool {
 }
 
 /// Downloads the new version, checks it, puts it in place and starts it. Agents in this window end
-/// with the old one, so only when `end` says that the user has agreed to that, and only those that
-/// were there then; and only after the download is here and good.
+/// with the old one, and those in the line are forgotten, so only when `end` says that the user has
+/// agreed to that, and only those that were there then; and only after the download is here and good.
 #[tauri::command]
 pub async fn update_now<R: Runtime>(app: AppHandle<R>, end: bool) -> Result<(), &'static str> {
     if std::env::current_exe().is_ok_and(|program| must_move(&program)) {
@@ -95,8 +96,8 @@ pub async fn update_now<R: Runtime>(app: AppHandle<R>, end: bool) -> Result<(), 
     if busy(&app) {
         return Ok(()); // a second click
     }
-    let agreed: Vec<u32> = if end { lock(&hub.terminals).open.keys().copied().collect() } else { vec![] };
-    if others_run(&app, &agreed) {
+    let agreed = if end { Agreed::to_all(&hub) } else { Agreed::default() };
+    if agreed.misses(&hub) {
         return Err("agentsRun");
     }
     let begins = {
@@ -116,24 +117,42 @@ pub async fn update_now<R: Runtime>(app: AppHandle<R>, end: bool) -> Result<(), 
     done
 }
 
-/// Whether agents run in this window that the user has not agreed to end.
-fn others_run<R: Runtime>(app: &AppHandle<R>, agreed: &[u32]) -> bool {
-    lock(&app.state::<Hub>().terminals).open.keys().any(|id| !agreed.contains(id))
+/// What the user has agreed to lose: these terminals, and the agents in the line up to this number.
+#[derive(Default)]
+pub(crate) struct Agreed {
+    pub terminals: Vec<u32>,
+    pub line: u64,
 }
 
-/// From here on no agent can start in this window. Not when there are others than the user knows of.
-pub(crate) fn leave<R: Runtime>(app: &AppHandle<R>, agreed: &[u32]) -> Result<(), &'static str> {
-    // A terminal that is being opened now looks at this before it is on the list, or is on it.
+impl Agreed {
+    pub fn to_all(hub: &Hub) -> Self {
+        Agreed { terminals: lock(&hub.terminals).open.keys().copied().collect(), line: lock(&hub.line).last() }
+    }
+
+    /// Whether there are others by now.
+    pub fn misses(&self, hub: &Hub) -> bool {
+        let terminals = lock(&hub.terminals);
+        self.misses_one(&terminals, &lock(&hub.line))
+    }
+
+    fn misses_one(&self, terminals: &Terminals, line: &Line) -> bool {
+        terminals.open.keys().any(|id| !self.terminals.contains(id)) || line.has_after(self.line)
+    }
+}
+
+/// From here on no agent can start in this window, or wait for that. Not when there are others than the user knows of.
+pub(crate) fn leave<R: Runtime>(app: &AppHandle<R>, agreed: &Agreed) -> Result<(), &'static str> {
+    // A terminal that is being opened now looks at this before it is on the list, or is on it. So does who joins the line.
     let hub = app.state::<Hub>();
-    let terminals = lock(&hub.terminals);
-    if terminals.open.keys().any(|id| !agreed.contains(id)) {
+    let (terminals, line) = (lock(&hub.terminals), lock(&hub.line));
+    if agreed.misses_one(&terminals, &line) {
         return Err("agentsRun"); // one was started in the meantime
     }
     hub.leaving.store(true, Ordering::SeqCst);
     Ok(())
 }
 
-async fn replace<R: Runtime>(app: &AppHandle<R>, agreed: &[u32]) -> Result<(), &'static str> {
+async fn replace<R: Runtime>(app: &AppHandle<R>, agreed: &Agreed) -> Result<(), &'static str> {
     // Asked again: the last look can be a day old, and what it found may have been corrected since.
     let Some(update) = ask(app).await.map_err(|_| "updateLoad")? else { return Err("updateGone") };
     let progress = |percent| show(app, Some(describe(&update, Some(percent))));

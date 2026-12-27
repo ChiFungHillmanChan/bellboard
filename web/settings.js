@@ -249,7 +249,7 @@ addSection({
     put(about, ctx.t("local"));
     drawOwn(rows, ["updates", "usage", ...(mac ? ["barUsage"] : [])], ctx);
     // The board does not work without these, so they have no switch.
-    sync(needed, ["agents", ...(mac ? ["shell"] : [])], (id) => id, () => row({}), (node, id) => {
+    sync(needed, ["agents", ...(mac ? ["shell"] : []), "line"],(id) => id, () => row({}), (node, id) => {
       node.update({ label: ctx.t(`needed.${id}.name`), hint: ctx.t(`needed.${id}.hint`) });
     });
   },

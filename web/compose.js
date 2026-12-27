@@ -92,8 +92,9 @@ async function send() {
 
 /** A new agent was opened with a message that waits for it. */
 export const began = (id, text) => { if (text) Object.assign(of(id), { first: text, last: text }); };
-/** That message was not sent. The user may have sent another one since. */
-export const firstUnsent = (id, code) => refused(id, code, of(id).first, true);
+/** That message was not sent. The user may have sent another one since. `text`: the message, which this page does not
+ *  know of an agent that the app has started by itself. */
+export const firstUnsent = (id, code, text) => refused(id, code, of(id).first || text, true);
 
 $("say-send").addEventListener("click", () => { send(); box.focus(); });
 box.addEventListener("input", () => {
