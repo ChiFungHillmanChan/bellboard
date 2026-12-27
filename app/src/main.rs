@@ -62,6 +62,9 @@ mod system {
 
 /// `claude agents`, and which tools are installed.
 const SLOW_REFRESH: Duration = Duration::from_secs(30);
+/// For the tools to be found before the first look at the board. That takes some milliseconds, but a folder in PATH
+/// can be on a disk that never answers.
+const SEARCH_LONGEST: Duration = Duration::from_secs(2);
 /// A living page answers at once, also when it is busy or hidden.
 const PAGE_ANSWERS: Duration = Duration::from_secs(4);
 /// A question that is still there this long after an answer did not get it, and may be answered again.
@@ -1244,8 +1247,12 @@ fn tell<R: Runtime>(app: &AppHandle<R>, news: &[Event], snapshot: &Snapshot, set
 /// What can be opened here: every tool, and a plain terminal as the last one. The page has its own words
 /// for that.
 fn installed(hub: &Hub) -> Vec<ToolInfo> {
-    let tools = TOOLS.iter().map(|t| t.info(hub.program(t.id)));
-    tools.chain([ToolInfo { id: SHELL, name: "Terminal", installed: true, ..Default::default() }]).collect()
+    TOOLS.iter().map(|t| t.info(hub.program(t.id))).chain([plain_terminal()]).collect()
+}
+
+/// This one is there before anything has been looked for.
+fn plain_terminal() -> ToolInfo {
+    ToolInfo { id: SHELL, name: "Terminal", installed: true, ..Default::default() }
 }
 
 /// `BELLBOARD_OPEN=<file>`: agents to open at the start, without a click. `tests/cost.mjs` measures the
@@ -1278,12 +1285,14 @@ fn open_asked<R: Runtime>(app: &AppHandle<R>, file: &Path) {
     }
 }
 
-/// The slow, supported sources, away from the once-a-second refresh.
-fn look_around<R: Runtime>(app: AppHandle<R>) {
+/// The slow, supported sources, away from the once-a-second refresh. `searched` hears each time that the tools are
+/// known; the board waits for the first time only.
+fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolInfo>, searched: Sender<()>) {
     let hub = app.state::<Hub>();
     let look = || {
-        let tools = installed(&hub);
+        let tools = search(&hub);
         *lock(&hub.tools) = tools;
+        let _ = searched.send(());
         hub.find_accounts();
         let accounts = lock(&hub.shared).clone();
         accounts.iter().filter(|a| a.tool == CLAUDE).for_each(|a| hub.clis.of(a).refresh());
@@ -1330,15 +1339,12 @@ fn antigravity_dir(home: &Path) -> PathBuf {
     home.join(".gemini").join("antigravity-cli")
 }
 
-fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()>) {
+fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()>, searched: Receiver<()>) {
     let hub = app.state::<Hub>();
-    // The first look at the board is shown until something changes, and must not say that there are no tools. The
-    // window does not wait for this: a folder in PATH can take its time to answer.
-    let tools = installed(&hub);
-    *lock(&hub.tools) = tools;
-    // Only now, as it also knows what the login shell does, and that must not be replaced by this.
-    let handle = app.clone();
-    std::thread::spawn(move || look_around(handle));
+    // The first look at the board is shown until something changes, and must not say that there are no tools. When
+    // the search takes too long it says so all the same, and a later look has them.
+    let _ = searched.recv_timeout(SEARCH_LONGEST);
+    drop(searched);
     let mut waiting = 0;
     loop {
         let started = Instant::now();
@@ -1438,8 +1444,14 @@ fn menu_chosen<R: Runtime>(app: &AppHandle<R>, id: &str) {
     }
 }
 
-/// Finds the folders, and starts the thread that watches. This one is the window's, so nothing here takes long.
+/// Finds the folders, and starts the two threads that watch. This one is the window's, so nothing here takes long.
 fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>> {
+    start_with(app, installed)
+}
+
+/// `search` is `installed`, except in a test: that has one that it can hold, as a folder in PATH does that never
+/// answers. So a test can say what comes before what, and needs no search that is slow by itself.
+fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInfo> + Send + 'static) -> Result<(), Box<dyn std::error::Error>> {
     let home = app.path().home_dir()?;
     let data_dir = env_path("BELLBOARD_DATA_DIR").map_or_else(|| app.path().app_data_dir(), Ok)?;
 
@@ -1474,7 +1486,7 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
         settings: Mutex::new(SettingsStore::open(data_dir.join("settings.json"))),
         latest: Mutex::default(),
         looked: Default::default(),
-        tools: Mutex::new(vec![]),
+        tools: Mutex::new(vec![plain_terminal()]),
         programs,
         scratch: data_dir.join("launch"),
         home: home.clone(),
@@ -1495,8 +1507,11 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
         told: Mutex::default(),
         answered: Mutex::default(),
     });
+    let (searched, first) = channel();
     let handle = app.handle().clone();
-    std::thread::spawn(move || watch(handle, Monitor::new(vec![Box::new(claude), Box::new(others)], home, &claude_dir), woken));
+    std::thread::spawn(move || look_around(handle, search, searched));
+    let handle = app.handle().clone();
+    std::thread::spawn(move || watch(handle, Monitor::new(vec![Box::new(claude), Box::new(others)], home, &claude_dir), woken, first));
     Ok(())
 }
 

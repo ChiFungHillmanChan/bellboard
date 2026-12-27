@@ -668,23 +668,63 @@ fn the_first_look_at_the_board_knows_the_tools() {
     assert!(found.contains(&(CLAUDE, &json!(true))) && found.contains(&(CODEX, &json!(true))), "{found:?}");
 }
 
-/// A folder in PATH can take its time to answer. Here each one does, behind thirty links with long names.
+/// A search for the tools that does not end until the sender is dropped, as with a folder in PATH that does not
+/// answer. After two minutes it ends by itself, so that whoever waits for it makes the test fail and not hang.
+fn held() -> (Sender<()>, impl Fn(&Hub) -> Vec<ToolInfo> + Send + 'static) {
+    let (go, held) = channel();
+    (go, move |hub: &Hub| {
+        let _ = held.recv_timeout(Duration::from_secs(120));
+        installed(hub)
+    })
+}
+
 #[test]
 fn the_window_does_not_wait_for_the_search_for_the_tools() {
-    let place = place(COUNTING_STAND_IN);
-    let link = |name: String, to: &str| {
-        std::os::unix::fs::symlink("./".repeat(480) + to, place.base.join(&name)).unwrap();
-        name
-    };
-    fs::create_dir(place.base.join("empty")).unwrap();
-    let far = (0..28).fold("empty".to_string(), |to, i| link(format!("link-{i}"), &to));
-    let slow: String = (0..300).map(|i| format!("{}:", place.base.join(link(format!("slow-{i}"), &far)).display())).collect();
-    std::env::set_var("PATH", slow + &std::env::var("PATH").unwrap());
+    let _place = place(COUNTING_STAND_IN);
     let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
-    start(&mut app).unwrap();
+    let (go, search) = held();
+    start_with(&mut app, search).unwrap();
     let hub = app.state::<Hub>();
-    assert!(lock(&hub.tools).is_empty(), "the start is over, and the search goes on");
-    until("they are found", || lock(&hub.tools).iter().any(|t| t.id == CODEX && t.installed).then_some(()));
+    let found = || lock(&hub.tools).iter().any(|t| t.id == CODEX && t.installed);
+    assert!(!found(), "the start is over, and the search goes on");
+    drop(go);
+    until("they are found", || found().then_some(()));
+}
+
+/// Nor does the board wait for ever. A plain terminal needs no search, so that one can be opened meanwhile.
+#[test]
+fn the_board_goes_on_without_the_tools_when_the_search_does_not_end() {
+    let place = place(COUNTING_STAND_IN);
+    let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
+    let (send, looks) = channel();
+    app.listen_any("state", move |event| {
+        let _ = send.send(serde_json::from_str::<Value>(event.payload()).unwrap());
+    });
+    // What the board shows once this holds: the ids of the tools that it knows, and whether each is installed.
+    let shows = |why: &str, holds: &dyn Fn(&Value) -> bool| loop {
+        let look = looks.recv_timeout(Duration::from_secs(30)).expect(why);
+        if holds(&look) {
+            break look["tools"].as_array().unwrap().iter().map(|t| (t["id"].as_str().unwrap().to_string(), t["installed"] == true)).collect::<Vec<_>>();
+        }
+    };
+    let only_a_terminal = [(SHELL.to_string(), true)];
+    let (go, search) = held();
+    let began = Instant::now();
+    start_with(&mut app, search).unwrap();
+    assert_eq!(shows("the first look comes, though the search goes on", &|_| true), only_a_terminal);
+    assert!(began.elapsed() >= Duration::from_secs(2), "it waits for them first: {:?}", began.elapsed());
+
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    let what = json!({ "shell": { "folder": place.base } });
+    assert_eq!(call(&window, "open_here", json!({ "what": what, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })), Ok(json!(1)));
+    assert_eq!(shows("the board looks again", &|look| look["counts"]["open"] == 1), only_a_terminal);
+
+    drop(go);
+    let found = shows("the page hears of the tools once they are found", &|look| look["tools"].as_array().unwrap().len() > 1);
+    assert!([CLAUDE, CODEX, SHELL].iter().all(|id| found.contains(&(id.to_string(), true))), "{found:?}");
+    let hub = app.state::<Hub>();
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 #[test]

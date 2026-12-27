@@ -439,6 +439,8 @@ try {
     }
     await run(`$$("#new-cancel")[0].click(); paths = {}; push({ id: "a" }); $$("[data-new]")[0].click()`);
     assert.equal(await button(), "開啟 Terminal", "where no tool is installed");
+    await run(`$$("#new-cancel")[0].click(); for (const id of Object.keys(names)) delete names[id]; push({ id: "a" }); $$("[data-new]")[0].click()`);
+    assert.deepEqual([await button(), await run(`return [$$("#tools label").length, $$("#absent")[0].textContent]`)], ["開啟 Terminal", [1, ""]], "where the app does not know yet what is installed");
   });
 
   await scene("in a low window what a person can do without gives way in the dialog", async () => {
