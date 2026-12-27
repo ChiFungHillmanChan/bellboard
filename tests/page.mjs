@@ -439,6 +439,21 @@ try {
     assert.equal(await button(), "開啟 Terminal", "where no tool is installed");
   });
 
+  await scene("the dialog opens at the same place each time, wherever it was left", async () => {
+    await resize(560, 420);
+    await run(`paths = Object.fromEntries(Object.keys(names).map((id) => [id, "/h/bin/" + id]))`);
+    const opens = () => run(`push({ id: "a" }); $$("[data-new]")[0].click(); await wait(50); return $$("#new-what")[0].scrollTop`);
+    const first = await opens();
+    // The tools are above the field, so the less it goes down the more of them can be seen.
+    const under = await run(`return $$("#new-what")[0].getBoundingClientRect().bottom - $$("#folder")[0].getBoundingClientRect().bottom`);
+    assert.ok(first > 0 && under >= 0 && under < 12, `no further down than the field for the folder needs: ${first}, ${under}`);
+    const further = await run(`const upper = $$("#new-what")[0]; upper.scrollTop = upper.scrollHeight; await wait(50); return upper.scrollTop`);
+    assert.ok(further > first, `it goes on: ${first}, ${further}`);
+    await click("#new-cancel");
+    assert.equal(await opens(), first);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await scene("whoever switches the phone on can read first what leaves the computer", async () => {
     await run(`push(); on["settings-asked"]({ payload: "phone" }); await wait(50); window.first = $$("#settings-body [role=switch]")[0]`);
     const words = await run(`const { TEXT } = await import("/i18n.js"); return TEXT.en.confirm.phone`);

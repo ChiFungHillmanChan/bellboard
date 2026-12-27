@@ -800,7 +800,11 @@ function openNew(another = false) {
   phone = state.settings.phoneNew; // each time a new choice: it sends the conversation to the maker's servers
   $("new").showModal();
   renderNew();
-  $(another ? "account-name" : "folder").focus();
+  $("new-what").scrollTop = 0; // not where it was left the last time
+  // No further than it must: the browser would bring the field into the middle, and the chosen tool out of sight.
+  const field = $(another ? "account-name" : "folder");
+  field.focus({ preventScroll: true });
+  field.scrollIntoView({ block: "nearest" });
 }
 $("account").addEventListener("change", () => { account = $("account").value; renderNew(); if (account === ANOTHER) $("account-name").focus(); });
 $("account-name").addEventListener("input", renderNew);
