@@ -22,8 +22,11 @@ const slow = Number(process.env.BELLBOARD_SLOW ?? 1);
 const patience = 8000 * slow;
 
 /** The app's own table of tools: the id and the name of each. */
-const table = [...readFileSync(join(web, "..", "core", "src", "tools.rs"), "utf8").matchAll(/^ {4}tool\("?(\w+)"?, "(.+?)", /gm)].map(([, id, name]) => [id.toLowerCase(), name]);
-assert.ok(table.length > 10 && table[0][0] === "claude", "the table of tools was not read");
+const lines = readFileSync(join(web, "..", "core", "src", "tools.rs"), "utf8").split("TOOLS: &[Tool] = &[")[1]?.split("\n];")[0] ?? "";
+const table = [...lines.matchAll(/^ {4}tool\("?([\w-]+)"?, "(.+?)", /gm)].map(([, id, name]) => [id.toLowerCase(), name]);
+// However an entry is written, a comma ends it, once texts, comments and what is in brackets are gone.
+const entries = lines.replace(/"[^"]*"|\/\/.*/g, "").replace(/\([^()]*\)|\{[^{}]*\}/g, "").split(",").filter((entry) => entry.trim());
+assert.ok(table[0]?.[0] === "claude" && table.length === entries.length, `the table of tools was not read: ${table.length} of ${entries.length}`);
 
 // `calls`: what the page asked of the Rust side. `replies`: what that answers.
 const stub = `
