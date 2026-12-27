@@ -1088,8 +1088,10 @@ fn until_seen_twice(mut look: impl FnMut() -> bool) {
 fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static str> {
     let text = message(text)?;
     let saying = hub.saying(id)?;
-    let waits = saying.try_lock().is_err();
-    let phone = lock(&saying);
+    // One that is free is taken at once. Were it only looked at, another message could still come first.
+    let free = saying.try_lock().ok();
+    let waits = free.is_none();
+    let phone = free.unwrap_or_else(|| lock(&saying));
     if phone.is_some_and(|since| since.elapsed() < PHONE_DECIDES) {
         return Err("taken");
     }
