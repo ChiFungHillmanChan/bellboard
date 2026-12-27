@@ -579,7 +579,7 @@ async function startNow(id) {
   render();
   await invoke("queue_start", { id }).catch((code) => {
     if (code === "gone") return; // it is being opened already
-    trouble = { key: "line", text: `${nameInLine(one)}: ${wordsFor(code, "did.why") ?? reason(code)}` };
+    trouble = { key: "line", text: `${nameInLine(one)}: ${reason(code)}` };
     render();
   });
 }
@@ -1021,6 +1021,9 @@ async function start(line = null) {
   if (!chosen) return put($("new-error"), t("launchError.noTool"));
   const [typed, mine] = [$("folder").value.trim(), openings];
   const stays = () => $("new").open && mine === openings; // the user has neither closed it nor begun anew
+  // Where they are behind it. Closing it does not call the agent back, and who goes nowhere else then sees it as always.
+  const place = () => [side.current.terminal ?? side.current.key, settingsOpen(), showsPast].join();
+  const before = place();
   $("new-start").disabled = true;
   let undo = () => {};
   try {
@@ -1057,7 +1060,9 @@ async function start(line = null) {
         return;
       }
       if (first && $("first").value === first) $("first").value = "";
-      const shows = waits ? stays() : side.current.starting === about;
+      // The answer can be here before the page has heard that there is one more in the line.
+      if (queued) await askAuto().catch(() => {});
+      const shows = waits ? stays() || (mine === openings && place() === before) : side.current.starting === about;
       if (waits && shows) $("new").close();
       if (queued) {
         if (shows) showLine(true);

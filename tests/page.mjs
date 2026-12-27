@@ -1683,6 +1683,67 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
+  await scene("the one that has just come is on the screen, also when the page hears of the line only after the answer", async () => {
+    await run(`${full}holds("most"); push({ id: "A" }, ...Array.from({ length: 30 }, (_, i) => ({ id: "b" + i }))); waits(...Array.from({ length: 9 }, (_, i) => ["/w/shop-" + i]));
+      const opens = replies.open_here, tells = news;
+      replies.open_here = async (args) => {
+        if (args.line) window.news = (more) => { Object.assign(now, more); setTimeout(tells, 150, {}); };
+        try { return await opens(args); } finally { window.news = tells; }
+      }`);
+    await resize(1000, 420);
+    for (const [name, queued] of [["first", 10], ["second", 11]]) {
+      await run(`$$("#main")[0].scrollTop = 0`); // from below, the last one before it would bring it along
+      await opens(`/w/${name}`);
+      await shows(foot, heldFor(over));
+      await click("#held-wait");
+      await until(async () => assert.deepEqual(await run(`${sees} const line = $$("#queue .pref").at(-1); return [$$("#queue .pref").length, line.querySelector("b").textContent, sees(line.querySelector("b"))]`), [queued, `/w/${name}`, true]));
+    }
+    await run(`localStorage.clear()`);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("what the app has told of the line in the meantime is newer than an answer that comes late", async () => {
+    await run(`${full}push({ id: "A" }); waits(["/w/old"]); holds("most"); replies.get_auto = () => { const old = structuredClone(now); return new Promise((done) => { window.late = () => done(old); }); }`);
+    await opens();
+    await run(`await till(() => window.late); news({ queue: [...now.queue.slice(1), waiting(["/w/new"])] }); late()`);
+    await shows(foot, heldFor(over), "the answer is what the page has waited for");
+    assert.deepEqual(await whoWaits(), ["/w/new"]);
+  });
+
+  await scene("who closes the dialog while the agent is on its way sees it all the same, unless they have gone somewhere else", async () => {
+    await run(`${full}push({ id: "A" }, { id: "B", status: "busy" }); window.slowly = () => { replies.open_here = () => new Promise((done, no) => { window.finish = () => done(++made); window.queue = () => no("queued"); }); }`);
+    const side = () => run(`return $$("#side")[0].checkVisibility() ? [$$("#side-name")[0].textContent, $$("#side-tool")[0].textContent] : null`);
+    const leaves = async (line) => {
+      await run(`window.finish = null; slowly()`);
+      if (line) await click(line);
+      else await opens();
+      await run(`await till(() => window.finish)`);
+      await strike("Escape", 27);
+      await until(async () => assert.equal((await foot())[0], false));
+    };
+    await leaves();
+    await run(`finish()`);
+    await terminalHasKeys();
+    assert.equal(await run(`return $$("#new")[0].open`), false, "its terminal, as after every start");
+    // They look at another one by now, or at Settings.
+    await leaves();
+    await run(`$$(".row .name")[1].click(); finish(); await till(() => !$$("#new-start")[0].disabled)`);
+    assert.equal(await run(`return $$("#side-name")[0].textContent`), "B");
+    await run(`$$("#side-close")[0].click()`);
+    await leaves();
+    await run(`on["settings-asked"]({ payload: "general" }); finish(); await till(() => !$$("#new-start")[0].disabled)`);
+    assert.deepEqual(await run(`return [$$("#settings-body")[0].checkVisibility(), $$("#side")[0].checkVisibility()]`), [true, false]);
+    await run(`$$("#settings-done")[0].click()`);
+    // One that waits in the line now. The terminal in the whole window makes way for that.
+    await run(`$$(".row .name")[1].click(); await till(() => $$("#side-name")[0].checkVisibility()); $$("#side-wide")[0].click(); holds("most")`);
+    await opens("/w/new");
+    await shows(foot, heldFor(over));
+    await leaves("#held-wait");
+    await run(`news({ queue: [waiting(["/w/new"])] }); queue(); await till(() => !$$("#new-start")[0].disabled)`);
+    await until(async () => assert.deepEqual(await run(`${sees} return [$$("#queue .pref").length, sees($$("#queue b")[0])]`), [1, true]));
+    await run(`localStorage.clear()`);
+  });
+
   await scene("those that wait stand above the board, each with what it waits for, and stay as they are under the mouse", async () => {
     await run(`${full}push({ id: "A" })`);
     const there = () => run(`return $$("#queue")[0].checkVisibility()`);
@@ -1733,7 +1794,7 @@ try {
     // What stands in the way of a start is said, and it keeps its place.
     await run(`replies.queue_start = async () => { throw "noFolder"; }`);
     await button("/w/one", 0);
-    await shows(async () => [await said(), await whoWaits()], ["Claude Code, /w/one: Its folder was not there.", ["/w/one", "/w/three"]]);
+    await shows(async () => [await said(), await whoWaits()], ["Claude Code, /w/one: Its folder was not found.", ["/w/one", "/w/three"]], "about now, and not in the words of the log");
     // The app has begun with it already.
     await run(`replies.queue_start = async () => { throw "gone"; }`);
     await button("/w/one", 0);
