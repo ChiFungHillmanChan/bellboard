@@ -4,8 +4,13 @@
 //   node tests/page.mjs <words>        only the scenes that have these words in their name
 //   BELLBOARD_SHOTS=<folder> node tests/page.mjs        also saves pictures: <moment>-<lang>-<light|dark>.png
 //   BELLBOARD_SLOW=<times> node tests/page.mjs        in a page that is so many times slower, as on a busy computer
-//   BELLBOARD_LATE=<ms> node tests/page.mjs        in a page that gets its frames so much later, as where drawing is slow.
-//        BELLBOARD_SLOW does not show a wait that is too short for that: 20 times slower, a frame still comes within 15 ms.
+//   BELLBOARD_LATE=<ms> node tests/page.mjs        in a page that gets its frames so much later, as where drawing is slow
+//
+// The two show different mistakes. SLOW: the page's own work takes longer, so it shows what goes wrong when much happens
+// before the page is done. It hardly shows a wait that is too short for a frame: 20 times slower, a frame still comes
+// within 15 ms, and `wait(50)` is enough. LATE: that a dialog has closed, requestAnimationFrame and ResizeObserver come
+// later, so it shows a scene that waits for a time where it has to wait for the thing itself. The page works as fast as
+// ever then, and what the browser does by itself (layout, scrolling, focus) is not later.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -98,6 +103,8 @@ let made = 0;
 replies.open_here = async () => ++made;
 /** Waits until something holds, as long as the page takes for that here. */
 const till = async (check) => { for (const end = Date.now() + ${patience}; !check(); await wait(10)) if (Date.now() > end) throw new Error("it never held: " + check); };
+/** Until two frames have gone by, and with them what the page does because of what has just happened. */
+const framed = async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); };
 /** Until the page has asked the Rust side for this, so many times. */
 const asked = (command, times = 1) => till(() => calls.filter(([c]) => c === command).length >= times);
 /** Starts what the dialog for a new agent says, until that is done or has failed. */
@@ -599,30 +606,36 @@ try {
   await scene("a newer version is one click, and asks first when agents would end", async () => {
     const button = `$$("#update")[0]`;
     const marked = () => run(`return $$(".marked").map((n) => [n.id || n.dataset.key, n.title.split("\\n")[0]])`);
-    await run(`push(); on["settings-asked"]({ payload: "about" }); await wait(50)`);
+    const asks = "Update to 9.9.9 and close every terminal here?";
+    await run(`push(); on["settings-asked"]({ payload: "about" })`);
+    await until(async () => assert.match(await run(`return $$("#settings-body")[0].textContent`), /Bellboard 1\.2\.3.*No newer version is known/));
     assert.equal(await run(`return ${button}.hidden`), true);
-    assert.match(await run(`return $$("#settings-body")[0].textContent`), /Bellboard 1\.2\.3.*No newer version is known/);
     assert.deepEqual(await marked(), []);
     await run(`on.newer({ payload: { version: "9.9.9", notes: "<b>news</b>", percent: null } }); calls.length = 0`);
-    assert.deepEqual(await marked(), [["open-settings", "Update to 9.9.9"], ["about", "Update to 9.9.9"]], "the way to it is marked");
-    assert.deepEqual(await run(`return [${button}.hidden, ${button}.textContent, ${button}.title]`), [false, "Update to 9.9.9", "<b>news</b>"]);
+    await shows(marked, [["open-settings", "Update to 9.9.9"], ["about", "Update to 9.9.9"]], "the way to it is marked");
+    await shows(() => run(`return [${button}.hidden, ${button}.textContent, ${button}.title]`), [false, "Update to 9.9.9", "<b>news</b>"]);
     await click("#update");
-    assert.deepEqual(await called("update_now"), [{ end: false }], "nothing runs here, so one click is enough");
+    await shows(() => called("update_now"), [{ end: false }], "nothing runs here, so one click is enough");
     await run(`on.newer({ payload: { version: "9.9.9", notes: "", percent: 40 } })`);
-    assert.deepEqual(await run(`${button}.click(); return [${button}.disabled, ${button}.textContent]`), [true, "Downloading 40%"]);
+    await shows(() => run(`return [${button}.disabled, ${button}.textContent]`), [true, "Downloading 40%"]);
+    await run(`${button}.click()`);
     assert.equal((await called("update_now")).length, 1, "not twice");
     await run(`on.newer({ payload: { version: "9.9.9", notes: "", percent: null } }); let more = 1; replies.update_now = ({ end }) => Promise.reject(end && more-- < 1 ? "updateWrong" : "agentsRun"); calls.length = 0`);
+    await shows(() => run(`return ${button}.disabled`), false);
     await click("#update");
+    await question(asks);
     assert.deepEqual(await called("update_now"), [{ end: false }], "it waits for the answer");
-    await click('#confirm button[value=""]');
+    await decide(false);
     assert.deepEqual(await called("update_now"), [{ end: false }], "Cancel means no");
     await run(`$$("#settings-done")[0].click(); on["update-asked"]({})`);
-    assert.equal(await run(`await wait(50); return $$("#update")[0].checkVisibility()`), true, "from the icon's menu too, it is seen how far it is");
-    await click("#confirm-yes");
+    await question(asks);
+    assert.equal(await run(`return $$("#update")[0].checkVisibility()`), true, "from the icon's menu too, it is seen how far it is");
+    await decide(true);
+    await question(asks);
     assert.deepEqual(await called("update_now"), [{ end: false }, { end: false }, { end: true }]);
-    await click("#confirm-yes");
-    assert.deepEqual((await called("update_now")).slice(3), [{ end: true }], "asked again: another agent was started in the meantime");
-    assert.match(await run(`return $$("#notice")[0].textContent`), /signature/);
+    await decide(true);
+    await shows(async () => (await called("update_now")).slice(3), [{ end: true }], "asked again: another agent was started in the meantime");
+    await until(async () => assert.match(await run(`return $$("#notice")[0].textContent`), /signature/));
   });
 
   // Two accounts of one tool and one of another.
@@ -829,7 +842,7 @@ try {
     }
     // The window gets narrow while a section is open. Nothing hears of a size that no frame had.
     await resize(1280, 480);
-    await run(`$$("#settings-nav [data-key=about]")[0].click(); for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame)`);
+    await run(`$$("#settings-nav [data-key=about]")[0].click(); await framed()`);
     await resize(560, 480);
     await until(async () => assert.ok((await pills()).seen.includes("about"), "it is in sight without a click"));
     await run(`$$("#settings-nav")[0].scrollLeft = 0; settings.lang = "zh"; push()`);
@@ -1350,40 +1363,47 @@ try {
   });
 
   await scene("a conversation goes on with another account, only after a yes", async () => {
-    await run(`${accounts} push({ id: "A", job: "a" }); await bring(0); push({ id: "A", terminal: 1 }); await wait(50); calls.length = 0;
-      window.choose = (name) => { const a = $$("#side-account")[0]; a.value = name; a.dispatchEvent(new Event("change")); }; choose("work"); await wait(100)`);
-    assert.deepEqual(await run(`return [$$("#confirm")[0].open, $$("#side-account")[0].value]`), [true, ""]);
-    await click('#confirm button[value=""]');
+    const asks = 'Continue "A" with "work"?';
+    await run(`${accounts} push({ id: "A", job: "a" }); await bring(0); push({ id: "A", terminal: 1 }); await till(() => $$("#side-account")[0].checkVisibility()); calls.length = 0;
+      window.choose = (name) => { const a = $$("#side-account")[0]; a.value = name; a.dispatchEvent(new Event("change")); }; choose("work")`);
+    await question(asks);
+    assert.equal(await run(`return $$("#side-account")[0].value`), "");
+    await decide(false);
     assert.deepEqual(await called("open_here"), [], "Cancel means no");
     // The old one ends while the new one is on its way.
-    await run(`replies.open_here = () => new Promise((done) => { window.finish = () => done(2); }); choose("work"); await wait(50); $$("#confirm-yes")[0].click(); await till(() => window.finish);
-      push({ id: "A", terminal: 1 }); on["terminal-ended"]({ payload: 1 }); push(); await wait(50); finish(); await till(() => $$(".term")[1].checkVisibility());
-      push({ id: "A", key: "claude@work:A", account: "work", terminal: 2 }); await wait(50)`);
+    await run(`replies.open_here = () => new Promise((done) => { window.finish = () => done(2); }); choose("work")`);
+    await question(asks);
+    await decide(true);
+    await run(`await till(() => window.finish);
+      push({ id: "A", terminal: 1 }); on["terminal-ended"]({ payload: 1 }); push(); await till(() => !$$(".row").length); finish(); await till(() => $$(".term")[1]?.checkVisibility());
+      push({ id: "A", key: "claude@work:A", account: "work", terminal: 2 })`);
     assert.deepEqual((await called("open_here"))[0].what, { continue: { key: "claude:A", account: "work" } });
-    assert.deepEqual(await run(`return [$$("#side-tool")[0].textContent, $$("#side-account")[0].value, $$(".row .tag")[0].textContent, $$("#terms > *").filter((n) => !n.hidden).length]`), ["Claude Code · work", "work", "Claude Code · work", 1]);
+    await shows(() => run(`return [$$("#side-tool")[0].textContent, $$("#side-account")[0].value, $$(".row .tag")[0].textContent, $$("#terms > *").filter((n) => !n.hidden).length]`), ["Claude Code · work", "work", "Claude Code · work", 1]);
     await terminalHasKeys();
     await press("x");
-    assert.deepEqual((await called("terminal_type")).at(-1), { id: 2, text: "x" });
-    await run(`push({ id: "C", tool: "codex", key: "codex:C" }); await wait(20); $$(".row .name")[0].click(); await wait(50)`);
+    await shows(async () => (await called("terminal_type")).at(-1), { id: 2, text: "x" });
+    await run(`push({ id: "C", tool: "codex", key: "codex:C" }); await till(() => $$(".row .name")[0].textContent === "C"); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].textContent === "C")`);
     assert.equal(await run(`return $$("#side-account")[0].hidden`), true, "Codex has no way to do this");
   });
 
   await scene("a window that nobody sees stands still, and is up to date once it is seen again", async () => {
     await run(`window.changes = 0; new MutationObserver((list) => { changes += list.length; }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
       window.reads = 0; replies.talk = async () => { reads++; return null; };
-      push({ id: "A", status: "busy", since: Date.now() - 5000 }); $$(".row .name")[0].click(); await wait(100)`);
+      /** The window is hidden, and what the page still had to do from before is done: two frames go by without a change. */
+      window.hide = async () => { look = { visible: false, front: false }; beat(); for (let i = 0; i < 50 && (!i || changes); i++) { changes = 0; await framed(); } reads = 0; };
+      push({ id: "A", status: "busy", since: Date.now() - 5000 }); $$(".row .name")[0].click(); await till(() => reads)`);
     const text = () => run(`return $$(".row .name, .row .state").map((n) => n.textContent)`);
-    const before = await run(`look = { visible: false, front: false }; beat(); await wait(50); changes = reads = 0; return $$(".row .name, .row .state").map((n) => n.textContent)`);
+    await run(`await hide()`);
+    const before = await text();
     assert.equal(before[0], "A");
     await run(`push({ id: "A", name: "renamed", status: "busy", since: Date.now() - 5000 }); await wait(2500)`);
     assert.deepEqual(await text(), before, "neither the new name nor another second");
     assert.deepEqual(await run(`return [changes, reads]`), [0, 0], "nothing at all was drawn, and the conversation was not asked for");
-    await run(`look = { visible: true, front: false }; beat(); await wait(100)`);
-    const [name, state] = await text();
+    const [name, state] = await run(`look = { visible: true, front: false }; beat(); return $$(".row .name, .row .state").map((n) => n.textContent)`);
     assert.equal(name, "renamed", "the newest state, at once");
     await until(async () => assert.ok(await run(`return reads`) > 0, "the conversation is asked for again"));
     await until(async () => assert.notEqual((await text())[1], state, "the seconds count again"));
-    await run(`on["settings-asked"]({ payload: "about" }); await wait(50); look = { visible: false, front: false }; beat(); await wait(50); changes = 0; push(); await wait(2200)`);
+    await run(`on["settings-asked"]({ payload: "about" }); await till(() => $$("#settings-body")[0].checkVisibility()); await hide(); push(); await wait(2200)`);
     assert.equal(await run(`return changes`), 0, "Settings stands still as well");
   });
 
@@ -1674,12 +1694,16 @@ try {
   /** Until a terminal has drawn its new size: before that, the page may still bring it to its end. */
   const atRest = (id) => until(async () => assert.ok(await run(`const { live, moving } = (await import("/term.js")).terminals.get(${id}); return live && !moving`), "nothing is on its way"));
   /** A computer that draws late: after `hold` nothing is drawn before `draw`, and the page has no idle moment. A
-   *  terminal that is made after this also learns only then that it has come on the screen, and its new height. */
+   *  terminal that is made after this also learns only then that it has come on the screen, and its new height. A
+   *  frame that was asked for before `hold` and has not come yet is held too: in a browser it never comes without
+   *  that news. */
   const drawsLate = () => run(`const now = requestAnimationFrame.bind(window), idle = requestIdleCallback.bind(window), held = [], Seen = IntersectionObserver;
     let holds = false;
     window.IntersectionObserver = class extends Seen { constructor(tell, how) { super((...news) => (holds ? held.push(() => tell(...news)) : tell(...news)), how); } };
-    window.hold = () => { holds = true; window.requestAnimationFrame = (f) => held.push(f); window.requestIdleCallback = (f) => held.push(() => idle(f)); };
-    window.draw = () => { holds = false; Object.assign(window, { requestAnimationFrame: now, requestIdleCallback: idle }); held.splice(0).forEach((f) => f(performance.now())); }`);
+    window.requestAnimationFrame = (f) => (holds ? held.push(f) : now((at) => (holds ? held.push(f) : f(at))));
+    window.requestIdleCallback = (f) => (holds ? held.push(() => idle(f)) : idle((left) => (holds ? held.push(() => idle(f)) : f(left))));
+    window.hold = async () => { await framed(); holds = true; }; // xterm is at rest only a frame after it is drawn
+    window.draw = () => { holds = false; held.splice(0).forEach((f) => f(performance.now())); }`);
   /** Turns the wheel over the terminal on the screen. */
   const turn = async (deltaY) => {
     const [x, y] = await run(`const r = $$("#terms")[0].getBoundingClientRect(); return [r.x + 100, r.y + 100]`);
@@ -1703,7 +1727,7 @@ try {
     await choose(1);
     await atRest(2);
     if (height) await resize(1280, height);
-    await run(`hold()`);
+    await run(`await hold()`);
     await choose(0);
     await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
   };
@@ -1716,8 +1740,7 @@ try {
     await until(async () => assert.match(await run(`return screenText()`), /line 299$/));
     await atRest(1);
     await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
-    await until(async () => assert.match((await place()).text, /line 200$/));
-    const before = await place();
+    const before = await until(async () => { const now = await place(); assert.ok(now.text.startsWith(`line ${now.line}line`) && now.text.endsWith("line 200"), "that is drawn"); return now; });
     assert.equal(before.up, 100);
     await run(`calls.length = 0; look = { visible: false, front: false }; beat()`);
     await moved(["detach 1"]);
@@ -1730,7 +1753,7 @@ try {
     await run(`calls.length = 0; look = { visible: false, front: false }; beat()`);
     await moved(["detach 1"]);
     await resize(1280, 600);
-    await run(`hold(); look = { visible: true, front: true }; beat()`);
+    await run(`await hold(); look = { visible: true, front: true }; beat()`);
     await moved(["attach 1"]);
     await until(async () => assert.ok(await run(`return (await import("/term.js")).isLive(1)`)));
     await run(`show(0, "more\\nand more\\n"); await wait(100); draw()`);
@@ -1799,7 +1822,7 @@ try {
     const type = (text) => run(`const box = $$("#say-text")[0]; box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event("input", { bubbles: true }))`);
     await drawsLate();
     const { rows } = await place();
-    await run(`hold()`);
+    await run(`await hold()`);
     await type("a\nb\nc");
     await until(async () => assert.ok((await place()).rows < rows, "it has made room"));
     await turn(-600);
@@ -1812,7 +1835,7 @@ try {
     // Who has turned back to the end by then is at the end, and stays there. One turn is only some lines.
     const toEnd = () => until(async () => { await turn(600); assert.equal((await place()).up, 0); });
     await toEnd();
-    await run(`hold()`);
+    await run(`await hold()`);
     await type("");
     await until(async () => assert.equal((await place()).rows, rows));
     await until(async () => { await turn(-600); assert.ok((await place()).up > 0); });
@@ -2522,7 +2545,7 @@ try {
     for (const [key, expected] of [[enter, "false"], [space, "true"], [enter, "false"]]) {
       await run(`$$("#side-subs-line")[0].focus()`);
       await key();
-      assert.equal((await strip())[1], expected, "with the keyboard");
+      await shows(async () => (await strip())[1], expected, "with the keyboard");
     }
     assert.deepEqual((await run(`return talks`)).filter((asked) => asked.sub), [], "nothing about a subagent was read for all this");
   });
@@ -2756,17 +2779,19 @@ try {
   await scene("a plain terminal has no message box, nothing for a phone, and is closed, not stopped", async () => {
     await run(`openedByApp(1, "shell"); openedByApp(2); window.both = () => push(plain(1), { id: "B", terminal: 2 }); both()`);
     const row = () => run(`const seen = (what) => { const n = $$(".row")[0].querySelector(what); return n.checkVisibility() ? n.textContent : null; }; return [seen(".name"), seen(".tag"), seen(".state"), seen(".doing"), seen(".end") ?? $$(".row .end")[0].textContent]`);
-    assert.deepEqual(await row(), ["shop", "Terminal", "Open", null, "Close"], "one line, as there is nothing to say about it");
+    await shows(row, ["shop", "Terminal", "Open", null, "Close"], "one line, as there is nothing to say about it");
     await choose(0);
-    const side = () => run(`await wait(50); return ["#say", "#side-phone", "#side-here", "#side-show"].map((what) => $$(what)[0].checkVisibility()).concat($$("#side-stop")[0].textContent)`);
-    assert.deepEqual(await side(), [false, false, false, false, "Close"]);
+    const side = () => run(`return ["#say", "#side-phone", "#side-here", "#side-show"].map((what) => $$(what)[0].checkVisibility()).concat($$("#side-stop")[0].textContent)`);
+    await shows(side, [false, false, false, false, "Close"]);
     await until(async () => assert.equal((await called("terminal_size")).length, 1));
     // The user starts an agent in it. That is a program in the user's own shell: nothing around it changes.
     await run(`calls.length = 0; push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
     await isTabs([["A", "idle", true], ["B", "idle", false]]);
-    assert.deepEqual([await side(), await called("terminal_size")], [[false, false, false, false, "Stop"], []]);
+    await shows(side, [false, false, false, false, "Stop"]);
+    await run(`await framed()`);
+    assert.deepEqual(await called("terminal_size"), []);
     // Nor does the terminal move when the menu of the accounts comes, which is a little higher than a button.
-    const top = () => run(`return [$$("#side-account")[0].checkVisibility(), $$("#terms")[0].getBoundingClientRect().top]`);
+    const top = () => run(`await framed(); return [$$("#side-account")[0].checkVisibility(), $$("#terms")[0].getBoundingClientRect().top]`);
     const [, stood] = await top();
     await run(`const usual = { id: "claude", tool: "claude", name: "", chosen: true, signedIn: true, plan: "", email: "", limits: [], at: 1 };
       madeAccounts = [usual, { ...usual, id: "claude:work", name: "work", chosen: false }]; push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
@@ -2774,17 +2799,18 @@ try {
     await run(`madeAccounts = []; both()`);
     await isTabs([["shop", "open", true], ["B", "idle", false]]);
     await click("#side-stop");
-    assert.deepEqual(await run(`return ["#confirm-h", "#confirm-yes"].map((what) => $$(what)[0].textContent)`), ['Close "shop"?', "Close"]);
-    assert.doesNotMatch(await run(`return $$("#confirm-text")[0].textContent`), /conversation/);
-    await click("#confirm-yes");
-    assert.deepEqual((await called("stop")).map((c) => c.key), ["shell:1"]);
+    const [says, yes] = await question('Close "shop"?');
+    assert.equal(yes, "Close");
+    assert.doesNotMatch(says, /conversation/);
+    await decide(true);
+    await shows(async () => (await called("stop")).map((c) => c.key), ["shell:1"]);
     await isTabs([["shop", "open", true], ["B", "idle", false]], "it is there until it has ended");
     await run(`on["terminal-ended"]({ payload: 1 })`);
     await isTabs([["B", "idle", true]], "the user has closed it, so nothing of it stays");
-    assert.deepEqual(await called("terminal_close"), [{ id: 1 }], "nor in the app");
+    await shows(() => called("terminal_close"), [{ id: 1 }], "nor in the app");
     await until(async () => assert.equal(await focused(), "terminal", "the keys go to the one that came, not to its Stop button"));
     await press("l");
-    assert.deepEqual((await called("terminal_type")).map((c) => [c.id, c.text]), [[2, "l"]]);
+    await shows(async () => (await called("terminal_type")).map((c) => [c.id, c.text]), [[2, "l"]]);
     // One that ends by itself, as after "exit", stays like any other.
     await run(`openedByApp(3, "shell"); push(plain(3), { id: "B", terminal: 2 }); on["terminal-ended"]({ payload: 3 }); push({ id: "B", terminal: 2 })`);
     await isTabs([["shop", "ended", false], ["B", "idle", true]]);
@@ -2926,14 +2952,15 @@ try {
     await run(`openedByApp(1); window.many = (n, waits) => push(...Array.from({ length: n }, (_, i) => ({ id: "agent number " + (i + 1), terminal: i + 1, status: i + 1 === waits ? "waiting" : "idle" }))); many(1)`);
     await choose(0);
     await until(async () => assert.equal((await called("terminal_size")).length, 1));
-    const at = () => run(`await new Promise(requestAnimationFrame); await wait(50); const box = (n) => n.getBoundingClientRect(), root = $$("#side-tabs")[0], list = root.querySelector("[role=tablist]"), all = $$("#side-tabs [role=tab]"), chosen = box(all.find((n) => n.getAttribute("aria-selected") === "true"));
+    const at = () => run(`const box = (n) => n.getBoundingClientRect(), root = $$("#side-tabs")[0], list = root.querySelector("[role=tablist]"), all = $$("#side-tabs [role=tab]"), chosen = box(all.find((n) => n.getAttribute("aria-selected") === "true"));
       return { height: box(root).height, terms: box($$("#terms")[0]).height, lines: new Set(all.map((n) => box(n).top)).size, slides: list.scrollWidth > list.clientWidth, seen: chosen.left >= box(list).left - 1 && chosen.right <= box(list).right + 1,
         add: box(root.querySelector("[data-new]")).right <= box(root).right, left: root.dataset.left, right: root.dataset.right }`);
+    await run(`await framed()`);
     const one = await at();
     assert.deepEqual([one.slides, one.seen, one.left, one.right], [false, true, "", ""]);
     await run(`calls.length = 0; for (let id = 2; id <= 14; id++) openedByApp(id); many(14)`);
-    const all = await at();
-    assert.deepEqual(all, { ...one, slides: true, right: "more" }, "one line of the same height, so the terminal hears nothing");
+    await shows(at, { ...one, slides: true, right: "more" }, "one line of the same height, so the terminal hears nothing");
+    await run(`await framed()`);
     assert.deepEqual(await run(`return $$("#side-tabs [role=tab]").slice(7, 11).map((n) => n.title.split("\\n").at(-1))`), [nth(8), nth(9), "/w/shop", "/w/shop"], "there are nine such keys");
     assert.deepEqual(await called("terminal_size"), []);
     // Who waits out of sight has a mark there, and a click on that leads to them. Whoever can be seen needs none.
@@ -2945,18 +2972,15 @@ try {
     for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: add[0], y: add[1], button: "left", clickCount: 1 });
     await until(async () => assert.deepEqual(await run(`const root = $$("#side-tabs")[0]; return [root.dataset.right, root.dataset.left, root.querySelector("[aria-selected=true]").textContent]`), ["", "more", "agent number 1"]));
     await run(`$$("#side-tabs [role=tab]")[13].click(); many(14, 1)`);
-    const last = await at();
-    assert.deepEqual([last.seen, last.left, last.right, last.add], [true, "waiting", "", true]);
+    await shows(async () => { const { seen, left, right, add } = await at(); return [seen, left, right, add]; }, [true, "waiting", "", true]);
     const slid = () => run(`return $$("#side-tabs [role=tablist]")[0].scrollLeft`);
-    await run(`$$("#side-tabs [role=tablist]")[0].scrollLeft = 0; many(14, 2)`);
-    await at();
+    await run(`$$("#side-tabs [role=tablist]")[0].scrollLeft = 0; many(14, 2); await framed()`);
     assert.equal(await slid(), 0, "whoever slides it is left alone");
     const [x, y] = await run(`const r = $$("#side-tabs [role=tablist]")[0].getBoundingClientRect(); return [r.x + 40, r.y + r.height / 2]`);
     await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: 120 });
     await until(async () => assert.ok(await slid() > 0, "a wheel slides it too"));
     await resize(560, 420);
-    const small = await at();
-    assert.deepEqual([small.seen, small.height, small.lines, small.add], [true, one.height, 1, true], "in the smallest window");
+    await shows(async () => { const { seen, height, lines, add } = await at(); return [seen, height, lines, add]; }, [true, one.height, 1, true], "in the smallest window");
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
