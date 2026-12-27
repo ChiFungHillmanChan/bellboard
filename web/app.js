@@ -602,7 +602,8 @@ function render() {
   // Who has waited longest comes first, and a new one never pushes the others down.
   const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
   waiting.filter(mayHaveMenu).forEach(readMenu);
-  const cards = JSON.stringify([settingsOpen(), notice, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal])]);
+  // All that stands above the cards and moves them when it comes or goes, and the cards themselves.
+  const cards = JSON.stringify([settingsOpen(), notice, $("idle").hidden, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal])]);
   if (settle.shown !== cards) Object.assign(settle, { shown: cards, until: performance.now() + 600 });
   for (const known of [sent, read, reading]) for (const id of known.keys()) if (!all.some((s) => askId(s) === id)) known.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);

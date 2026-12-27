@@ -883,6 +883,28 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
+  await scene("a click gives no other answer than the one it was meant for when the word above the board comes or goes", async () => {
+    const choices = ["Keep the data", "Delete the data", "Ask me later"].map((label) => ({ label, description: "" }));
+    const question = JSON.stringify({ id: "Q", terminal: 2, status: "waiting", ask: { id: "tq", kind: "question", tool: "", text: "", shown: "And the old data?", simple: true, questions: [{ text: "And the old data?", multi: false, choices }] } });
+    await resize(900);
+    await run(`${resting} openedByApp(1); openedByApp(2); show(1, "And the old data?\\n 1. Keep the data\\n 2. Delete the data\\n 3. Ask me later"); rest(["a", 12, 900]);
+      window.rested = (minutes) => { idles[0].told.since = idles[0].seen.since = Date.now() - minutes * 60_000; tell(); board(${question}); };
+      rested(12); $$(".row .name").find((n) => n.textContent === "a").click(); await wait(700)`);
+    for (const [now, minutes, aimed, under] of [["comes", 90, "Delete the data", "Keep the data"], ["goes", 12, "Keep the data", "Delete the data"]]) {
+      const hit = await run(`const { x, y, width, height } = $$(".ask .choice").find((n) => n.textContent === "${aimed}").getBoundingClientRect();
+        rested(${minutes});
+        const node = document.elementFromPoint(x + width / 2, y + height / 2).closest("button");
+        node.click();
+        return node.textContent`);
+      assert.equal(hit, under, `the word ${now}, and another answer is under the pointer`);
+      assert.deepEqual(await called("answer"), [], `the word ${now}: nobody has meant that one`);
+      await run(`await wait(700)`);
+    }
+    await click(".ask .choice");
+    assert.deepEqual(await called("answer"), [{ key: "claude:Q", ask: "tq", choice: 1 }], "once it can have been read, it works");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   /** The agents that Settings lists as idle: the name, the line under it, and the button. */
   const idleList = () => run(`await wait(50); return $$("#idle-list .pref").map((n) => ["b", ".small", "button"].map((what) => n.querySelector(what).textContent))`);
   const automation = `on["settings-asked"]({ payload: "automation" })`;
