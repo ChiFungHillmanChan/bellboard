@@ -268,6 +268,7 @@ button.choice:hover { border-color: var(--accent); }
 #shortcuts > .small { margin: 8px 6px 0; }
 kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--control); box-shadow: inset 0 1px 0 var(--edge); color: var(--text); font: 500 12.5px/1.2 var(--ui); white-space: nowrap; }
 #idle-list .pref { flex-wrap: nowrap; } /* one short button for each: beside the words there is always room for it */
+#idle-list .pref .small { word-break: keep-all; } /* also "分鐘" is on one line: Chinese has no spaces to hold together */
 /* What the app did by itself: when, and in words. */
 .did { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 0 12px; padding: 10px 16px; overflow-wrap: anywhere; }
 .did + .did { border-top: 1px solid var(--line); }

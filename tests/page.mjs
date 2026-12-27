@@ -917,8 +917,9 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
-  /** The agents that Settings lists as idle: the name, the line under it, and the button. */
-  const idleList = () => run(`await wait(50); return $$("#idle-list .pref").map((n) => ["b", ".small", "button"].map((what) => n.querySelector(what).textContent))`);
+  /** The agents that Settings lists as idle: the name, the line under it, and the button. A space where the line cannot
+   *  break is "_" here. */
+  const idleList = () => run(`await wait(50); return $$("#idle-list .pref").map((n) => ["b", ".small", "button"].map((what) => n.querySelector(what).textContent.replaceAll("\\u00a0", "_")))`);
   const automation = `on["settings-asked"]({ payload: "automation" })`;
 
   await scene("Settings lists the agents that have been idle for long, and stays as it is under the mouse", async () => {
@@ -927,18 +928,27 @@ try {
     assert.deepEqual(await words(), ["Idle terminals", "No agent in this window has been idle for 10 minutes or more.", false]);
     await run(`rest(["fix it", 134, 2150, { cwd: "/w/shop" }], ["<b>x</b>", 12, 640, { tool: "codex", account: "work" }], ["", 11, 0, { cwd: "/w/api" }])`);
     assert.deepEqual(await words(), ["Idle terminals", "Agents in this window that have been idle for 10 minutes or more. Bellboard never closes one by itself.", true]);
-    assert.deepEqual(await idleList(), [["fix it", "Claude Code · idle for 2 h 14 min · 2.1 GB", "Close"], ["<b>x</b>", "Codex · work · idle for 12 min · 640 MB", "Close"], ["api", "Claude Code · idle for 11 min", "Close"]]);
+    assert.deepEqual(await idleList(), [["fix it", "Claude Code · idle for 2_h_14_min · 2.1_GB", "Close"], ["<b>x</b>", "Codex · work · idle for 12_min · 640_MB", "Close"], ["api", "Claude Code · idle for 11_min", "Close"]]);
     assert.deepEqual(await run(`return $$("#idle-list .pref").map((n) => [n.querySelector("b").title, n.querySelector("button").getAttribute("aria-label")]).slice(0, 2)`), [["/w/shop", "Close fix it"], ["/w/shop", "Close <b>x</b>"]], "which one it is, for who cannot see the line");
     // One of them works again, and the others have other numbers now.
     await run(`window.kept = $$("#idle-list button")[1]; kept.focus(); idles[0].seen.status = "busy"; idles[1].told.mb = 700; tell(); board()`);
-    assert.deepEqual((await idleList()).map(([name, line]) => [name, line.split(" · ").at(-1)]), [["<b>x</b>", "700 MB"], ["api", "idle for 11 min"]]);
+    assert.deepEqual((await idleList()).map(([name, line]) => [name, line.split(" · ").at(-1)]), [["<b>x</b>", "700_MB"], ["api", "idle for 11_min"]]);
     assert.equal(await run(`return kept === $$("#idle-list button")[0] && document.activeElement === kept`), true, "the same button, with the focus");
     await run(`idles[1].seen.since = Date.now() - 4000; board()`);
     assert.deepEqual((await idleList()).map(([name]) => name), ["api"], "that one has worked in the meantime, and rests since a moment");
     await run(`push()`);
     assert.deepEqual([await idleList(), (await words())[2]], [[], false], "all are gone from the board");
     await run(`settings.lang = "zh"; rest(["fix it", 134, 2150])`);
-    assert.deepEqual([(await words())[0], await idleList()], ["閒置的 Terminal", [["fix it", "Claude Code · 閒置了 2 小時 14 分 · 2.1 GB", "關閉"]]]);
+    assert.deepEqual([(await words())[0], await idleList()], ["閒置的 Terminal", [["fix it", "Claude Code · 閒置了 2_小時_14_分 · 2.1_GB", "關閉"]]]);
+    // However narrow it is, a time is on one line.
+    const lines = await run(`const line = $$("#idle-list .pref .small")[0], text = line.firstChild, time = document.createRange();
+      time.setStart(text, text.data.indexOf("2")); time.setEnd(text, text.data.indexOf("分") + 1);
+      line.style.width = "900px";
+      const [whole, all] = [Math.ceil(time.getBoundingClientRect().width), line.offsetHeight], found = new Set();
+      let most = 0;
+      for (let width = whole + 1; width < 300; width += 4) { line.style.width = width + "px"; most = Math.max(most, line.offsetHeight / all); found.add(new Set([...time.getClientRects()].map((r) => r.top)).size); }
+      return [most > 1, [...found]]`);
+    assert.deepEqual(lines, [true, [1]]);
   });
 
   await scene("an idle agent is closed only after a yes, which says what ends with it", async () => {

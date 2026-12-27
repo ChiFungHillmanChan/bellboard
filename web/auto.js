@@ -23,6 +23,8 @@ export function idleWords(ctx) {
 }
 
 let now = null; // as the section was last drawn
+/** A time or a size, which is only whole on one line. */
+const whole = (text) => text.replaceAll(" ", "\u00a0");
 
 function drawIdle(node, ctx) {
   const { find, nameOf, toolOf, span, t } = ctx;
@@ -33,7 +35,7 @@ function drawIdle(node, ctx) {
   rows.hidden = !list.length;
   sync(rows, list, ({ key }) => key, ({ key }) => row({ control: button("btn", () => now.closeIdle(key)) }), (line, { key, since, mb }) => {
     const s = find(key);
-    line.update({ label: nameOf(s), hint: [toolOf(s), t("idle.for", span(Date.now() - since)), memory(mb)].filter(Boolean).join(" · ") });
+    line.update({ label: nameOf(s), hint: [toolOf(s), t("idle.for", whole(span(Date.now() - since))), whole(memory(mb))].filter(Boolean).join(" · ") });
     line.querySelector("b").title = s.cwd;
     put(line.control, t("shut"));
     line.control.setAttribute("aria-label", t("tabs.close", nameOf(s)));

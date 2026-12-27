@@ -26,7 +26,7 @@ test("duration", () => {
 test("memory is said as short as a person says it, and not at all when it is not known", () => {
   assert.deepEqual([0, 1, 640, 999, 1000, 2150, 12_000].map(memory), ["", "1 MB", "640 MB", "999 MB", "1.0 GB", "2.1 GB", "11.7 GB"]);
 });
-test("clock",() => assert.equal(clock(new Date(2026, 11, 25, 9, 5, 3).getTime()), "09:05:03"));
+test("clock", () => assert.equal(clock(new Date(2026, 11, 25, 9, 5, 3).getTime()), "09:05:03"));
 test("shortPath shows the home folder as ~, on both systems", () => {
   assert.equal(shortPath("/Users/me/shop", "/Users/me"), "~/shop");
   assert.equal(shortPath("/Users/me", "/Users/me"), "~");
