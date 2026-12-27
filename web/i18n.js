@@ -1,6 +1,8 @@
 // 書面語 and English. Every sentence the user reads is here.
 
 const s = (n) => (n === 1 ? "" : "s");
+/** Names as they stand in a sentence. */
+const inOneLine = (names, comma, and) => [names.slice(0, -1).join(comma), names.at(-1)].filter(Boolean).join(and);
 
 export const TEXT = {
   zh: {
@@ -137,10 +139,13 @@ export const TEXT = {
     shortcuts: { h: "鍵盤快速鍵", nth: "第 1 至第 9 個 Terminal", to: "至", say: "訊息欄", hint: "在 Terminal 裏也可以使用。其他按鍵一律交給 Terminal 內的程式。" },
     agents: {
       found: "已找到",
-      missing: "未找到。安裝後便會在這裏出現。",
+      missing: "未找到。安裝後便會自動找到，最遲在下次開啟 Bellboard 時。",
+      others: "Bellboard 認識的其他工具",
+      names: (...names) => inOneLine(names, "、", " 和 "),
+      missingOne: "未找到。安裝其中一個後便會自動找到，最遲在下次開啟 Bellboard 時。",
       full: "狀態、問題、對話和用量。",
       basic: "顯示它已開啟、在哪裏和由何時開始。在 Bellboard 的 Terminal 裏，只要工具有回報，也會顯示執行中、等待你和完成。",
-      elsewhere: "Dots（OpenAI）、Muse（Meta）和 Claude Duet（Anthropic）在各自公司的電腦上工作。這部電腦上沒有資料說明它們正在做甚麼，在這裏也不能停止它們，所以 Bellboard 不會顯示它們。如果它們在這部電腦開啟 Claude Code 或 Codex 的 session，那個 session 會像其他的一樣在這裏出現。",
+      elsewhere: "Dots（OpenAI）、Muse（Meta）和 Claude Duet（Anthropic）在各自公司的電腦上工作。這部電腦上沒有資料說明它們正在做甚麼，在這裏也不能停止它們，所以 Bellboard 不會顯示它們。如果它們在這部電腦開啟 Claude Code 或 Codex 的 session，那個 session 會像其他 session 一樣在看板出現。",
     },
     phoneAbout: "Claude Code 和 Antigravity 各有官方的 Remote Control，可以用手機繼續操作 agent。這是 Anthropic 和 Google 自己的服務，Bellboard 只負責把它開啟：Bellboard 沒有伺服器，也不會開放任何連接埠。",
     needed: {
@@ -362,7 +367,10 @@ export const TEXT = {
     shortcuts: { h: "Keyboard shortcuts", nth: "Terminal 1 to 9", to: "to", say: "Message box", hint: "They work in a terminal too. Every other key belongs to the program in the terminal." },
     agents: {
       found: "Found",
-      missing: "Not found. Install it and it appears here.",
+      missing: "Not found. Install it and it appears here, at the latest when Bellboard is opened again.",
+      others: "Other tools Bellboard knows",
+      names: (...names) => inOneLine(names, ", ", " and "),
+      missingOne: "Not found. Install one and it appears here, at the latest when Bellboard is opened again.",
       full: "State, questions, conversation and use.",
       basic: "Shows that it is open, where and since when. In a Bellboard terminal it also shows working, waiting and done when the tool reports them.",
       elsewhere: "Dots (OpenAI), Muse (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears here like any other.",

@@ -17,6 +17,10 @@ assert.ok(program, "Chrome was not found");
 const shots = process.env.BELLBOARD_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
 
+/** The app's own table of tools: the id and the name of each. */
+const table = [...readFileSync(join(web, "..", "core", "src", "tools.rs"), "utf8").matchAll(/^ {4}tool\("?(\w+)"?, "(.+?)", /gm)].map(([, id, name]) => [id.toLowerCase(), name]);
+assert.ok(table.length > 10 && table[0][0] === "claude", "the table of tools was not read");
+
 // `calls`: what the page asked of the Rust side. `replies`: what that answers.
 const stub = `
 window.calls = []; window.on = {}; window.replies = {};
@@ -51,15 +55,17 @@ const screenText = () => $$(".term").find((n) => n.checkVisibility())?.querySele
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
 let look = {}; // what the beat says about the window
 let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false, phoneNew: false };
+const names = ${JSON.stringify(Object.fromEntries(table))};
 /** A tool is found when it has a path here. */
-const paths = { claude: "/h/bin/claude", codex: "/h/bin/codex" };
-const tool = (id, name, can) => ({ id, name, installed: Boolean(paths[id]), path: paths[id] ?? null, full: false, phone: false, accounts: false, ...can });
+let paths = { claude: "/h/bin/claude", codex: "/h/bin/codex" };
+const what = { full: ["claude", "codex", "antigravity"], phone: ["claude", "antigravity"], accounts: ["claude", "codex"] };
+const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
 replies.set_settings = async ({ patch }) => (settings = { ...settings, ...patch });
 replies.get_version = async () => "1.2.3";
 const beat = () => on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1, ...look } });
 const push = (...list) => {
   beat();
-  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [tool("claude", "Claude Code", { full: true, phone: true, accounts: true }), tool("codex", "Codex", { full: true, accounts: true }), tool("antigravity", "Antigravity", { full: true, phone: true }), ...(window.moreTools ?? []).map(([id, name]) => tool(id, name)), tool("shell", "shell", { installed: true })], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [...Object.keys(names).map(tool), { ...tool("shell"), name: "shell", installed: true }], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -354,12 +360,15 @@ try {
 
   await scene("every tool says whether it was found, where, and what can be done with it", async () => {
     const long = `/w/${"a-folder-with-a-long-name/".repeat(9)}gemini`;
-    await run(`paths.gemini = "${long}"; moreTools = [["grok", "Grok Build"], ["gemini", "<b>Gemini</b>"]]; push(); on["settings-asked"]({ payload: "agents" })`);
+    await run(`paths.gemini = "${long}"; names.gemini = "<b>Gemini</b>"; names.aider = "<i>Aider</i>"; push(); on["settings-asked"]({ payload: "agents" })`);
     const list = () => run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("b").textContent, ...[...r.querySelectorAll("p")].map((p) => p.textContent)])`);
-    const full = "State, questions, conversation and use.", missing = "Not found. Install it and it appears here.";
+    const full = "State, questions, conversation and use.", missing = "Not found. Install it and it appears here, at the latest when Bellboard is opened again.";
     const basic = "Shows that it is open, where and since when. In a Bellboard terminal it also shows working, waiting and done when the tool reports them.";
-    const [claude, codex, gemini, antigravity, grok] = [["Claude Code", full, "Found ~/bin/claude"], ["Codex", full, "Found ~/bin/codex"], ["<b>Gemini</b>", basic, `Found ${long}`], ["Antigravity", full, missing], ["Grok Build", basic, missing]];
-    assert.deepEqual(await list(), [claude, codex, gemini, antigravity, grok], "those that are found come first");
+    const [claude, codex, gemini, antigravity] = [["Claude Code", full, "Found ~/bin/claude"], ["Codex", full, "Found ~/bin/codex"], ["<b>Gemini</b>", basic, `Found ${long}`], ["Antigravity", full, missing]];
+    /** All that Bellboard cannot read in full and that are not here, in one row. */
+    const others = (names) => ["Other tools Bellboard knows", names, basic, "Not found. Install one and it appears here, at the latest when Bellboard is opened again."];
+    const rest = others("Grok Build, GitHub Copilot, Cursor, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose and <i>Aider</i>");
+    assert.deepEqual(await list(), [claude, codex, gemini, antigravity, rest], "those that are found come first");
     assert.deepEqual(await run(`return $$("#settings-body .path").map((n) => n.title)`), ["/h/bin/claude", "/h/bin/codex", long, "", ""], "in full");
     assert.equal(await run(`return $$("#settings-body .section > p").map((n) => n.textContent).join()`), "Dots (OpenAI), Muse (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears here like any other.");
     for (const width of [560, 760, 1280]) {
@@ -372,8 +381,18 @@ try {
     await run(`window.before = $$("#settings-body .pref"); window.changes = 0; new MutationObserver((all) => { changes += all.length; }).observe($$("#settings-body")[0], { subtree: true, childList: true, characterData: true, attributes: true }); push(); push()`);
     assert.equal(await run(`await wait(50); return changes`), 0, "a look of the board that brings nothing new changes nothing");
     await run(`paths.grok = "/h/bin/grok"; push()`);
-    assert.deepEqual(await list(), [claude, codex, ["Grok Build", basic, "Found ~/bin/grok"], gemini, antigravity], "one that was installed in the meantime");
-    assert.ok(await run(`return $$("#settings-body .pref").every((n) => before.includes(n))`), "in place");
+    const grok = ["Grok Build", basic, "Found ~/bin/grok"];
+    assert.deepEqual(await list(), [claude, codex, grok, gemini, antigravity, others(rest[1].replace("Grok Build, ", ""))], "one that was installed in the meantime");
+    assert.deepEqual(await run(`return $$("#settings-body .pref").map((n) => before.includes(n))`), [true, true, false, true, true, true], "the others in place");
+    // One is no list, and none is no row.
+    await run(`for (const id in names) if (id !== "amp") paths[id] = "/h/bin/" + id; push()`);
+    assert.deepEqual((await list()).slice(-2), [["<i>Aider</i>", basic, "Found ~/bin/aider"], others("Amp")]);
+    await run(`paths.amp = "/h/bin/amp"; push()`);
+    assert.deepEqual((await list()).map(([, , found]) => found), table.map(([id]) => `Found ~/bin/${id}`), "all in the order of the table");
+    await run(`paths = {}; settings.lang = "zh"; push()`);
+    const none = await list();
+    assert.deepEqual(none.map(([name]) => name), ["Claude Code", "Codex", "Antigravity", "Bellboard 認識的其他工具"]);
+    assert.equal(none[3][1], "Grok Build、<b>Gemini</b>、GitHub Copilot、Cursor、OpenCode、Qwen Code、Amp、Droid、Kiro、Crush、Goose 和 <i>Aider</i>");
   });
 
   await scene("the phone command is sent only when it stands alone", async () => {
@@ -1563,7 +1582,7 @@ try {
   });
 
   await scene("the box says why nobody can type in it", async () => {
-    await run(`paths.gemini = "/h/bin/gemini"; moreTools = [["gemini", "Gemini CLI"]]; openedByApp(1); push({ id: "O" }, { id: "G", tool: "gemini" }, { id: "S", status: "blocked", pid: null, job: "s" }, { id: "A", terminal: 1 })`);
+    await run(`paths.gemini = "/h/bin/gemini"; openedByApp(1); push({ id: "O" }, { id: "G", tool: "gemini" }, { id: "S", status: "blocked", pid: null, job: "s" }, { id: "A", terminal: 1 })`);
     await choose(0);
     assert.deepEqual([await sayBox(), await run(`return [$$("#side-here")[0].checkVisibility(), $$("#say-send")[0].disabled]`)], [["", false, "Move it here to type to it"], [true, true]]);
     for (const other of [1, 2]) {
@@ -1739,7 +1758,7 @@ try {
   });
 
   await scene("the first message of a new agent", async () => {
-    await run(`paths.gemini = "/h/bin/gemini"; moreTools = [["gemini", "Gemini CLI"]]; push({ id: "A" }); $$("[data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"`);
+    await run(`paths.gemini = "/h/bin/gemini"; push({ id: "A" }); $$("[data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"`);
     const field = (tool) => run(`$$("#tools input").find((n) => n.value === "${tool}").click(); return $$("#first")[0].checkVisibility()`);
     assert.deepEqual([await field("codex"), await field("gemini"), await field("claude")], [true, false, true], "only for tools that say when they wait");
     assert.equal(await run(`$$("#outside")[0].click(); return $$("#first")[0].checkVisibility()`), false, "nor in another terminal app");
@@ -2591,7 +2610,7 @@ try {
       await picture(`narrow-${id}`);
     }
     // In the smallest window, from the top and at the end. One tool is in a folder with a long name.
-    await run(`paths.gemini = "/opt/${"a-folder-with-a-long-name/".repeat(5)}bin/gemini"; moreTools = [["gemini", "Gemini CLI"], ["grok", "Grok Build"]]; fill()`);
+    await run(`paths.gemini = "/opt/${"a-folder-with-a-long-name/".repeat(5)}bin/gemini"; fill()`);
     await resize(560, 420);
     for (const id of ["agents", "phone", "general"]) {
       await run(`$$("#settings-nav [data-key=${id}]")[0].click()`);
@@ -2609,7 +2628,7 @@ try {
     await picture("new-phone");
     await resize(560, 420);
     await picture("smallest-new-phone");
-    await run(`settings.phoneNew = false; delete paths.gemini; moreTools = []; $$("#new-cancel")[0].click(); fill()`);
+    await run(`settings.phoneNew = false; delete paths.gemini; $$("#new-cancel")[0].click(); fill()`);
     await resize(560, 720);
     await picture("narrow-board");
     await resize(1280);
