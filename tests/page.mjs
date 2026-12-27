@@ -1744,6 +1744,46 @@ try {
     await run(`localStorage.clear()`);
   });
 
+  await scene("who has closed the dialog and goes on with the agent on the screen keeps it, and the new one is a tab beside it", async () => {
+    await run(`${full}push({ id: "A", job: "a" }); await bring(0); push({ id: "A", terminal: 1 }); replies.open_here = () => new Promise((done) => { window.finish = () => done(++made); })`);
+    const seen = () => run(`return [$$("#side-name")[0].textContent, $$("#side-tabs [role=tab]").length, $$("#say-text")[0].value]`);
+    for (const [where, begin, tabs, typed, draft] of [
+      ["in its terminal", terminalHasKeys, 2, ["a", "b", "c", "d"], ""],
+      ["in the message box", () => run(`$$("#say-text")[0].focus()`), 3, [], "abcd"],
+    ]) {
+      await run(`calls.length = 0; window.finish = null`);
+      await opens();
+      await run(`await till(() => window.finish)`);
+      await strike("Escape", 27);
+      await until(async () => assert.equal((await foot())[0], false));
+      await begin();
+      await press("ab");
+      await run(`finish(); await till(() => !$$("#new-start")[0].disabled); await framed()`);
+      await press("cd");
+      await shows(seen, ["A", tabs, draft], where);
+      assert.deepEqual((await called("terminal_type")).map(({ id, text }) => [id, text]), typed.map((key) => [1, key]), where);
+    }
+    await run(`localStorage.clear()`);
+  });
+
+  await scene("a click that comes just when the panel opens by itself, or makes room for the board, answers nothing", async () => {
+    // The board gets narrower with the panel, and the cards higher: another command can come to where the pointer is.
+    await run(`${full}openedByApp(1); openedByApp(2); show(0, "git push --force"); show(1, "npm test"); made = 2;
+      push({ id: "A", since: 1, terminal: 1, ...asks("ta", "Bash", "git push --force") }, { id: "B", since: 2, terminal: 2, ...asks("tb", "Bash", "npm test") });
+      replies.open_here = () => new Promise((done) => { window.finish = () => done(++made); }); window.allow = () => $$(".ask .btn.go")[0].click()`);
+    await opens();
+    await run(`await till(() => window.finish)`);
+    await strike("Escape", 27);
+    await until(async () => assert.equal((await foot())[0], false));
+    await run(`await wait(700); finish(); await till(() => $$("#side")[0].checkVisibility()); allow()`);
+    assert.deepEqual(await called("answer"), [], "it was meant for what stood there before");
+    await run(`$$("#side-wide")[0].click(); await till(() => !$$(".ask .btn.go")[0].checkVisibility()); await wait(700); $$("#side-wide")[0].click(); await till(() => $$(".ask .btn.go")[0].checkVisibility()); allow()`);
+    assert.deepEqual(await called("answer"), [], "nothing stood there before");
+    await run(`await wait(700); allow()`);
+    await shows(() => called("answer"), [{ key: "claude:A", ask: "ta", choice: 1 }], "once it can have been read, it works");
+    await run(`localStorage.clear()`);
+  });
+
   await scene("those that wait stand above the board, each with what it waits for, and stay as they are under the mouse", async () => {
     await run(`${full}push({ id: "A" })`);
     const there = () => run(`return $$("#queue")[0].checkVisibility()`);

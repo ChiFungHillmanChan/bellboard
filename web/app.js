@@ -695,9 +695,12 @@ function render() {
   // Who has waited longest comes first, and a new one never pushes the others down.
   const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
   waiting.filter(mayHaveMenu).forEach(readMenu);
-  // All that stands above the cards and moves them when it comes or goes, and the cards themselves. And who is in the line
-  // under them: that starts by itself, and at the end of a scrolled page the cards slide down then.
-  const cards = JSON.stringify([settingsOpen(), notice, $("tool-filter").hidden, $("idle").hidden, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal]), auto.queue.map(({ id }) => id)]);
+  // All that stands above the cards and moves them when it comes or goes, and the cards themselves. The panel beside them,
+  // which can open by itself: it makes them narrower, and so higher, and that has happened before this is drawn.
+  // And who is in the line under them. When one of those starts by itself at the end of a scrolled page, the cards slide
+  // down. In Chrome `buttonsAt` sees that already, so no scene fails without these ids. But where a page springs back at
+  // its end, as in WebKit, it can become shorter only after this, and nothing here would notice.
+  const cards = JSON.stringify([settingsOpen(), side.isOpen(), side.isWide(), notice, $("tool-filter").hidden, $("idle").hidden, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal]), auto.queue.map(({ id }) => id)]);
   moved(settle, cards);
   moved(settleLine, JSON.stringify([cards, !all.length, !groups.length, auto.queue.map(({ why }) => why), auto.held]));
   for (const known of [sent, read, reading]) for (const id of known.keys()) if (!all.some((s) => askId(s) === id)) known.delete(id);
@@ -1061,13 +1064,16 @@ async function start(line = null) {
       if (first && $("first").value === first) $("first").value = "";
       // The answer can be here before the page has heard that there is one more in the line.
       if (queued) await askAuto().catch(() => {});
-      const shows = waits ? stays() || (mine === openings && place() === before) : side.current.starting === about;
+      const there = stays();
+      const shows = waits ? there || (mine === openings && place() === before) : side.current.starting === about;
       if (waits && shows) $("new").close();
       if (queued) {
         if (shows) showLine(true);
       } else {
         began(id, first);
-        if (shows) {
+        // Who has closed the dialog may be writing to the agent on the screen by now. That one stays there and keeps the
+        // keys, and the new one is a tab beside it.
+        if (shows && (there || !waits || !side.isOpen())) {
           closeSettings();
           side.open(null, id);
         }
