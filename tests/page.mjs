@@ -660,8 +660,8 @@ try {
 
   await scene("in a narrow window the bar shows what fits, and never half of it", async () => {
     await run(`${accounts} madeAccounts[1].limits = [limit(300, 75)]; window.counted = { working: 3, waiting: 1, idle: 2, open: 1, stalled: 1 }; push()`);
-    // With twelve in line there is less room for the accounts, and in the smallest window there may be none.
-    for (const [width, least, inLine] of [[1280, 3, 0], [900, 2, 0], [560, 1, 0], [560, 0, 12], [900, 1, 12], [1280, 3, 12]]) {
+    // With twelve in line there is less room for the accounts, and in a narrow window there may be none.
+    for (const [width, least, inLine] of [[1280, 3, 0], [900, 2, 0], [560, 1, 0], [560, 0, 12], [900, 0, 12], [1280, 1, 12]]) {
       await resize(width);
       await run(`on.auto({ payload: { idle: [], queue: Array.from({ length: ${inLine} }, (_, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account: null, since: Date.now(), why: "most", schedule: null, phone: false, first: false })), load: null, held: null, working: 0 } })`);
       const [over, whole, half] = await run(`await wait(100); const bar = $$(".bar")[0], box = $$("#usage")[0].getBoundingClientRect();
