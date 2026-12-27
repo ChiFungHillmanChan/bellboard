@@ -374,7 +374,7 @@ export const TEXT = {
       missingOne: "Not found. Install one and it appears here, at the latest when Bellboard is opened again.",
       full: "State, questions, conversation and use.",
       basic: "Shows that it is open, where and since when. In a Bellboard terminal it also shows working, waiting and done when the tool reports them.",
-      elsewhere: "Dots (OpenAI), Muse (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears here like any other.",
+      elsewhere: "Dots (OpenAI), Muse (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears on the board like any other.",
     },
     phoneAbout: "Claude Code and Antigravity each have a remote control of their own, to go on with an agent from a phone. It is a service of their makers, Anthropic and Google. Bellboard only turns it on: it has no server and opens no port.",
     needed: {

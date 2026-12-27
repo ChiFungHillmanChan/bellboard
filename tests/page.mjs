@@ -454,7 +454,7 @@ try {
     const rest = others("Grok Build, GitHub Copilot, Cursor, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose and <i>Aider</i>");
     assert.deepEqual(await list(), [claude, codex, gemini, antigravity, rest], "those that are found come first");
     assert.deepEqual(await run(`return $$("#settings-body .path").map((n) => n.title)`), ["/h/bin/claude", "/h/bin/codex", long, "", ""], "in full");
-    assert.equal(await run(`return $$("#settings-body .section > p").map((n) => n.textContent).join()`), "Dots (OpenAI), Muse (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears here like any other.");
+    assert.equal(await run(`return $$("#settings-body .section > p").map((n) => n.textContent).join()`), "Dots (OpenAI), Muse (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears on the board like any other.");
     for (const width of [560, 760, 1280]) {
       await resize(width, 420);
       const wide = await run(`await wait(20); const body = $$("#settings-body")[0], card = $$("#settings-body .rows")[0].getBoundingClientRect();
