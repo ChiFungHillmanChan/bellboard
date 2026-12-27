@@ -2194,21 +2194,28 @@ fn no_first_message_is_typed_while_its_terminal_or_the_app_ends() {
     let (place, app, window) = typing();
     let hub = app.state::<Hub>();
     let new = |name: &str| Agent::new(&window, &place, "codex", name, Some("hello"));
-    // Each of them is idle for the first time only when its end has begun.
+    let go = |agent: &Agent| fs::write(agent.folder.join("go"), "").unwrap();
+    // Each of the first two is idle for the first time only when its end has begun.
     let [closed, kept] = ["stays/later", "later"].map(new);
-    let late = new("whole");
-    until("it is typed, and does not show yet", || (late.file("keys") == typed("hello")).then_some(()));
     for agent in [&closed, &kept] {
         agent.key(Lamp::Working);
     }
+    // Only this terminal ends, and the app goes on. It takes some seconds, and that is long enough for a message.
     lock(&hub.terminals).open[&closed.id].close();
-    hub.updates.store(true, Ordering::SeqCst);
-    for agent in [&closed, &kept, &late] {
-        fs::write(agent.folder.join("go"), "").unwrap();
-    }
+    go(&closed);
     until("it is gone in the end", || (!lock(&hub.terminals).open.contains_key(&closed.id)).then_some(()));
-    assert_eq!([&closed, &kept, &late].map(|agent| agent.file("keys")), ["idle now: ".into(), "idle now: ".into(), typed("hello")]);
-    assert!(screen::typed_alone(&shows(&hub, late.id), "hello"), "Enter would have sent it");
+    assert_eq!(closed.file("keys"), "idle now: ");
+
+    let late = new("whole");
+    until("it is typed, and does not show yet", || (late.file("keys") == typed("hello")).then_some(()));
+    hub.updates.store(true, Ordering::SeqCst);
+    for agent in [&kept, &late] {
+        go(agent);
+    }
+    kept.key(Lamp::Idle);
+    until("it would have been sent", || screen::typed_alone(&shows(&hub, late.id), "hello").then_some(()));
+    std::thread::sleep(Duration::from_secs(3)); // for a screen that stands still, and for a try
+    assert_eq!([&kept, &late].map(|agent| agent.file("keys")), ["idle now: ".into(), typed("hello")]);
 
     // The new version could not be put in place, so the app stays.
     update::stay(&hub);
