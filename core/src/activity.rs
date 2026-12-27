@@ -44,22 +44,43 @@ pub struct Activities {
     file: PathBuf,
     /// The newest first, also in the file.
     list: Vec<Activity>,
+    /// What the file has is in `list`. Until then it is not written, as that would take away what is in it.
+    known: bool,
 }
 
 impl Activities {
     /// A missing or damaged file is an empty list, and stays as it is until something is added. An entry that this
     /// version cannot read is left out by itself.
     pub fn open(file: PathBuf) -> Self {
-        let saved = fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok());
-        let list = saved.into_iter().flatten().filter_map(|entry| serde_json::from_value(entry).ok()).take(MOST).collect();
-        Activities { file, list }
+        let mut all = Activities { file, list: vec![], known: false };
+        all.read();
+        all
     }
 
-    /// Goes on without the file when that cannot be written: the user still sees the entry until the app ends.
+    /// Puts what is in the file behind what is known already. A file that is there and cannot be read now is tried
+    /// again when something is added.
+    fn read(&mut self) {
+        let bytes = match fs::read(&self.file) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => vec![],
+            Err(_) => return,
+        };
+        let saved: Vec<Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+        self.list.extend(saved.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()));
+        self.list.truncate(MOST);
+        self.known = true;
+    }
+
+    /// Goes on without the file when that cannot be read or written: the user still sees the entry until the app ends.
     pub fn add(&mut self, a: Activity) {
+        if !self.known {
+            self.read();
+        }
         self.list.insert(0, a);
         self.list.truncate(MOST);
-        let _ = self.save();
+        if self.known {
+            let _ = self.save();
+        }
     }
 
     pub fn list(&self) -> Vec<Activity> {
@@ -143,6 +164,29 @@ mod tests {
         more["more"] = json!(true);
         fs::write(&path, json!([later, more, 7, entry(1)]).to_string()).unwrap();
         assert_eq!(Activities::open(path).list(), [entry(2), entry(1)]);
+    }
+
+    /// Another program can hold it for a moment, and what is in it must not be lost for that.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_now_is_not_an_empty_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.json");
+        let mut before = Activities::open(path.clone());
+        (1..=3).for_each(|at| before.add(entry(at)));
+        let written = fs::read_to_string(&path).unwrap();
+        let readable = |yes: bool| fs::set_permissions(&path, fs::Permissions::from_mode(if yes { 0o600 } else { 0 })).unwrap();
+
+        readable(false);
+        let mut kept = Activities::open(path.clone());
+        kept.add(entry(4));
+        assert_eq!(times(&kept), [4], "the user sees what is known");
+        readable(true);
+        assert_eq!(fs::read_to_string(&path).unwrap(), written, "nothing is written over what nobody could read");
+        kept.add(entry(5));
+        assert_eq!(times(&kept), [5, 4, 3, 2, 1]);
+        assert_eq!(times(&Activities::open(path)), [5, 4, 3, 2, 1], "in the file too");
     }
 
     #[test]
