@@ -112,9 +112,9 @@ export const TEXT = {
       busy: {
         name: "記憶體或處理器快要用盡時，開啟 agent 前先提醒我",
         hint: {
-          unknown: "指剩餘的記憶體不多，或處理器用了超過 85%。",
-          percent: "指記憶體用了超過 90%，或處理器用了超過 85%。其他監察程式計算記憶體的方法可能不同。",
-          pressure: "指 macOS 的記憶體壓力（即「活動監視器」顯示的那個）不再正常，或處理器用了超過 85%。",
+          unknown: "剩餘的記憶體不多，或處理器用了超過 85% 時便會提醒，直至明顯較充裕為止。",
+          percent: "記憶體用了超過 90%，或處理器用了超過 85% 時便會提醒，直至明顯較充裕為止。其他監察程式計算記憶體的方法可能不同。",
+          pressure: "macOS 的記憶體壓力（即「活動監視器」顯示的那個）不再正常，或處理器用了超過 85% 時便會提醒，直至壓力回復正常，而處理器亦明顯較空閒為止。",
         },
       },
       off: "不限",
@@ -122,7 +122,7 @@ export const TEXT = {
       pressure: (level) => `記憶體壓力${level}`,
       load: (memory, cpu) => `${memory}，處理器 ${cpu}%`,
       level: { 1: "正常", 2: "偏高", 4: "極高" },
-      promise: "Bellboard 絕不會暫停、減慢或停止任何正在執行的程式。你自己開啟 agent 時會先問你；由排程開啟的 agent 會輪候。第一個 agent 一定會開啟。",
+      promise: "Bellboard 絕不會暫停、減慢或停止任何正在執行的程式。你在這個視窗開啟新 agent 時會先問你；由排程開啟的 agent 會輪候。繼續對話、開新 Terminal，以及在你自己的 Terminal 程式開啟 agent，都不受限制。第一個 agent 一定會開啟。",
     },
     ask: {
       permission: (tool) => `要求批准：${tool}`,
@@ -421,9 +421,9 @@ export const TEXT = {
       busy: {
         name: "Warn before starting an agent while memory or the processor is nearly full",
         hint: {
-          unknown: "That is when little memory is left, or more than 85% of the processor is in use.",
-          percent: "That is more than 90% of the memory or 85% of the processor in use. Other monitors may count memory in another way.",
-          pressure: "That is when macOS's own memory pressure, the one that Activity Monitor draws, is no longer normal, or more than 85% of the processor is in use.",
+          unknown: "This begins when little memory is left or more than 85% of the processor is in use, and lasts until there is clearly more room.",
+          percent: "This begins when more than 90% of the memory or 85% of the processor is in use, and lasts until there is clearly more room. Other monitors may count memory in another way.",
+          pressure: "This begins when macOS's own memory pressure, the one that Activity Monitor draws, is no longer normal, or more than 85% of the processor is in use. It lasts until the pressure is normal and the processor clearly less busy.",
         },
       },
       off: "Off",
@@ -431,7 +431,7 @@ export const TEXT = {
       pressure: (level) => `Memory pressure ${level}`,
       load: (memory, cpu) => `${memory}, processor ${cpu}%`,
       level: { 1: "normal", 2: "high", 4: "critical" },
-      promise: "Nothing is ever paused, slowed or stopped. When you start an agent yourself you are asked; an agent that a schedule starts waits in line. The first agent always starts.",
+      promise: "Bellboard never pauses, slows or stops anything that runs. When you start a new agent in this window, you are asked first; an agent that a schedule starts waits in line. Continuing a conversation, a plain terminal and a start in your own terminal app are never held. The first agent always starts.",
     },
     ask: {
       permission: (tool) => `Asks permission: ${tool}`,

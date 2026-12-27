@@ -1932,7 +1932,7 @@ try {
     const [most, busy] = ["At most this many agents working at once", "Warn before starting an agent while memory or the processor is nearly full"];
     await shows(rows, [[most, "Off"], [busy, "false"]]);
     assert.deepEqual(await run(`return [$$("#settings-body .section > .project").map((n) => n.id), $$("#limit .seg button").map((n) => n.textContent), $$("#limit > .small").at(-1).textContent]`), [["idle-list", "limit", "did"], ["Off", "1", "2", "3", "4", "6", "8"],
-      "Nothing is ever paused, slowed or stopped. When you start an agent yourself you are asked; an agent that a schedule starts waits in line. The first agent always starts."]);
+      "Bellboard never pauses, slows or stops anything that runs. When you start a new agent in this window, you are asked first; an agent that a schedule starts waits in line. Continuing a conversation, a plain terminal and a start in your own terminal app are never held. The first agent always starts."]);
     assert.deepEqual(await run(`return [$$("#limit [role=group]")[0].getAttribute("aria-label"), $$("#limit [role=switch]")[0].getAttribute("aria-label")]`), [most, busy], "each has a name for who cannot see it");
     const load = () => run(`const node = $$("#load")[0]; return node.checkVisibility() ? node.textContent : null`);
     assert.equal(await load(), null, "nobody looks at it");
@@ -1965,10 +1965,10 @@ try {
     await run(`${full}settings.holdBusy = true; push(); ${automation}`);
     const says = () => run(`return [...$$("#limit .pref")[1].querySelectorAll(".small")].filter((n) => n.checkVisibility()).map((n) => n.textContent.replaceAll("\\u00a0", " "))`);
     const hints = {
-      en: ["That is when little memory is left, or more than 85% of the processor is in use.", "That is more than 90% of the memory or 85% of the processor in use. Other monitors may count memory in another way.",
-        "That is when macOS's own memory pressure, the one that Activity Monitor draws, is no longer normal, or more than 85% of the processor is in use."],
-      zh: ["指剩餘的記憶體不多，或處理器用了超過 85%。", "指記憶體用了超過 90%，或處理器用了超過 85%。其他監察程式計算記憶體的方法可能不同。",
-        "指 macOS 的記憶體壓力（即「活動監視器」顯示的那個）不再正常，或處理器用了超過 85%。"],
+      en: ["This begins when little memory is left or more than 85% of the processor is in use, and lasts until there is clearly more room.", "This begins when more than 90% of the memory or 85% of the processor is in use, and lasts until there is clearly more room. Other monitors may count memory in another way.",
+        "This begins when macOS's own memory pressure, the one that Activity Monitor draws, is no longer normal, or more than 85% of the processor is in use. It lasts until the pressure is normal and the processor clearly less busy."],
+      zh: ["剩餘的記憶體不多，或處理器用了超過 85% 時便會提醒，直至明顯較充裕為止。", "記憶體用了超過 90%，或處理器用了超過 85% 時便會提醒，直至明顯較充裕為止。其他監察程式計算記憶體的方法可能不同。",
+        "macOS 的記憶體壓力（即「活動監視器」顯示的那個）不再正常，或處理器用了超過 85% 時便會提醒，直至壓力回復正常，而處理器亦明顯較空閒為止。"],
     };
     const lines = {
       en: ["Reading…", "Memory 61%, processor 23%", "Memory pressure normal, processor 23%", "Memory pressure high, processor 23%", "Memory pressure critical, processor 23%"],
