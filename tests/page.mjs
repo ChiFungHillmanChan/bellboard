@@ -122,9 +122,6 @@ let sessionId;
 const send = (method, params = {}) => new Promise((done) => { open.set(++count, done); socket.send(JSON.stringify({ id: count, method, params, sessionId })); });
 const { targetId } = await send("Target.createTarget", { url: "about:blank" });
 ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
-// The page has the focus, whatever else has it on this computer. Without this one key that leads into the toolbar of
-// Chrome takes the focus from every scene after it: a field is chosen then, but xterm does not hear of it.
-await send("Emulation.setFocusEmulationEnabled", { enabled: true });
 if (slow > 1) await send("Emulation.setCPUThrottlingRate", { rate: slow });
 
 const run = async (code) => {
@@ -167,8 +164,13 @@ let played = 0;
 async function scene(name, play) {
   if (!name.includes(words)) return;
   played++;
+  // The page has the focus, whatever has it on this computer and whatever the scene before did. One key that leads into
+  // the toolbar of Chrome takes it away, and on Windows a new page does not get it back. A field can be chosen then all
+  // the same, but nothing hears of it: xterm draws no cursor, and a tool is not told that it is in front.
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
   for (let i = 0; i < 100 && !(await run(`return Boolean(window.on?.["quit-asked"])`).catch(() => false)); i++) await new Promise((done) => setTimeout(done, 50));
+  await until(async () => assert.ok(await run(`return document.hasFocus()`), `the page has the focus when this begins: ${name}`));
   await play();
   console.log(`ok  ${name}`);
 }
