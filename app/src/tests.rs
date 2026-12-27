@@ -668,6 +668,25 @@ fn the_first_look_at_the_board_knows_the_tools() {
     assert!(found.contains(&(CLAUDE, &json!(true))) && found.contains(&(CODEX, &json!(true))), "{found:?}");
 }
 
+/// A folder in PATH can take its time to answer. Here each one does, behind thirty links with long names.
+#[test]
+fn the_window_does_not_wait_for_the_search_for_the_tools() {
+    let place = place(COUNTING_STAND_IN);
+    let link = |name: String, to: &str| {
+        std::os::unix::fs::symlink("./".repeat(480) + to, place.base.join(&name)).unwrap();
+        name
+    };
+    fs::create_dir(place.base.join("empty")).unwrap();
+    let far = (0..28).fold("empty".to_string(), |to, i| link(format!("link-{i}"), &to));
+    let slow: String = (0..300).map(|i| format!("{}:", place.base.join(link(format!("slow-{i}"), &far)).display())).collect();
+    std::env::set_var("PATH", slow + &std::env::var("PATH").unwrap());
+    let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
+    start(&mut app).unwrap();
+    let hub = app.state::<Hub>();
+    assert!(lock(&hub.tools).is_empty(), "the start is over, and the search goes on");
+    until("they are found", || lock(&hub.tools).iter().any(|t| t.id == CODEX && t.installed).then_some(()));
+}
+
 #[test]
 fn a_new_agent_is_on_the_phone_when_the_request_says_so_or_else_the_setting() {
     let place = place(CLAUDE_STAND_IN);

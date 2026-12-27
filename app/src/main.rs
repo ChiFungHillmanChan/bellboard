@@ -1327,6 +1327,13 @@ fn antigravity_dir(home: &Path) -> PathBuf {
 
 fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()>) {
     let hub = app.state::<Hub>();
+    // The first look at the board is shown until something changes, and must not say that there are no tools. The
+    // window does not wait for this: a folder in PATH can take its time to answer.
+    let tools = installed(&hub);
+    *lock(&hub.tools) = tools;
+    // Only now, as it also knows what the login shell does, and that must not be replaced by this.
+    let handle = app.clone();
+    std::thread::spawn(move || look_around(handle));
     let mut waiting = 0;
     loop {
         let started = Instant::now();
@@ -1426,7 +1433,7 @@ fn menu_chosen<R: Runtime>(app: &AppHandle<R>, id: &str) {
     }
 }
 
-/// Finds the folders, and starts the two threads that watch.
+/// Finds the folders, and starts the thread that watches. This one is the window's, so nothing here takes long.
 fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>> {
     let home = app.path().home_dir()?;
     let data_dir = env_path("BELLBOARD_DATA_DIR").map_or_else(|| app.path().app_data_dir(), Ok)?;
@@ -1483,16 +1490,6 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
         told: Mutex::default(),
         answered: Mutex::default(),
     });
-    {
-        // The first look at the board is shown until something changes, and must not say that there are none.
-        // What only the login shell knows comes later.
-        let hub = app.state::<Hub>();
-        let tools = installed(&hub);
-        *lock(&hub.tools) = tools;
-    }
-
-    let handle = app.handle().clone();
-    std::thread::spawn(move || look_around(handle));
     let handle = app.handle().clone();
     std::thread::spawn(move || watch(handle, Monitor::new(vec![Box::new(claude), Box::new(others)], home, &claude_dir), woken));
     Ok(())
