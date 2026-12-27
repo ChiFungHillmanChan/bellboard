@@ -66,7 +66,8 @@ while read -r word; do echo "<$word>"; done
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 stty -icanon -echo -icrnl
-esc=$(printf '\033') enter=$(printf '\r') typed= line= above= below= polls= again= output= late=
+esc=$(printf '\033') enter=$(printf '\r') back=$(printf '\177') typed= line= above= below= polls= again= output= late= left=
+case "$PWD" in */stays/*) trap '' HUP TERM ;; esac # it does not end when it is asked to
 says() {
 	case "$0" in
 	*codex) printf '\033]7501;state=%s:app=codex\033\\' "$1" ;;
@@ -88,7 +89,7 @@ draw() {
 	*codex) printf '\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line" ;;
 	*) printf '────────\r\n\033[1m> \033[0m%s\r\n────────\r\n  ? for help' "$line" ;;
 	esac
-	[ -n "$late" ] && printf '\r\n  a line of its status'
+	[ "$late" = 1 ] && printf '\r\n  a line of its status'
 	[ -n "$below" ] && printf '\r\n  %s' "$below"
 }
 greet() { draw; says idle; sleep 0.3; late=1; draw; } # two rows come by themselves after the first prompt
@@ -118,6 +119,7 @@ case "$PWD" in
 */greets) printf '\033[?2004h'; greet ;;
 */trusts) printf '\033[?2004h'; draw; says idle; sleep 0.3; ask; says blocked; file go; greet ;;
 */spins) polls=1; stty min 0 time 1; printf '\033[?2004h'; draw; says idle ;; # it never stops writing: see below
+*/fidgets) list; says idle; file go; left=12 polls=1; stty min 0 time 1; printf '\033[?2004h'; draw ;; # writes for a while then
 */plain) draw; says idle ;;
 */redraws | */pauses) # its screen again when the size changes: for that it must not wait for a key. The second
 	# does it once and slowly: its first row comes late, and the others later still
@@ -131,7 +133,14 @@ esac
 case "$PWD" in */later) file go; printf 'idle now: ' >> keys; says idle ;; esac
 while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${piece%x} && [ -n "$piece$polls" ]; do
 	[ -n "$again" ] && redraw
-	[ -n "$piece" ] || { case "$PWD" in */works*) draw ;; */spins) printf '\033]0;a title\007' ;; esac; continue; }
+	[ -n "$piece" ] || { case "$PWD" in */works*) draw ;; */spins) printf '\033]0;a title\007' ;;
+		*/fidgets) case $left in 0) ;; 1) left=0; printf 'still now: ' >> keys ;; *) left=$((left - 1)); printf '\033]0;a title\007' ;; esac ;;
+		esac; continue; }
+	case "$piece" in "$back"*) # each of them takes the last character back
+		case "$PWD" in */deaf) continue ;; esac
+		while [ "${piece#"$back"}" != "$piece" ]; do piece=${piece#"$back"}; line=${line%?}; done
+		typed=$line ;;
+	esac
 	typed=$typed$piece
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
 	line=$(printf '%s' "${typed%"$enter"}" | sed "s/$esc\[20[01]~//g")
@@ -142,7 +151,9 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 	case "$PWD$line" in
 	*/queues?*) [ -e sent ] && below='tab to queue message' ;;
 	*/files?*) case "${line##* }" in @*) above=notes.txt ;; esac ;;
-	*/always?*) above=notes.txt ;;
+	*/always?* | */deaf?*) above=notes.txt ;;
+	*/adds?*) late=above ;; # a row of its own, which has nothing to do with the text and stays
+	*/joins?*) line="$line mine" ;; # as if the user had typed behind it
 	*/begins?*) below='tab to queue message' ;;
 	*/whole?*) file go ;;
 	*/reports?*) says blocked ;;
@@ -1320,7 +1331,7 @@ fn shows(hub: &Hub, id: u32) -> Vec<String> {
 
 /// Says this in a terminal, also from another thread.
 fn say_in(hub: &Hub, id: u32, text: &str) -> Ending {
-    let said = say_to(hub, id, text, false).map(|()| Value::Null).map_err(Value::from);
+    let said = say_to(hub, id, text, None).map(|()| Value::Null).map_err(Value::from);
     Ending { said, shows: shows(hub, id) }
 }
 
@@ -2004,6 +2015,134 @@ fn a_first_message_waits_until_the_screen_of_the_tool_stands_still() {
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
+/// The text of a message as it is typed, and the keys that take it back.
+fn typed(text: &str) -> String {
+    format!("\x1b[200~{text} \x1b[201~")
+}
+fn taken_back(text: &str) -> String {
+    "\x7f".repeat(text.chars().count() + 1)
+}
+
+/// The tool draws a row of its own just when the message has been typed. With the text there nobody can tell it from a
+/// list that the text has opened. Without the text it is still there, so it is no such list.
+#[test]
+fn a_first_message_is_typed_once_more_when_the_tool_has_drawn_something_in_between() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let (send, unsent) = channel();
+    app.listen_any("first-unsent", move |event| drop(send.send(event.payload().to_string())));
+    let agents = ["claude", "codex"].map(|tool| Agent::new(&window, &place, tool, "adds", Some("hello")));
+    for agent in &agents {
+        until("it is sent", || {
+            assert_eq!(unsent.try_recv().ok(), None, "and it showed {:#?}", shows(&hub, agent.id));
+            (!agent.file("sent").is_empty()).then_some(())
+        });
+        assert_eq!(agent.keys(), [typed("hello"), taken_back("hello"), typed("hello"), "\r".into()].concat());
+        assert_eq!(agent.file("sent"), "hello\n", "once");
+    }
+    assert!(unsent.try_recv().is_err());
+    assert_eq!(call(&window, "activity", json!({})), Ok(json!([])));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// However often it is tried: Enter never goes into a list that the text has opened, and what takes the text back never
+/// into a question, nor into anything that the app has not typed itself.
+#[test]
+fn a_first_message_that_cannot_be_sent_stays_there_for_the_user() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let (send, unsent) = channel();
+    app.listen_any("first-unsent", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
+    let new = |tool: &str, name: &str, first: &str| (Agent::new(&window, &place, tool, name, Some(first)), first.to_string());
+    let three = |text: &str| [typed(text), taken_back(text), typed(text), taken_back(text), typed(text)].concat();
+    let mut agents = vec![];
+    for tool in ["claude", "codex"] {
+        // It opens a list whenever something stands on its input line.
+        agents.push((new(tool, "always", "hello"), three("hello"), true));
+        // The same one, and its input knows nothing of the key. A character is one key, however many bytes it has.
+        agents.push((new(tool, "deaf", "hello 一二"), typed("hello 一二") + &taken_back("hello 一二"), true));
+        // It asks after the text was typed. One only says so, the other only shows it.
+        agents.push((new(tool, "reports", "hello"), typed("hello"), true));
+        agents.push((new(tool, "swaps", "hello"), typed("hello"), false));
+        // The user has typed something, before the app or behind it.
+        agents.push((new(tool, "joins", "hello"), typed("hello"), false));
+        // By chance those can be the very words of the message.
+        for (name, own, keys, alone) in [("later", "mine ", format!("mine {}", typed("hello")), false), ("same/later", "hello", "hello".into(), true)] {
+            let later = new(tool, name, "hello");
+            later.0.key(Lamp::Working);
+            later.0.press(own);
+            fs::write(later.0.folder.join("go"), "").unwrap();
+            agents.push((later, format!("idle now: {keys}"), alone));
+        }
+    }
+    let mut told: Vec<Value> = agents.iter().map(|_| unsent.recv_timeout(Duration::from_secs(60)).expect("the page is told")).collect();
+    for ((agent, text), keys, alone) in &agents {
+        let name = agent.folder.strip_prefix(&place.base).unwrap().display();
+        assert_eq!(screen::typed_alone(&shows(&hub, agent.id), text), *alone, "{name} shows {:#?}", shows(&hub, agent.id));
+        assert_eq!(agent.keys(), *keys, "{name}");
+        assert_eq!(agent.file("sent"), "", "{name}");
+        let at = told.iter().position(|one| one["id"] == agent.id).unwrap_or_else(|| panic!("{name}: the page is told once"));
+        let one = told.remove(at);
+        assert_eq!((&one["why"], &one["text"]), (&json!("unsent"), &json!(text)), "{name}");
+    }
+    assert!(unsent.try_recv().is_err());
+    let log = call(&window, "activity", json!({})).unwrap();
+    let mut folders: Vec<&str> = log.as_array().unwrap().iter().filter(|one| one["kind"] == "unsent" && one["why"] == "unsent").map(|one| one["folder"].as_str().unwrap()).collect();
+    folders.sort();
+    folders.dedup();
+    assert_eq!((folders.len(), log.as_array().unwrap().len()), (agents.len(), agents.len()), "one entry for each");
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// An agent can say that it is idle while a list stands there. How long it has been idle by then says nothing about the
+/// screen that comes after the list.
+#[test]
+fn a_first_message_waits_for_a_screen_that_stands_still_also_after_a_long_list() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let agent = Agent::new(&window, &place, "codex", "fidgets", Some("hello"));
+    agent.key(Lamp::Idle);
+    std::thread::sleep(STILL_LONGEST + Duration::from_secs(2));
+    assert_eq!(agent.file("keys"), "", "a list to choose from stands there");
+    fs::write(agent.folder.join("go"), "").unwrap();
+    until("it is sent", || (agent.file("sent") == "hello\n").then_some(()));
+    assert_eq!(agent.file("keys"), format!("still now: {}\r", typed("hello")));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// The user has said that it may end. A tool that takes its time for that still reads its keys.
+#[test]
+fn no_first_message_is_typed_while_its_terminal_or_the_app_ends() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let new = |name: &str| Agent::new(&window, &place, "codex", name, Some("hello"));
+    // Each of them is idle for the first time only when its end has begun.
+    let [closed, kept] = ["stays/later", "later"].map(new);
+    let late = new("whole");
+    until("it is typed, and does not show yet", || (late.file("keys") == typed("hello")).then_some(()));
+    for agent in [&closed, &kept] {
+        agent.key(Lamp::Working);
+    }
+    lock(&hub.terminals).open[&closed.id].close();
+    hub.leaving.store(true, Ordering::SeqCst);
+    for agent in [&closed, &kept, &late] {
+        fs::write(agent.folder.join("go"), "").unwrap();
+    }
+    until("it is gone in the end", || (!lock(&hub.terminals).open.contains_key(&closed.id)).then_some(()));
+    assert_eq!([&closed, &kept, &late].map(|agent| agent.file("keys")), ["idle now: ".into(), "idle now: ".into(), typed("hello")]);
+    assert!(screen::typed_alone(&shows(&hub, late.id), "hello"), "Enter would have sent it");
+
+    // The new version could not be put in place, so the app stays.
+    hub.leaving.store(false, Ordering::SeqCst);
+    until("it is sent after all", || (kept.file("sent") == "hello\n").then_some(()));
+    assert_eq!(kept.file("keys"), format!("idle now: {}\r", typed("hello")));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
 /// An agent in another terminal app. It ends with the test, however that ends.
 struct Outside(std::process::Child);
 
@@ -2642,7 +2781,7 @@ fn a_first_message_behind_another_one_is_sent_to_an_agent_that_works_by_then() {
     until("the board looks", || looked().filter(|at| Some(*at) != before));
     // It has been idle for long enough: whether its screen stands still is another matter.
     let idle = Instant::now().checked_sub(STILL_LONGEST);
-    lock(&hub.terminals).open.get_mut(&agent.id).unwrap().first = Some(First { text: "first".into(), since: Instant::now(), idle });
+    lock(&hub.terminals).open.get_mut(&agent.id).unwrap().first = Some(First { text: "first".into(), since: Instant::now(), idle, typed: 0 });
     assert_eq!(agent.say(&key, "mine"), Ok(Value::Null));
     until("both are sent", || (agent.file("sent").lines().count() == 2).then_some(()));
     assert_eq!(agent.file("sent"), "mine\nfirst\n");

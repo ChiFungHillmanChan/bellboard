@@ -91,13 +91,16 @@ const DRAW_AGAIN_AFTER: Duration = Duration::from_secs(10);
 /// For the page to look whether the command for the phone stands alone, and to say what is to be done.
 const PHONE_DECIDES: Duration = Duration::from_secs(6);
 /// For a new agent to wait for its first message. The user may have to trust the folder before.
-const FIRST_WAITS: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 90 });
+const FIRST_WAITS: Duration = Duration::from_secs(if cfg!(test) { 25 } else { 90 });
 /// A tool draws more by itself a moment after its first prompt, such as a notice or its status line. A message that is
 /// typed in between is not sent, as those rows could be a list that it has opened. So the first one waits until the tool
 /// has written nothing for this long, in milliseconds, but not longer than `STILL_LONGEST` while the agent is idle: there
 /// are screens that never stand still.
 const STANDS_STILL: i64 = 1_000;
 const STILL_LONGEST: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 15 });
+/// No time is long enough for that: under load a row of a plugin came 8 seconds after the prompt. When something has come
+/// between the typing and Enter, a first message is taken back and typed again, but not more often than this in all.
+const TYPED_MOST: u8 = 3;
 
 /// For the last output of a program that has ended to be read.
 const LAST_ARRIVES: Duration = Duration::from_secs(2);
@@ -283,8 +286,10 @@ struct Open {
 struct First {
     text: String,
     since: Instant,
-    /// Since when the agent has been idle, as long as it is.
+    /// Since when the agent has been idle, as long as it is and nothing stands in the way of the message.
     idle: Option<Instant>,
+    /// How often it was typed. Each time but the last it was taken back again.
+    typed: u8,
 }
 
 /// Every terminal of this app has a number, and none is given twice.
@@ -466,6 +471,11 @@ impl Hub {
     /// What is held while the app types on the input line of this terminal. There is none in a plain one.
     fn saying(&self, id: u32) -> Result<Arc<Mutex<Option<Instant>>>, &'static str> {
         self.with_terminal(id, |open| Ok(open.for_typing()?.saying.clone()))?
+    }
+
+    /// Whether what runs in this terminal is about to end, because the user closes it or the app. It can still read keys.
+    fn ends(&self, open: &Open) -> bool {
+        self.leaving.load(Ordering::SeqCst) || lock(&open.written).closing
     }
 
     /// Whether the agent in a terminal asks something now, for the moment in which the terminal is locked.
@@ -752,7 +762,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     });
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
     let terminal = Terminal { id, pid: pty.pid, account: account.as_ref().map(|account| account.name.clone()), key, listening, plain: plain.then(|| folder.clone()) };
-    let first = first.map(|text| First { text, since: Instant::now(), idle: None });
+    let first = first.map(|text| First { text, since: Instant::now(), idle: None, typed: 0 });
     // Never a plain terminal: what the user's shell shows is nobody else's, and goes into no log.
     let unseen = by_itself && !plain;
     let open = Open { pty, terminal, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None, since: Instant::now(), by, unseen };
@@ -1025,7 +1035,7 @@ fn pick(hub: State<Hub>, key: &str, number: u64, choice: u8) -> Result<(), &'sta
 #[tauri::command(async)]
 fn say(hub: State<Hub>, key: &str, text: &str) -> Result<(), &'static str> {
     let s = hub.session(key).ok_or("gone")?;
-    say_to(&hub, s.terminal.ok_or("notHere")?, text, false)
+    say_to(&hub, s.terminal.ok_or("notHere")?, text, None)
 }
 
 /// The message as it is typed.
@@ -1074,18 +1084,47 @@ fn draw_again(hub: &Hub, id: u32, text: &str) -> Result<bool, &'static str> {
 
 /// Waits until the tool has taken an Enter: the text does not stand on its input line any more. What is
 /// typed before that can reach the tool in one piece with the Enter, and then it is one text with two lines.
-fn until_taken(hub: &Hub, id: u32, text: &str) {
-    until_seen_twice(|| !hub.with_terminal(id, |open| screen::typed_alone(&open.shows(), text)).unwrap_or(false));
+/// The same for the keys that take the text back. Tells whether it is gone.
+fn until_taken(hub: &Hub, id: u32, text: &str) -> bool {
+    until_seen_twice(|| !hub.with_terminal(id, |open| screen::typed_alone(&open.shows(), text)).unwrap_or(false))
 }
 
 /// Looks again and again until two looks in a row see it, but not for ever. One look can come in the middle
 /// of a drawing, when a text that is still there is not on the screen.
-fn until_seen_twice(mut look: impl FnMut() -> bool) {
+fn until_seen_twice(mut look: impl FnMut() -> bool) -> bool {
     let (began, mut seen) = (Instant::now(), false);
     while began.elapsed() < SHOWS_TEXT {
         let last = std::mem::replace(&mut seen, look());
         if last && seen {
-            return;
+            return true;
+        }
+        std::thread::sleep(LOOK_AT_TEXT);
+    }
+    false
+}
+
+/// Writes these keys into a terminal once two looks in a row find it `right`, or says that this has not happened. One look
+/// can come in the middle of a drawing. The second look, the question and the keys are one: the terminal is locked for
+/// all of them. `first`: for a first message, see `say_to`.
+fn press(hub: &Hub, id: u32, keys: &[u8], first: bool, mut right: impl FnMut(&Open) -> bool) -> Result<(), &'static str> {
+    let (began, mut good) = (Instant::now(), false);
+    loop {
+        let asks = hub.asks(id);
+        let pressed = hub.with_terminal(id, |open| {
+            if asks(open) || first && hub.ends(open) {
+                return Err("unsent");
+            }
+            let last = std::mem::replace(&mut good, right(open));
+            if last && good {
+                open.pty.write(keys).map_err(|_| "gone")?;
+            }
+            Ok(last && good)
+        })??;
+        if pressed {
+            return Ok(());
+        }
+        if began.elapsed() >= SHOWS_TEXT {
+            return Err("unsent");
         }
         std::thread::sleep(LOOK_AT_TEXT);
     }
@@ -1094,9 +1133,16 @@ fn until_seen_twice(mut look: impl FnMut() -> bool) {
 /// Types a message on the input line of the tool in this terminal, and presses Enter there. Not while
 /// the tool asks something, and Enter only when its screen shows exactly this text alone on that line,
 /// and nothing that typing it has opened. `unsent`: the text stands in the terminal, and the user has to
-/// judge. After every other code nothing of it does. `looked`: the board has looked at the sessions just now,
-/// so it need not do it again, unless another message goes first: the agent works on that one then.
-fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static str> {
+/// judge. After every other code nothing of it does.
+///
+/// `first`: this is a first message, which the app sends by itself, and how often it was typed. Nothing is typed then
+/// while the terminal or the app ends. The board has looked at the sessions just now, so it need not do it again, unless
+/// another message goes first: the agent works on that one then.
+///
+/// Besides the text and Enter there is only one key that the app ever presses for a message: the one that takes the app's
+/// own text back, only for a first message, and only while the screen shows exactly that text alone on the input line.
+/// See `take_back`.
+fn say_to(hub: &Hub, id: u32, text: &str, first: Option<&mut u8>) -> Result<(), &'static str> {
     let text = message(text)?;
     let saying = hub.saying(id)?;
     // One that is free is taken at once. Were it only looked at, another message could still come first.
@@ -1111,7 +1157,8 @@ fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static s
         return Err("asking");
     }
     // First this, as it can take a while: nothing may wait between the new drawing and the look before typing.
-    if !looked || waits {
+    let by_itself = first.is_some();
+    if !by_itself || waits {
         hub.look_now(BOARD_LOOKS);
     }
     let drawn = draw_again(hub, id, &text)?;
@@ -1122,6 +1169,9 @@ fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static s
         if asks(open) {
             return Err("asking");
         }
+        if by_itself && hub.ends(open) {
+            return Err("ending");
+        }
         let works = works || lock(&open.terminal.listening).says().is_some_and(|says| says.state == Said::Working);
         let (look, before) = (Instant::now(), open.shows());
         // Also when the same text stands there. Typed once more it would be there twice, and until the
@@ -1131,46 +1181,44 @@ fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static s
         }
         let keys = screen::keys(&text, lock(&open.terminal.listening).pastes())?;
         open.pty.write(&keys).map_err(|_| "gone")?;
+        first.into_iter().for_each(|typed| *typed += 1);
         Ok((look, (!works && !drawn).then_some(before)))
     })??;
-    let (typed, mut good) = (Instant::now(), false);
-    // One look can come in the middle of a drawing, so Enter needs two good ones. The second look, the
-    // question and Enter are one: the terminal is locked for all of them.
-    loop {
-        let asks = hub.asks(id);
-        let sent = hub.with_terminal(id, |open| {
-            if asks(open) {
-                return Err("unsent");
-            }
-            let rows = open.shows();
-            // Nor can anything be told from a new row once the terminal has another size.
-            let now = match before.as_ref().filter(|_| lock(&open.written).compares_with(look)) {
-                Some(before) => screen::enter_sends(before, &rows, &text),
-                None => screen::typed_alone(&rows, &text),
-            };
-            let last = std::mem::replace(&mut good, now);
-            if last && good {
-                open.pty.write(b"\r").map_err(|_| "gone")?;
-            }
-            Ok(last && good)
-        })??;
-        if sent {
-            break;
+    press(hub, id, b"\r", by_itself, |open| {
+        let rows = open.shows();
+        // Nor can anything be told from a new row once the terminal has another size.
+        match before.as_ref().filter(|_| lock(&open.written).compares_with(look)) {
+            Some(before) => screen::enter_sends(before, &rows, &text),
+            None => screen::typed_alone(&rows, &text),
         }
-        if typed.elapsed() >= SHOWS_TEXT {
-            return Err("unsent");
-        }
-        std::thread::sleep(LOOK_AT_TEXT);
-    }
+    })?;
     hub.refresh_now();
     until_taken(hub, id, &text);
     Ok(())
 }
 
+/// Takes a first message back that `say_to` has typed and could not send. Without it one can see what has come onto the
+/// screen since: a list that the text has opened is gone then, and a row of the tool's own is still there. The key goes
+/// only where Enter could go, so not into a question, and only while exactly this text stands alone on the input line:
+/// nothing that the user has typed is lost. Tells whether the text is gone.
+fn take_back(hub: &Hub, id: u32, text: &str) -> bool {
+    const KEY: &str = "\x7f";
+    let (Ok(text), Ok(saying)) = (message(text), hub.saying(id)) else { return false };
+    let phone = lock(&saying);
+    if phone.is_some_and(|since| since.elapsed() < PHONE_DECIDES) {
+        return false; // its command may have been typed behind the text, and not show yet
+    }
+    // `screen::keys` types a space behind it.
+    let keys = KEY.repeat(text.chars().count() + 1);
+    press(hub, id, keys.as_bytes(), true, |open| screen::typed_alone(&open.shows(), &text)).is_ok() && until_taken(hub, id, &text)
+}
+
 /// Sends the first messages whose agents wait for the user now, once their screens stand still: see `STANDS_STILL`.
 /// One that did not wait in all this time may be at a question of its own, or at a sign-in, and nothing is ever typed
-/// blind. While something else stands in the way it is tried again: the user may answer a question or close a list. Only right
-/// after a look of the board, and that must not lead to another look: it would try it again at once.
+/// blind: not the text, not Enter, and not the key that takes the text back, see `take_back`. While something else stands
+/// in the way it is tried again: the user may answer a question or close a list. Nothing is typed once the user has said
+/// that the terminal or the app may end. Only right after a look of the board, and that must not lead to another look: it
+/// would try it again at once.
 fn say_first<R: Runtime>(app: &AppHandle<R>) {
     #[derive(Clone, Serialize)]
     struct Unsent {
@@ -1185,6 +1233,9 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
     for id in waiting {
         let idle = hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Idle);
         let first = lock(&hub.terminals).open.get_mut(&id).and_then(|open| {
+            if hub.ends(open) {
+                return None; // it keeps it: a new version may still not come
+            }
             let first = open.first.as_mut()?;
             first.idle = idle.then(|| first.idle.unwrap_or_else(Instant::now));
             let still = || now_ms() - lock(&open.written).wrote >= STANDS_STILL;
@@ -1193,13 +1244,22 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
             // For the log: the terminal can be gone when it is known how this ends.
             Some((first, open.tool.clone(), open.folder.to_string_lossy().into_owned()))
         });
-        let (Some((first, tool, folder)), app) = (first, app.clone()) else { continue };
+        let (Some((mut first, tool, folder)), app) = (first, app.clone()) else { continue };
         std::thread::spawn(move || {
-            let hub = app.state::<Hub>();
-            let Err(why) = (if idle { say_to(&hub, id, &first.text, true) } else { Err("notIdle") }) else { return };
-            if matches!(why, "asking" | "taken" | "noLine") && first.since.elapsed() < FIRST_WAITS {
+            let (hub, before) = (app.state::<Hub>(), first.typed);
+            let Err(why) = (if idle { say_to(&hub, id, &first.text, Some(&mut first.typed)) } else { Err("notIdle") }) else { return };
+            let waits = first.since.elapsed() < FIRST_WAITS;
+            let again = match why {
+                "ending" => true,
+                "asking" | "taken" | "noLine" => waits,
+                // Not what stood there before: the same words can be the user's own.
+                "unsent" => waits && (before + 1..TYPED_MOST).contains(&first.typed) && take_back(&hub, id, &first.text),
+                _ => false,
+            };
+            if again {
                 if let Some(open) = lock(&hub.terminals).open.get_mut(&id) {
-                    open.first = Some(first);
+                    // What stood in the way has changed the screen, or will.
+                    open.first = Some(First { idle: None, ..first });
                     return;
                 }
             }
