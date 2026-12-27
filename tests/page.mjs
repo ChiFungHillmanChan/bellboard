@@ -1046,7 +1046,7 @@ try {
     const names = [`shop · ${one}`, `shop · ${other}`, "api · Claude Code", "api · Codex", "docs"];
     assert.deepEqual(questions, names.map((name) => [`Close "${name}"?`, `Close ${name}`]));
     // The message as well, and one that works counts too: the user sees it on the board.
-    await run(`idles[1].seen.status = "busy"; board(); replies.stop = () => Promise.reject("notInstalled"); await wait(50); $$("#idle-list .pref")[0].control.click()`);
+    await run(`idles[1].seen.status = "busy"; board(); replies.stop = () => Promise.reject("notInstalled"); await wait(250); $$("#idle-list .pref")[0].control.click()`);
     await click("#confirm-yes");
     await until(async () => assert.equal(await run(`return $$("#notice")[0].textContent`), `shop · ${one}: This tool was not found on this computer.`));
     // A long folder has room in the line and in the question.
@@ -3348,7 +3348,12 @@ try {
     await resize(1280);
     await run(`$$(".row .name")[0].click()`);
     await at("idle-word-beside", "", [[1280, 820], [900, 600]]);
-    await run(`$$("#side-close")[0].click(); rest(); on["settings-asked"]({ payload: "automation" })`);
+    // With a word in the search, in the windows where there is little room for it.
+    await run(`openedByApp(99); window.crowd = (count) => { rest(...Array.from({ length: count }, (_, i) => ["agent " + (i + 1), 95 - i, 510])); board({ ...busy, terminal: 99 }, { id: "write the notes" }); $$("#search")[0].value = "${lang === "zh" ? "登入頁" : "login"}"; };
+      crowd(0); await wait(50); $$(".row .name").find((n) => n.textContent === "new checkout").click()`);
+    for (const [name, count] of [["none", 0], ["one", 1], ["24", 24]]) await at(`idle-word-beside-${name}`, `crowd(${count})`, [[1280, 820], [1240, 820], [900, 600], [861, 600]]);
+    await resize(1280);
+    await run(`$$("#search")[0].value = ""; $$("#side-close")[0].click(); rest(); on["settings-asked"]({ payload: "automation" })`);
     await at("automation-none", top);
     await run(`rest(one); did(entries.slice(0, 1))`);
     await at("automation-one", top);
@@ -3356,15 +3361,21 @@ try {
     await at("automation-many", top);
     await at("automation-many-end", end);
     await at("automation-log", `$$("#did")[0].scrollIntoView()`);
-    await run(`rest(...some); did(entries.slice(0, 4))`);
+    await run(`rest(...["shop", "old/shop", "projects/2026/spring/shop"].map((folder, i) => ["shop " + i, 95 - i, 510, { name: "", cwd: "/h/" + folder }]))`);
+    await at("automation-same", top);
+    await run(`$$("#idle-list button")[2].click()`);
+    await at("idle-close-same");
+    await run(`$$("#confirm")[0].close(); await wait(250); rest(...some); did(entries.slice(0, 4))`);
     await at("automation-some", top);
     for (const i of [0, 1]) {
       await run(`$$("#idle-list button")[${i}].click()`);
       await at(i ? "idle-close-command" : "idle-close");
-      await run(`$$("#confirm button[value='']")[0].click()`);
+      // The next question waits until the page has heard the end of this one.
+      await run(`$$("#confirm button[value='']")[0].click(); await wait(250)`);
     }
     await run(`replies.stop = () => Promise.reject("notInstalled"); $$("#idle-list button")[0].click(); await wait(50); $$("#confirm-yes")[0].click()`);
     await at("idle-close-failed", top);
+    assert.ok(await run(`return $$("#notice")[0].checkVisibility()`), "the message is in the picture");
     await run(`$$("#settings-done")[0].click(); $$(".row .name")[0].click(); on["settings-asked"]({ payload: "automation" })`);
     await at("automation-beside", top, [[1280, 820], [900, 600]]);
   });
