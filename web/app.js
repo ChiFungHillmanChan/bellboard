@@ -1072,10 +1072,10 @@ async function start(line = null) {
       } else {
         began(id, first);
         // Who has closed the dialog may be writing to the agent on the screen by now. That one stays there and keeps the
-        // keys, and the new one is a tab beside it.
+        // keys, and the new one is a tab beside it. Nor does its terminal take them from a button that they have gone to.
         if (shows && (there || !waits || !side.isOpen())) {
           closeSettings();
-          side.open(null, id);
+          side.open(null, id, there || !waits);
         }
         render();
       }

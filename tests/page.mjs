@@ -1766,6 +1766,39 @@ try {
     await run(`localStorage.clear()`);
   });
 
+  await scene("a terminal that opens by itself once the dialog is closed takes the keys from nothing that has them", async () => {
+    // Enter or a space can be the answer to what its tool asks first.
+    await run(`${full}openedByApp(1); show(0, "npm test"); made = 1; push({ id: "A", since: 1, terminal: 1, ...asks("ta", "Bash", "npm test") }); replies.open_here = () => new Promise((done) => { window.finish = () => done(++made); })`);
+    const space = async () => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: " ", code: "Space", windowsVirtualKeyCode: 32, ...(type === "keyDown" && { text: " " }) }); };
+    for (const [what, begin, has, key] of [
+      ["Allow once", "", ".ask .btn.go", pressEnter],
+      ["the name of a row", "", ".row .name", space],
+      ["a switch in Settings", `on["settings-asked"]({ payload: "automation" })`, "#limit [role=switch]", space],
+    ]) {
+      await run(`calls.length = 0; window.finish = null; ${begin}`);
+      await opens();
+      await run(`await till(() => window.finish)`);
+      await strike("Escape", 27);
+      await until(async () => assert.equal((await foot())[0], false));
+      await run(`$$("${has}")[0].focus(); finish(); await till(() => $$("#side")[0].checkVisibility()); await framed(); await framed()`);
+      await key();
+      assert.deepEqual(await called("terminal_type"), [], what);
+      await run(`$$("#side-close")[0].click()`);
+    }
+    await run(`localStorage.clear()`);
+  });
+
+  await scene("who waits in the dialog has the new agent on the screen and the keys in its terminal, whatever was there before", async () => {
+    await run(`${full}push({ id: "A", job: "a" }); await bring(0); push({ id: "A", terminal: 1 }); replies.open_here = () => new Promise((done) => { window.finish = () => done(++made); })`);
+    await run(`$$(".bar [data-new]")[0].focus()`); // it gets the focus back when the dialog closes, as after a click on it
+    await opens();
+    await run(`await till(() => window.finish); finish(); await till(() => !$$("#new")[0].open)`);
+    await terminalHasKeys();
+    await press("a");
+    assert.deepEqual((await called("terminal_type")).map(({ id, text }) => [id, text]), [[2, "a"]]);
+    await run(`localStorage.clear()`);
+  });
+
   await scene("a click that comes just when the panel opens by itself, or makes room for the board, answers nothing", async () => {
     // The board gets narrower with the panel, and the cards higher: another command can come to where the pointer is.
     await run(`${full}openedByApp(1); openedByApp(2); show(0, "git push --force"); show(1, "npm test"); made = 2;
