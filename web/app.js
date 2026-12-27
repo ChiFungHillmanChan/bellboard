@@ -992,10 +992,9 @@ function unhold() {
 // "input" before what was chosen in it is known here, and would be drawn as it was.
 for (const [kind, ofText] of [["input", true], ["change", false]]) $("new-what").addEventListener(kind, ({ target }) => { if (target.matches("[type=text], textarea") === ofText) unhold(); });
 for (const [id, line] of [["held-anyway", false], ["held-wait", true]]) {
-  // One of them stands where the button was that has brought the question. Neither the second half of a double click
-  // there nor an Enter that is still held down is an answer.
+  // One of them stands where the button was that has brought the question. The second half of a double click there is no
+  // answer.
   $(id).addEventListener("click", ({ detail }) => { if (detail < 2) start(line); });
-  $(id).addEventListener("keydown", (event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); });
 }
 
 /** Opens a terminal here: { id }, or { queued } when the agent waits in the line now, or { full }: nothing has happened,
@@ -1107,6 +1106,19 @@ $("new-form").addEventListener("submit", (event) => {
 document.addEventListener("click", (event) => {
   if (event.target.closest?.("[data-new]")) openNew();
 });
+// One press of Enter does one thing. What had the focus can be gone while the key is still down, and each repeat would do
+// something to what has it now: take one after the other out of the line, say yes to a question, start what a dialog says,
+// or answer what a tool asks in a terminal that has just come up. So a repeat counts only where the key was pressed, as in
+// a terminal or in a text of several lines, and never on a button. This comes before anything else hears of the key.
+let pressed = null;
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  if (!event.repeat) pressed = event.target;
+  else if (event.target !== pressed || event.target.closest?.("button")) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}, true);
 document.addEventListener("keydown", (event) => {
   if (document.querySelector("dialog[open]")) return; // it comes first
   if (event.key === "Escape" && settingsOpen()) leaveSettings();

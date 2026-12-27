@@ -1890,6 +1890,13 @@ try {
       await pressEnter();
       await shows(whoWaits, ["/w/c"], "one press more, one more of them");
     }
+    // Also while the app takes its time, and the same button is still there.
+    await run(`waits(["/w/a"], ["/w/b"]); calls.length = 0; replies.queue_start = () => new Promise(() => {})`);
+    await shows(whoWaits, ["/w/a", "/w/b"]);
+    await run(`$$("#queue button")[0].focus()`);
+    await pressEnter();
+    for (let n = 0; n < 4; n++) await pressEnter({ autoRepeat: true });
+    assert.equal((await called("queue_start")).length, 1);
     // Nor does it say yes to the question that it has brought.
     await run(`waits(["/w/a", { first: "go on" }], ["/w/b"]); calls.length = 0`);
     await shows(whoWaits, ["/w/a", "/w/b"]);
@@ -1905,6 +1912,67 @@ try {
     await run(`$$("#idle-list button")[0].focus()`);
     for (let n = 0; n < 3; n++) await pressEnter({ autoRepeat: true });
     assert.equal(await run(`return $$("dialog[open]").length`), 0, "a key that came down somewhere else");
+  });
+
+  await scene("Enter that is held down opens no dialog when the last one of the line has gone, and starts nothing in it", async () => {
+    await run(`${full}localStorage.setItem("folders", '["/w/other"]'); push({ id: "A" })`);
+    /** The focus goes to "New agent" in the bar, with the key still down. */
+    const goesOn = async (why, lines) => {
+      await shows(() => run(`return document.activeElement.matches(".bar [data-new]")`), true, why);
+      for (let n = 0; n < 3; n++) await pressEnter({ autoRepeat: true });
+      assert.deepEqual([(await foot())[0], await answers()], [false, lines], why);
+    };
+    for (const [i, command] of ["queue_start", "queue_remove"].entries()) {
+      await run(`waits(["/w/a"]); replies.${command} = async () => news({ held: null, queue: [] })`);
+      await shows(whoWaits, ["/w/a"]);
+      await run(`$$("#queue button")[${i}].focus()`);
+      await pressEnter();
+      await goesOn(command, []);
+    }
+    await run(`holds("most")`);
+    await opens();
+    await shows(foot, heldFor(over));
+    await pressEnter();
+    await goesOn("Wait in line", [null, true]);
+    // A press of its own opens the dialog, and starts nothing in it while it is held.
+    await pressEnter();
+    await shows(foot, [true, "", ["Cancel", "Open Claude Code"], "folder"]);
+    for (let n = 0; n < 3; n++) await pressEnter({ autoRepeat: true });
+    assert.deepEqual([await answers(), await run(`return $$("#folder")[0].value`)], [[null, true], "/w/shop"], "there is a folder, so it could have started");
+    await pressEnter();
+    await shows(foot, heldFor(over), "one press more");
+    await run(`localStorage.clear()`);
+  });
+
+  await scene("Enter that is held down while a terminal opens is not typed into it", async () => {
+    // Its tool can begin with a question, and would take that for the answer.
+    await run(`${full}settings.mostWorking = 0; push({ id: "A" })`);
+    const typed = async () => (await called("terminal_type")).map(({ text }) => text);
+    const dialog = `$$(".bar [data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"`;
+    for (const [what, begin] of [
+      ["Open", () => run(`${dialog}; $$("#new-start")[0].focus()`)],
+      ["Enter in the field for the folder", () => run(`${dialog}; $$("#folder")[0].focus()`)],
+      ["Start anyway", async () => {
+        await run(`holds("most"); settings.mostWorking = 3; push({ id: "A" })`);
+        await opens();
+        await shows(foot, heldFor(over));
+        await run(`$$("#held-anyway")[0].focus()`);
+      }],
+    ]) {
+      await run(`calls.length = 0`);
+      await begin();
+      await pressEnter();
+      await terminalHasKeys();
+      for (let n = 0; n < 3; n++) await pressEnter({ autoRepeat: true });
+      assert.deepEqual(await typed(), [], `${what}: it was pressed for something else`);
+      // Every other key is the terminal's, and so is an Enter that is pressed there.
+      for (let n = 0; n < 2; n++) await send("Input.dispatchKeyEvent", { type: "keyDown", text: "j", key: "j", windowsVirtualKeyCode: 74, autoRepeat: true });
+      await pressEnter();
+      for (let n = 0; n < 2; n++) await pressEnter({ autoRepeat: true });
+      await shows(typed, ["j", "j", "\r", "\r", "\r"], what);
+      await run(`$$("#side-close")[0].click()`);
+    }
+    await run(`localStorage.clear()`);
   });
 
   await scene("the line works with the keyboard, and who goes through it goes on from the next one", async () => {
