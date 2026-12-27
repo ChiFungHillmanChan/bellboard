@@ -1068,6 +1068,36 @@ try {
     await leave();
   });
 
+  await scene("before an agent is forced to end the page says that what it started may go on", async () => {
+    await run(`${resting} openedByApp(1, "shell"); openedByApp(2, "shell"); rest(["with", 90, 900, { runs: ["next-server"] }], ["without", 80, 640]); board({ id: "other", job: "x" });
+      replies.stop = () => Promise.reject("stillRunning"); ${automation}`);
+    const question = (title) => until(async () => assert.deepEqual(await run(`return [$$("#confirm")[0].open, $$("#confirm-h")[0].textContent]`), [true, title]));
+    const second = () => run(`return $$("#confirm-text")[0].textContent`);
+    const leave = () => run(`window.left = new Promise((done) => $$("#confirm")[0].addEventListener("close", done, { once: true })); $$('#confirm button[value=""]')[0].click(); await left`);
+    const plainly = "It did not end by itself within 6 seconds. Force it to end? Unsaved work can be lost.";
+    const more = `${plainly} What it started may go on running.`;
+    for (const [lang, close, still, name, text] of [["en", 'Close "with"?', "It does not respond", "with", more], ["en", 'Close "without"?', "It does not respond", "without", plainly],
+      ["zh", "關閉「with」？", "它沒有回應", "with", "它在 6 秒內沒有自行結束。要強制結束嗎？未儲存的工作可能會失去。它開始的程式可能會繼續執行。"]]) {
+      await run(`settings.lang = "${lang}"; board({ id: "other", job: "x" })`);
+      await until(async () => assert.ok(await run(`const one = $$("#idle-list .pref").find((n) => n.querySelector("b").textContent === "${name}"); one?.control.click(); return Boolean(one)`)));
+      await question(close);
+      await click("#confirm-yes");
+      await question(still);
+      assert.equal(await second(), text, `${name}, ${lang}`);
+      await leave();
+    }
+    // The same agent, with Stop on the board. Of one that is not idle for long the app does not know what it runs.
+    await run(`settings.lang = "en"; board({ id: "other", job: "x" }); $$("#settings-done")[0].click()`);
+    for (const [name, text] of [["with", more], ["other", plainly]]) {
+      await until(async () => assert.ok(await run(`const one = $$(".row").find((n) => n.querySelector(".name").textContent === "${name}"); one?.querySelector(".end").click(); return Boolean(one)`)));
+      await question(`Stop "${name}"?`);
+      await click("#confirm-yes");
+      await question("It does not respond");
+      assert.equal(await second(), text, `${name}, from the board`);
+      await leave();
+    }
+  });
+
   await scene("of two idle agents with the same name the list and the question say which is which", async () => {
     const x = "/h/<img src=x onerror=window.hacked=1>/shop";
     await run(`${resting} for (let id = 1; id <= 5; id++) openedByApp(id);
@@ -3410,6 +3440,10 @@ try {
       // The next question waits until the page has heard the end of this one.
       await run(`$$("#confirm button[value='']")[0].click(); await wait(250)`);
     }
+    // One that runs something does not end by itself.
+    await run(`replies.stop = () => Promise.reject("stillRunning"); $$("#idle-list button")[1].click(); await wait(50); $$("#confirm-yes")[0].click()`);
+    await at("idle-close-force");
+    await run(`$$("#confirm button[value='']")[0].click(); await wait(250)`);
     await run(`replies.stop = () => Promise.reject("notInstalled"); $$("#idle-list button")[0].click(); await wait(50); $$("#confirm-yes")[0].click()`);
     await at("idle-close-failed", top);
     assert.ok(await run(`return $$("#notice")[0].checkVisibility()`), "the message is in the picture");

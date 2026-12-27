@@ -98,13 +98,16 @@ async function stop(s) {
 
 /** Ends an agent, one that does not end by itself only after another yes. Answers whether it was ended. */
 async function end(what, failed) {
+  // A tool that ends by itself usually ends what it has started too. One that is forced to end cannot. The app knows
+  // only of those that are idle for long what they run.
+  const runs = Boolean(auto.idle.find(({ key }) => key === what.key)?.runs.length);
   const run = (force) => invoke("stop", { ...what, force }).then(() => true);
   const not = (error) => { failed(error); return false; };
   try {
     return await run(false);
   } catch (error) {
     if (error !== "stillRunning") return not(error);
-    if (!(await confirmed({ title: t("confirm.forceH"), text: t("confirm.force"), yes: t("confirm.forceYes") }))) return false;
+    if (!(await confirmed({ title: t("confirm.forceH"), text: t("confirm.force", runs), yes: t("confirm.forceYes") }))) return false;
     return run(true).catch(not);
   }
 }
