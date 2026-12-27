@@ -2813,6 +2813,42 @@ try {
     }
     await send("Emulation.setUserAgentOverride", { userAgent: "" });
   });
+
+  // What depends on how many tools this computer has.
+  if (shots) for (const lang of ["en", "zh"]) for (const look of ["light", "dark"]) await scene(`pictures of the tools: ${lang}, ${look}`, async () => {
+    const [r, g, b] = look === "dark" ? [43, 43, 46] : [236, 236, 238];
+    await send("Emulation.setDefaultBackgroundColorOverride", { color: { r, g, b, a: 1 } });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: look }] });
+    await run(`localStorage.setItem("folders", JSON.stringify(["shop", "notes", "the-website", "bookkeeping", "photos", "old-shop"].map((name) => "/h/projects/" + name))); localStorage.setItem("tool", "claude"); window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`)));
+    await run(`settings.lang = "${lang}"; madeAccounts = [{ id: "claude", tool: "claude", name: "", email: "me@example.com", plan: "Max", limits: [], chosen: true, signedIn: true, at: 1 }];
+      window.have = (ids) => { paths = Object.fromEntries(ids.map((id) => [id, "/h/.local/bin/" + id])); push({ id: "fix the login page" }, { id: "write the notes" }); }`);
+    const all = table.map(([id]) => id);
+    const at = async (name, before = async () => {}) => {
+      for (const [width, height] of [[1280, 820], [1000, 600], [560, 420]]) {
+        await resize(width, height);
+        await before();
+        await run(`await wait(250)`);
+        writeFileSync(join(shots, `${name}-${width}-${lang}-${look}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+      }
+    };
+    await run(`have([]); on["settings-asked"]({ payload: "agents" })`);
+    for (const [name, ids] of [["none", []], ["two", all.slice(0, 2)], ["all", all]]) {
+      await run(`have(${JSON.stringify(ids)})`);
+      await at(`tools-${name}`, () => run(`$$("#settings-body")[0].scrollTop = 0`));
+      await at(`tools-${name}-end`, () => run(`$$("#settings-body")[0].scrollTop = 1e4`));
+    }
+    await run(`$$("#settings-done")[0].click()`);
+    for (const [name, ids] of [["few", all.slice(0, 2)], ["many", all.slice(0, 9)]]) for (const on of [true, false]) {
+      await run(`settings.phoneNew = ${on}; have(${JSON.stringify(ids)}); $$("[data-new]")[0].click()`);
+      await at(`new-${name}-${on ? "phone" : "plain"}`);
+      await run(`$$("#outside")[0].click()`);
+      if (on) await at(`new-${name}-outside`);
+      await run(`$$("#outside")[0].click(); $$("#new-cancel")[0].click()`);
+    }
+    await run(`localStorage.removeItem("folders")`);
+  });
 } catch (error) {
   failed = error;
 }
