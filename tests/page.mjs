@@ -1135,7 +1135,7 @@ try {
     assert.equal(await run(`return $$("#idle-list p b, #confirm b").length`), 0, "a name is never HTML");
     await run(`settings.lang = "zh"; board()`);
     await shows(lines, [["900_MB"], ["900_MB", "仍在執行 next-server"], ["900_MB", "仍在執行 node、git_+1"], ["仍在執行 node、git_+3"], ["900_MB", `仍在執行 ${long}、<b>x</b>`]]);
-    assert.equal(await asks("five", "關閉「five」？"), "對話會保留，可以在「以前的對話」繼續。它開始的程式仍在執行：node、git、tail 和另外 2 個。關閉後通常會一併結束。");
+    assert.equal(await asks("five", "關閉「five」？"), "對話會保留，可以在「以前的對話」繼續。它啟動的程式仍在執行：node、git、tail 和另外 2 個。關閉後通常會一併結束。");
     await decide(false);
   });
 
@@ -1145,7 +1145,7 @@ try {
     const plainly = "It did not end by itself within 6 seconds. Force it to end? Unsaved work can be lost.";
     const more = `${plainly} What it started may go on running.`;
     for (const [lang, close, still, name, text] of [["en", 'Close "with"?', "It does not respond", "with", more], ["en", 'Close "without"?', "It does not respond", "without", plainly],
-      ["zh", "關閉「with」？", "它沒有回應", "with", "它在 6 秒內沒有自行結束。要強制結束嗎？未儲存的工作可能會失去。它開始的程式可能會繼續執行。"]]) {
+      ["zh", "關閉「with」？", "它沒有回應", "with", "它在 6 秒內沒有自行結束。要強制結束嗎？未儲存的工作可能會失去。它啟動的程式可能會繼續執行。"]]) {
       await run(`settings.lang = "${lang}"; board({ id: "other", job: "x" })`);
       await closeOf(name);
       await question(close);

@@ -56,7 +56,7 @@ export const TEXT = {
       shutH: (name) => `關閉「${name}」？`,
       shut: "仍在這個 Terminal 裏執行的程式會一併結束。",
       forceH: "它沒有回應",
-      force: (runs) => `它在 6 秒內沒有自行結束。要強制結束嗎？未儲存的工作可能會失去。${runs ? "它開始的程式可能會繼續執行。" : ""}`,
+      force: (runs) => `它在 6 秒內沒有自行結束。要強制結束嗎？未儲存的工作可能會失去。${runs ? "它啟動的程式可能會繼續執行。" : ""}`,
       forceYes: "強制結束",
       removeH: (name) => `從清單移走「${name}」？`,
       remove: "它的程序早已結束。這會執行 claude rm：對話會保留；如果 Claude 為它建立過 worktree，會一併刪除。worktree 內仍有未推送的工作時，Claude 會拒絕。",
@@ -156,7 +156,7 @@ export const TEXT = {
       sum: (n, memory) => [`${n} 個閒置`, memory].filter(Boolean).join("，"),
       open: "在這個視窗內閒置了 10 分鐘或以上的 agent。按一下便可在設定查看。",
       runs: (more, ...names) => `仍在執行 ${names.join("、")}${more ? `\u00a0+${more}` : ""}`,
-      closing: (past, more, ...names) => `${past ? "對話會保留，可以在「以前的對話」繼續。" : "「以前的對話」沒有這個工具的對話，但工具本身可能有保留。"}${names.length ? `它開始的程式仍在執行：${names.join("、")}${more ? ` 和另外 ${more} 個` : ""}。關閉後通常會一併結束。` : ""}`,
+      closing: (past, more, ...names) => `${past ? "對話會保留，可以在「以前的對話」繼續。" : "「以前的對話」沒有這個工具的對話，但工具本身可能有保留。"}${names.length ? `它啟動的程式仍在執行：${names.join("、")}${more ? ` 和另外 ${more} 個` : ""}。關閉後通常會一併結束。` : ""}`,
     },
     did: {
       h: "Bellboard 自行做過的事",
