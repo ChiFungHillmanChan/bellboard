@@ -2,6 +2,7 @@
 //! with their makers' own programs. It only reads their files, and never uses the network itself.
 
 pub mod accounts;
+pub mod activity;
 pub mod antigravity;
 pub mod asks;
 pub mod attention;
