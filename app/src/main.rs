@@ -92,6 +92,12 @@ const DRAW_AGAIN_AFTER: Duration = Duration::from_secs(10);
 const PHONE_DECIDES: Duration = Duration::from_secs(6);
 /// For a new agent to wait for its first message. The user may have to trust the folder before.
 const FIRST_WAITS: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 90 });
+/// A tool draws more by itself a moment after its first prompt, such as a notice or its status line. A message that is
+/// typed in between is not sent, as those rows could be a list that it has opened. So the first one waits until the tool
+/// has written nothing for this long, in milliseconds, but not longer than `STILL_LONGEST` while the agent is idle: there
+/// are screens that never stand still.
+const STANDS_STILL: i64 = 1_000;
+const STILL_LONGEST: Duration = Duration::from_secs(if cfg!(test) { 4 } else { 15 });
 
 /// For the last output of a program that has ended to be read.
 const LAST_ARRIVES: Duration = Duration::from_secs(2);
@@ -152,6 +158,8 @@ struct Written {
     screen: Screen,
     queries: Queries,
     page: Option<Page>,
+    /// When its last piece came, in milliseconds since 1970: the time that its reader takes for the listener anyway.
+    wrote: i64,
     /// When the terminal last got another size. The tool draws its screen again then.
     sized: Option<Instant>,
     /// It is being closed. Its reader waits for no page any more: a program has to get rid of its output before
@@ -165,7 +173,7 @@ struct Written {
 
 impl Written {
     fn new(screen: Screen, page: Option<Page>) -> Self {
-        Written { scroll: Scroll::default(), screen, queries: Queries::default(), page, sized: None, closing: false, missed: false, go: Arc::default() }
+        Written { scroll: Scroll::default(), screen, queries: Queries::default(), page, wrote: 0, sized: None, closing: false, missed: false, go: Arc::default() }
     }
 
     /// From now on this page shows it, and first gets all that is kept.
@@ -193,9 +201,10 @@ impl Written {
         }
     }
 
-    /// Takes in a piece of the output. Returns what the app answers to it: nothing while a page is there,
-    /// as the page's own terminal does.
-    fn take(&mut self, bytes: &[u8]) -> Vec<u8> {
+    /// Takes in a piece of the output, which came `now`. Returns what the app answers to it: nothing while a page is
+    /// there, as the page's own terminal does.
+    fn take(&mut self, bytes: &[u8], now: i64) -> Vec<u8> {
+        self.wrote = now;
         let (asked, mut answers, mut fed) = (self.queries.hear(bytes), vec![], 0);
         self.scroll.push(bytes);
         if let Some(page) = &mut self.page {
@@ -274,6 +283,8 @@ struct Open {
 struct First {
     text: String,
     since: Instant,
+    /// Since when the agent has been idle, as long as it is.
+    idle: Option<Instant>,
 }
 
 /// Every terminal of this app has a number, and none is given twice.
@@ -683,16 +694,16 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let (reads, read) = channel::<()>();
     let on_output = Box::new(move |bytes: &[u8], reply: &dyn Fn(Vec<u8>)| {
         let _ = &reads; // its reader has this, and drops it when there is nothing more to read
-        let mut listener = lock(&listener);
+        let (mut listener, now) = (lock(&listener), now_ms());
         let before = listener.says();
-        let mut answer = listener.hear(bytes, now_ms());
+        let mut answer = listener.hear(bytes, now);
         let changed = listener.says() != before;
         // A shell can ring with each key. While no agent runs there the board has nothing to show of it, but
         // one may just have been started.
         let shown = !plain || listener.has_agent();
         drop(listener);
         let mut written = lock(&writes);
-        answer.extend(written.take(bytes));
+        answer.extend(written.take(bytes, now));
         let behind = written.page.as_ref().is_some_and(|page| page.behind.is_some());
         drop(written);
         reply(answer);
@@ -741,7 +752,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     });
     let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
     let terminal = Terminal { id, pid: pty.pid, account: account.as_ref().map(|account| account.name.clone()), key, listening, plain: plain.then(|| folder.clone()) };
-    let first = first.map(|text| First { text, since: Instant::now() });
+    let first = first.map(|text| First { text, since: Instant::now(), idle: None });
     // Never a plain terminal: what the user's shell shows is nobody else's, and goes into no log.
     let unseen = by_itself && !plain;
     let open = Open { pty, terminal, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None, since: Instant::now(), by, unseen };
@@ -1156,9 +1167,9 @@ fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static s
     Ok(())
 }
 
-/// Sends the first messages whose agents wait for the user now. One that did not wait in all this time
-/// may be at a question of its own, or at a sign-in, and nothing is ever typed blind. While something
-/// else stands in the way it is tried again: the user may answer a question or close a list. Only right
+/// Sends the first messages whose agents wait for the user now, once their screens stand still: see `STANDS_STILL`.
+/// One that did not wait in all this time may be at a question of its own, or at a sign-in, and nothing is ever typed
+/// blind. While something else stands in the way it is tried again: the user may answer a question or close a list. Only right
 /// after a look of the board, and that must not lead to another look: it would try it again at once.
 fn say_first<R: Runtime>(app: &AppHandle<R>) {
     #[derive(Clone, Serialize)]
@@ -1174,7 +1185,11 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
     for id in waiting {
         let idle = hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Idle);
         let first = lock(&hub.terminals).open.get_mut(&id).and_then(|open| {
-            let first = open.first.take_if(|first| idle || first.since.elapsed() >= FIRST_WAITS)?;
+            let first = open.first.as_mut()?;
+            first.idle = idle.then(|| first.idle.unwrap_or_else(Instant::now));
+            let still = || now_ms() - lock(&open.written).wrote >= STANDS_STILL;
+            let ready = first.idle.is_some_and(|since| still() || since.elapsed() >= STILL_LONGEST);
+            let first = open.first.take_if(|first| ready || first.since.elapsed() >= FIRST_WAITS)?;
             // For the log: the terminal can be gone when it is known how this ends.
             Some((first, open.tool.clone(), open.folder.to_string_lossy().into_owned()))
         });

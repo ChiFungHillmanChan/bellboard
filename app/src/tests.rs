@@ -66,7 +66,7 @@ while read -r word; do echo "<$word>"; done
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 stty -icanon -echo -icrnl
-esc=$(printf '\033') enter=$(printf '\r') typed= line= above= below= polls= again= output=
+esc=$(printf '\033') enter=$(printf '\r') typed= line= above= below= polls= again= output= late=
 says() {
 	case "$0" in
 	*codex) printf '\033]7501;state=%s:app=codex\033\\' "$1" ;;
@@ -82,13 +82,16 @@ draw() {
 		size=$(stty size) i=$((${size% *} - 10))
 		while [ $i -gt 0 ]; do printf '  %.*s\r\n' $i xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx; i=$((i - 1)); done ;;
 	esac
+	[ -n "$late" ] && printf '  a word from a plugin\r\n\r\n'
 	[ -n "$above" ] && printf '  %s\r\n\r\n' "$above"
 	case "$0" in
 	*codex) printf '\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line" ;;
 	*) printf '────────\r\n\033[1m> \033[0m%s\r\n────────\r\n  ? for help' "$line" ;;
 	esac
+	[ -n "$late" ] && printf '\r\n  a line of its status'
 	[ -n "$below" ] && printf '\r\n  %s' "$below"
 }
+greet() { draw; says idle; sleep 0.3; late=1; draw; } # two rows come by themselves after the first prompt
 redraw() { # never in the trap itself: the shell can run that inside of $(...), and then the text has the drawing in it
 	case "$PWD" in
 	*/pauses) trap '' WINCH; again=; sleep 0.7; printf '\033[2J\033[H> before\r\n'; sleep 0.5 ;;
@@ -112,6 +115,9 @@ case "$PWD" in
 	[ -n "$line" ] && printf '\033[%s;1H\033[2m>\033[0m' "$row"
 	printf '\033[%s;%sH' "$row" $((3 + ${#line})); says idle ;;
 */asks) ask; says blocked ;;
+*/greets) printf '\033[?2004h'; greet ;;
+*/trusts) printf '\033[?2004h'; draw; says idle; sleep 0.3; ask; says blocked; file go; greet ;;
+*/spins) polls=1; stty min 0 time 1; printf '\033[?2004h'; draw; says idle ;; # it never stops writing: see below
 */plain) draw; says idle ;;
 */redraws | */pauses) # its screen again when the size changes: for that it must not wait for a key. The second
 	# does it once and slowly: its first row comes late, and the others later still
@@ -125,7 +131,7 @@ esac
 case "$PWD" in */later) file go; printf 'idle now: ' >> keys; says idle ;; esac
 while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${piece%x} && [ -n "$piece$polls" ]; do
 	[ -n "$again" ] && redraw
-	[ -n "$piece" ] || { case "$PWD" in */works*) draw ;; esac; continue; }
+	[ -n "$piece" ] || { case "$PWD" in */works*) draw ;; */spins) printf '\033]0;a title\007' ;; esac; continue; }
 	typed=$typed$piece
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
 	line=$(printf '%s' "${typed%"$enter"}" | sed "s/$esc\[20[01]~//g")
@@ -1936,7 +1942,7 @@ fn the_first_message_waits_until_the_agent_does() {
     // of them.
     let [newer, opens] = ["newer", "opens"].map(|name| new("codex", name, "3 tests"));
     opens.key(Lamp::Idle);
-    std::thread::sleep(Duration::from_secs(1)); // for it to be tried
+    std::thread::sleep(Duration::from_secs(3)); // for its screen to stand still, and for the message to be tried
     assert_eq!(opens.file("keys"), "");
     fs::write(opens.folder.join("go"), "").unwrap();
     until("it is sent after all", || (opens.file("sent") == "3 tests\n").then_some(()));
@@ -1956,6 +1962,44 @@ fn the_first_message_waits_until_the_agent_does() {
     let id = open(" \n").unwrap().as_u64().unwrap() as u32;
     assert!(lock(&hub.terminals).open[&id].first.is_none(), "an empty box is no message");
     assert!(unsent.try_recv().is_err());
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// A new tool says that it is idle with its first prompt, and draws more by itself a moment later. A text that is typed in
+/// between stands there with new rows around it, and nobody can tell those from a list that the text has opened.
+#[test]
+fn a_first_message_waits_until_the_screen_of_the_tool_stands_still() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let new = |tool: &str, name: &str| (Instant::now(), Agent::new(&window, &place, tool, name, Some("hello")));
+    let log = || call(&window, "activity", json!({})).unwrap();
+    let sent = |(began, agent): &(Instant, Agent)| {
+        until("it is sent", || {
+            assert_eq!(log(), json!([]), "and it showed {:#?}", shows(&hub, agent.id));
+            (agent.file("sent") == "hello\n").then_some(())
+        });
+        let time = began.elapsed();
+        println!("{} got its message after {time:?}", agent.folder.strip_prefix(&place.base).unwrap().display());
+        assert_eq!(agent.file("keys"), "\x1b[200~hello \x1b[201~\r", "typed once");
+        time
+    };
+    // One after the other, so that nothing but its own word makes the board look at it.
+    for tool in ["claude", "codex"] {
+        sent(&new(tool, "greets"));
+    }
+
+    // What it asks can take longer than the app waits for the screen of one that is idle, and it draws again after that.
+    let trusts = new("codex", "trusts");
+    trusts.1.key(Lamp::Waiting);
+    std::thread::sleep(STILL_LONGEST + Duration::from_secs(1));
+    assert_eq!(trusts.1.file("keys"), "", "never while it asks");
+    fs::write(trusts.1.folder.join("go"), "").unwrap();
+    sent(&trusts);
+
+    // One that never stops writing is no reason to say nothing to it at all.
+    let time = sent(&new("codex", "spins"));
+    assert!((STILL_LONGEST..FIRST_WAITS).contains(&time), "{time:?}");
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
@@ -2578,7 +2622,9 @@ fn a_first_message_behind_another_one_is_sent_to_an_agent_that_works_by_then() {
     let looked = || lock(&hub.latest).1.filter(|beat| beat.every_ms == 5000).map(|beat| beat.at);
     let before = looked();
     until("the board looks", || looked().filter(|at| Some(*at) != before));
-    lock(&hub.terminals).open.get_mut(&agent.id).unwrap().first = Some(First { text: "first".into(), since: Instant::now() });
+    // It has been idle for long enough: whether its screen stands still is another matter.
+    let idle = Instant::now().checked_sub(STILL_LONGEST);
+    lock(&hub.terminals).open.get_mut(&agent.id).unwrap().first = Some(First { text: "first".into(), since: Instant::now(), idle });
     assert_eq!(agent.say(&key, "mine"), Ok(Value::Null));
     until("both are sent", || (agent.file("sent").lines().count() == 2).then_some(()));
     assert_eq!(agent.file("sent"), "mine\nfirst\n");
