@@ -37,6 +37,16 @@ const sessions = () => state?.groups.flatMap((g) => g.sessions) ?? [];
 /** The tool, and the account if it is not the usual one. */
 const toolOf = (s) => toolName(s.tool) + (s.account ? ` · ${s.account}` : "");
 const nameOf = (s) => s.name || lastPart(s.cwd) || toolName(s.tool);
+/** What tells an agent from the others on the board with the same name: its folder, its tool, both, or nothing. */
+function apart(s) {
+  const others = sessions().filter((other) => other.key !== s.key && nameOf(other) === nameOf(s));
+  return {
+    folder: others.some(({ cwd }) => cwd !== s.cwd) ? shortPath(s.cwd, state.home) : "",
+    tool: others.some((other) => other.cwd === s.cwd && toolOf(other) !== toolOf(s)) ? toolOf(s) : "",
+  };
+}
+/** Its name, with that. */
+const fullName = (s) => [nameOf(s), ...Object.values(apart(s))].filter(Boolean).join(" · ");
 /** The page's own words for a code; anything else is the tool's own message. */
 const reason = (error) => {
   const key = `error.${error}`;
@@ -104,10 +114,11 @@ async function end(what, failed) {
 async function closeIdle(key) {
   const [one, s] = [auto.idle.find((one) => one.key === key), find(key)];
   if (!one || !s) return;
+  const name = fullName(s);
   // Past has the conversations of the tools that are read in full, and no others.
-  if (!(await confirmed({ title: t("confirm.shutH", nameOf(s)), text: t("idle.closing", can(s.tool, "full"), one.commands), yes: t("shut") }))) return;
+  if (!(await confirmed({ title: t("confirm.shutH", name), text: t("idle.closing", can(s.tool, "full"), one.commands), yes: t("shut") }))) return;
   // Said above Settings while the user is there, also when the panel shows this agent.
-  const failed = (error) => { trouble = { key: settingsOpen() ? "settings" : key, text: `${nameOf(s)}: ${reason(error)}` }; render(); };
+  const failed = (error) => { trouble = { key: settingsOpen() ? "settings" : key, text: `${name}: ${reason(error)}` }; render(); };
   if (!rests(one, find)) return failed("changed"); // it has begun to work since the question came
   trouble = null;
   const place = terminals.get(s.terminal);
@@ -730,7 +741,7 @@ function renderSettings() {
   // On a Mac the menu of the app says the shortcut. Windows has no such menu.
   button.title = [newer ? t("update.to", newer.version) : "", mac ? "" : withKeys(t("settings"), "settings")].filter(Boolean).join("\n");
   const tools = state?.tools.filter((tool) => tool.id !== SHELL);
-  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update, auto, log, find, nameOf, toolOf, reason, closeIdle });
+  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle });
 }
 function showSettings(id) {
   openSettings(id);

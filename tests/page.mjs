@@ -1031,6 +1031,36 @@ try {
     await click('#confirm button[value=""]');
   });
 
+  await scene("of two idle agents with the same name the list and the question say which is which", async () => {
+    const x = "/h/<img src=x onerror=window.hacked=1>/shop";
+    await run(`${resting} for (let id = 1; id <= 5; id++) openedByApp(id);
+      rest(["1", 90, 0, { name: "", cwd: "/h/one/shop" }], ["2", 80, 0, { name: "", cwd: "${x}" }], ["3", 70, 0, { name: "", cwd: "/w/api" }], ["4", 60, 0, { name: "", cwd: "/w/api", tool: "codex" }], ["5", 50, 0, { name: "docs", cwd: "/w/docs" }]);
+      ${automation}`);
+    const [one, other] = ["~/one/shop", x.replace("/h", "~")];
+    assert.deepEqual((await idleList()).map(([name, line]) => [name, line.replace(/ · idle.*/, "")]), [["shop", `Claude Code · ${one}`], ["shop", `Claude Code · ${other}`], ["api", "Claude Code"], ["api", "Codex"], ["docs", "Claude Code"]], "the folder only where it says something");
+    const questions = [];
+    for (let i = 0; i < 5; i++) {
+      questions.push(await run(`const { control } = $$("#idle-list .pref")[${i}]; control.click(); await wait(50); return [$$("#confirm-h")[0].textContent, control.getAttribute("aria-label")]`));
+      await click('#confirm button[value=""]');
+    }
+    const names = [`shop · ${one}`, `shop · ${other}`, "api · Claude Code", "api · Codex", "docs"];
+    assert.deepEqual(questions, names.map((name) => [`Close "${name}"?`, `Close ${name}`]));
+    // The message as well, and one that works counts too: the user sees it on the board.
+    await run(`idles[1].seen.status = "busy"; board(); replies.stop = () => Promise.reject("notInstalled"); await wait(50); $$("#idle-list .pref")[0].control.click()`);
+    await click("#confirm-yes");
+    await until(async () => assert.equal(await run(`return $$("#notice")[0].textContent`), `shop · ${one}: This tool was not found on this computer.`));
+    // A long folder has room in the line and in the question.
+    await run(`idles[0].seen.cwd = "/w/" + "folder".repeat(30) + "/shop"; board()`);
+    for (const width of [560, 1280]) {
+      await resize(width);
+      assert.deepEqual(await run(`await wait(50); $$("#idle-list .pref")[0].control.click(); await wait(50);
+        return ["#settings-body", "#idle-list .pref", "#confirm", "#confirm-h"].filter((what) => $$(what)[0].scrollWidth > $$(what)[0].clientWidth)`), [], `${width}`);
+      await click('#confirm button[value=""]');
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+    assert.equal(await run(`return window.hacked`), undefined);
+  });
+
   await scene("who closes one idle agent after the other with the keyboard goes on from the next line", async () => {
     await run(`${resting} for (let id = 1; id <= 5; id++) openedByApp(id);
       rest(["a", 90, 900], ["b", 80, 640], ["c", 70, 300], ["d", 60, 300], ["e", 50, 300]);

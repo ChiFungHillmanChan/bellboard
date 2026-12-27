@@ -37,7 +37,7 @@ function goOn(lines, place, title) {
 }
 
 function drawIdle(node, ctx) {
-  const { find, nameOf, toolOf, span, t } = ctx;
+  const { find, nameOf, fullName, apart, toolOf, span, t } = ctx;
   const [title, about, rows] = node.children;
   const [dialog, lines, list] = [$("confirm"), [...rows.children], resting(ctx)];
   const has = dialog.open ? asked : document.activeElement;
@@ -50,10 +50,10 @@ function drawIdle(node, ctx) {
     now.closeIdle(key);
   }) }), (line, { key, since, mb }) => {
     const s = find(key);
-    line.update({ label: nameOf(s), hint: [toolOf(s), t("idle.for", whole(span(Date.now() - since))), whole(memory(mb))].filter(Boolean).join(" · ") });
+    line.update({ label: nameOf(s), hint: [toolOf(s), apart(s).folder, t("idle.for", whole(span(Date.now() - since))), whole(memory(mb))].filter(Boolean).join(" · ") });
     line.querySelector("b").title = s.cwd;
     put(line.control, t("shut"));
-    line.control.setAttribute("aria-label", t("tabs.close", nameOf(s)));
+    line.control.setAttribute("aria-label", t("tabs.close", fullName(s)));
   });
   if (place < 0 || lines[place].isConnected) return;
   if (!dialog.open) return goOn(lines, place, title);
