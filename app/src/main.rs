@@ -221,7 +221,7 @@ impl Written {
 /// it an answer from the board or the phone: for `BEHIND_LONGEST` at most with a page that says nothing, and longer
 /// with one that draws slowly. `say_to` types a message on the strength of that picture too: if a menu has opened
 /// since, the text reaches the menu. A tool that asked for it gets it as a paste, any other as keys, and a digit
-/// among them can choose. Enter is safe: it is pressed only when the text is seen on the input line.
+/// among them can choose. Enter is pressed only when the text was seen on the input line.
 fn wait_for_page(written: &Mutex<Written>) -> bool {
     let mut written = lock(written);
     while let Some(since) = written.page.as_ref().and_then(|page| page.behind) {
