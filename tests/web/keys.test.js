@@ -22,7 +22,7 @@ test("windows", () => {
 
 /** With Shift a key has the character that is above the other one, and its place stays the same. */
 const PRESSED = [["next", "}", "BracketRight"], ["prev", "{", "BracketLeft"], ["wide", "Enter", "Enter"]];
-const LETTERS = [["new", "t", "KeyT"], ["say", "l", "KeyL"]];
+const LETTERS = [["new", "t", "KeyT"], ["new", "n", "KeyN"], ["say", "l", "KeyL"]];
 
 test("every shortcut, as the keyboard says it", () => {
   for (const [what, name, code] of PRESSED) {
@@ -48,12 +48,12 @@ test("a key with one modifier more or less belongs to whatever has the focus", (
     const held = mods.filter((_, i) => bits & (1 << i));
     if (shortcut(key(name, { code, ...Object.fromEntries(held.map((mod) => [mod, true])) }), mac)) named[mac].push([code, ...held].join("+"));
   }
-  assert.deepEqual(named.true, ["BracketRight+metaKey+shiftKey", "BracketLeft+metaKey+shiftKey", "Enter+metaKey+shiftKey", "KeyT+metaKey", "KeyL+metaKey", "Digit3+metaKey", "Comma+metaKey"]);
-  assert.deepEqual(named.false, ["BracketRight+ctrlKey+shiftKey", "BracketLeft+ctrlKey+shiftKey", "Enter+ctrlKey+shiftKey", "KeyT+ctrlKey+shiftKey", "KeyL+ctrlKey+shiftKey", "Digit3+ctrlKey+shiftKey", "Comma+ctrlKey"]);
+  assert.deepEqual(named.true, ["BracketRight+metaKey+shiftKey", "BracketLeft+metaKey+shiftKey", "Enter+metaKey+shiftKey", "KeyT+metaKey", "KeyN+metaKey", "KeyL+metaKey", "Digit3+metaKey", "Comma+metaKey"]);
+  assert.deepEqual(named.false, ["BracketRight+ctrlKey+shiftKey", "BracketLeft+ctrlKey+shiftKey", "Enter+ctrlKey+shiftKey", "KeyT+ctrlKey+shiftKey", "KeyN+ctrlKey+shiftKey", "KeyL+ctrlKey+shiftKey", "Digit3+ctrlKey+shiftKey", "Comma+ctrlKey"]);
 });
 
 test("a keyboard that writes something else finds them where they are", () => {
-  assert.equal(shortcut(key("е", { ...cmd, code: "KeyT" }), true), "new", "Cyrillic");
+  for (const [name, code] of [["е", "KeyT"], ["т", "KeyN"]]) assert.equal(shortcut(key(name, { ...cmd, code }), true), "new", "Cyrillic");
   assert.equal(shortcut(key("Ü", { ...cmd, shiftKey: true, code: "BracketLeft" }), true), "prev", "German, which has no bracket there");
   assert.equal(shortcut(key("】", { ...cmd, shiftKey: true, code: "BracketRight" }), true), "next");
   // Many keyboards have another sign there, which is as plain as a letter.
@@ -72,9 +72,9 @@ test("a keyboard that writes something else finds them where they are", () => {
 });
 
 test("the keys are written as they are pressed", () => {
-  const written = (mac) => ["new", "wide", "next", "prev", "say", "nth:1", "nth:9", "settings"].map((what) => keysOf(what, mac));
-  assert.deepEqual(written(true), ["⌘T", "⇧⌘↩", "⇧⌘]", "⇧⌘[", "⌘L", "⌘1", "⌘9", "⌘,"]);
-  assert.deepEqual(written(false), ["Ctrl+Shift+T", "Ctrl+Shift+Enter", "Ctrl+Shift+]", "Ctrl+Shift+[", "Ctrl+Shift+L", "Ctrl+Shift+1", "Ctrl+Shift+9", "Ctrl+,"]);
+  const written = (mac) => ["new", "wide", "next", "prev", "say", "nth:1", "nth:9", "settings"].flatMap((what) => keysOf(what, mac));
+  assert.deepEqual(written(true), ["⌘T", "⌘N", "⇧⌘↩", "⇧⌘]", "⇧⌘[", "⌘L", "⌘1", "⌘9", "⌘,"]);
+  assert.deepEqual(written(false), ["Ctrl+Shift+T", "Ctrl+Shift+N", "Ctrl+Shift+Enter", "Ctrl+Shift+]", "Ctrl+Shift+[", "Ctrl+Shift+L", "Ctrl+Shift+1", "Ctrl+Shift+9", "Ctrl+,"]);
 });
 
 /** The event of the keys that somebody reads, on a keyboard as in the United States. */
@@ -88,7 +88,9 @@ function pressed(written, mac) {
 
 test("whoever presses the keys that are written gets what they stand for", () => {
   for (const mac of [true, false]) for (const what of ["new", "next", "prev", ...Array.from({ length: 9 }, (_, i) => `nth:${i + 1}`), "wide", "say", "settings"]) {
-    assert.equal(shortcut(pressed(keysOf(what, mac), mac), mac), what, keysOf(what, mac));
+    const all = keysOf(what, mac);
+    assert.ok(Array.isArray(all) && all.length, what);
+    for (const written of all) assert.equal(shortcut(pressed(written, mac), mac), what, written);
   }
 });
 

@@ -23,7 +23,7 @@ let failure = null;
 const opened = new Set(); // sessions whose subagent list is open
 
 const t = (key, ...args) => translate(lang, key, ...args);
-const withKeys = (text, what) => `${text} (${keysOf(what, mac)})`;
+const withKeys = (text, what) => `${text} (${keysOf(what, mac)[0]})`;
 const span = (ms) => {
   const d = duration(ms);
   return t(`dur.${d.unit}`, d.a, d.b);
@@ -182,7 +182,7 @@ function renderTabs() {
   const one = (id, about, s) => ({ id, name: nameOf(s ?? { ...about, cwd: about.folder ?? "" }), tool: toolOf(s ?? about), folder: shortPath(s?.cwd ?? about.folder ?? "", state?.home ?? "") });
   const tabs = strip.map((id, i) => {
     const [about, s] = [terminals.get(id), runs.get(id)];
-    const keys = i < 9 ? keysOf(`nth:${i + 1}`, mac) : "";
+    const [keys] = i < 9 ? keysOf(`nth:${i + 1}`, mac) : [""];
     if (about.ended) return { ...one(id, about), keys, state: "ended", says: t("ended") };
     return { ...one(id, about, s), keys, state: s ? lampOf(s) : "gone", says: s ? t(`state.${s.status === "shell" ? "shell" : lampOf(s)}`) : "" };
   });
@@ -863,8 +863,6 @@ document.addEventListener("click", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if (document.querySelector("dialog[open]")) return; // it comes first
-  // A terminal keeps Escape and Ctrl+N to itself. On a Mac, Ctrl+N goes to the next line of a text.
-  if ((mac ? event.metaKey : event.ctrlKey) && event.key.toLowerCase() === "n") { event.preventDefault(); openNew(); }
   if (event.key === "Escape" && settingsOpen()) leaveSettings();
   const what = shortcut(event, mac);
   if (!what || (mac && what === "settings")) return; // on a Mac the app's own menu has that one

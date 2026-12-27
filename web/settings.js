@@ -169,8 +169,9 @@ function drawShortcuts(node, { lang, t }) {
   if (node.dataset.lang === lang) return;
   node.dataset.lang = lang;
   const rows = SHORTCUTS.map(([what, name]) => {
-    const [first, last] = what.split(" ").map((one) => el("kbd", "", keysOf(one, onMac())));
-    return row({ label: t(name), control: last ? el("span", "small", first, ` ${t("shortcuts.to")} `, last) : first });
+    const [first, last] = what.split(" ").flatMap((one) => keysOf(one, onMac())).map((keys) => el("kbd", "", keys));
+    const between = t(what.includes(" ") ? "shortcuts.to" : "shortcuts.or");
+    return row({ label: t(name), control: last ? el("span", "small", first, ` ${between} `, last) : first });
   });
   node.replaceChildren(el("h3", "", t("shortcuts.h")), el("div", "rows", ...rows), el("p", "small", t("shortcuts.hint")));
 }

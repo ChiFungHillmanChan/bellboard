@@ -2506,17 +2506,25 @@ try {
     await goes("prev", "B");
     await key("say");
     assert.equal(await focused(), "say-text");
-    // The older key for something new is another one on each system. On a Mac, Ctrl+N goes to the next line.
-    // (Where the page leaves it alone it is not really pressed: Chrome could open a window of its own.)
-    const passes = (held) => run(`return document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "n", code: "KeyN", ${held}: true, bubbles: true, cancelable: true }))`);
-    assert.deepEqual([await passes(mac ? "ctrlKey" : "metaKey"), await open()], [true, false]);
-    await chord("n", "KeyN", 78, mac ? CMD : CTRL);
+    // The other key for something new, here and in a terminal. With other keys held down it is not the window's: on a
+    // Mac, Ctrl+N goes to the next line. (That is not really pressed: Chrome could open a window of its own.)
+    const passes = (...held) => run(`return document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "n", code: "KeyN", ...${JSON.stringify(Object.fromEntries(held.map((one) => [one, true])))}, bubbles: true, cancelable: true }))`);
+    const another = () => chord(mac ? "n" : "N", "KeyN", 78, mac ? CMD : CTRL + SHIFT);
+    for (const held of mac ? [["ctrlKey"], ["metaKey", "shiftKey"]] : [["metaKey"], ["ctrlKey"]]) assert.deepEqual([await passes(...held), await open()], [true, false], held.join());
+    await another();
     assert.equal(await open(), true);
     await strike("Escape", 27);
     assert.equal(await focused(), "say-text");
+    await goes("nth:3", "shop");
+    await terminalHasKeys();
+    await another();
+    assert.equal(await open(), true, "in a terminal too");
+    await strike("Escape", 27);
+    await goes("nth:2", "B");
+    await run(`$$("#say-text")[0].focus()`);
     await run(`on["quit-asked"]({ payload: 1 })`);
     await until(async () => assert.equal(await run(`return $$("#confirm")[0].open`), true));
-    assert.deepEqual([await passes(mac ? "metaKey" : "ctrlKey"), await open()], [true, false], "a question comes first");
+    assert.deepEqual([await passes(...(mac ? ["metaKey"] : ["ctrlKey", "shiftKey"])), await open()], [true, false], "a question comes first");
     await strike("Escape", 27);
     await until(async () => assert.equal(await focused(), "say-text"));
     await press("ab");
@@ -2551,16 +2559,17 @@ try {
     await as(mac);
     await run(`push(); on["settings-asked"]({ payload: "general" })`);
     const list = () => run(`await wait(50); const box = $$("#shortcuts")[0]; return [box.querySelector("h3").textContent, ...[...box.querySelectorAll(".pref")].map((r) => [r.querySelector("b").textContent, r.querySelector(".control").textContent]), box.lastElementChild.textContent]`);
-    const keys = mac ? ["⌘T", "⇧⌘]", "⇧⌘[", "⌘1", "⌘9", "⇧⌘↩", "⌘L", "⌘,"] : ["Ctrl+Shift+T", "Ctrl+Shift+]", "Ctrl+Shift+[", "Ctrl+Shift+1", "Ctrl+Shift+9", "Ctrl+Shift+Enter", "Ctrl+Shift+L", "Ctrl+,"];
-    const named = (names, to) => names.map((name, i) => [name, i === 3 ? `${keys[3]} ${to} ${keys[4]}` : keys[i > 3 ? i + 1 : i]]);
-    const english = named(["New agent or terminal", "Next terminal", "Previous terminal", "Terminal 1 to 9", "Use the whole window", "Message box", "Settings"], "to");
+    const keys = mac ? ["⌘T", "⌘N", "⇧⌘]", "⇧⌘[", "⌘1", "⌘9", "⇧⌘↩", "⌘L", "⌘,"] : ["Ctrl+Shift+T", "Ctrl+Shift+N", "Ctrl+Shift+]", "Ctrl+Shift+[", "Ctrl+Shift+1", "Ctrl+Shift+9", "Ctrl+Shift+Enter", "Ctrl+Shift+L", "Ctrl+,"];
+    const written = (or, to) => [`${keys[0]} ${or} ${keys[1]}`, keys[2], keys[3], `${keys[4]} ${to} ${keys[5]}`, ...keys.slice(6)];
+    const named = (names, or, to) => names.map((name, i) => [name, written(or, to)[i]]);
+    const english = named(["New agent or terminal", "Next terminal", "Previous terminal", "Terminal 1 to 9", "Use the whole window", "Message box", "Settings"], "or", "to");
     assert.deepEqual(await list(), ["Keyboard shortcuts", ...english, "They work in a terminal too. Every other key belongs to the program in the terminal."]);
     assert.deepEqual(await run(`return $$("#shortcuts kbd").map((n) => n.textContent)`), keys, "each is a box of its own");
     await run(`window.changes = 0; new MutationObserver((all) => { changes += all.length; }).observe($$("#shortcuts")[0], { subtree: true, childList: true, characterData: true, attributes: true }); push(); push({ id: "A" })`);
     assert.equal(await run(`await wait(50); return changes`), 0, "it is not built again with the page");
     await run(`settings.lang = "zh"; push()`);
     const [title, ...rest] = await list();
-    assert.deepEqual([title, rest.slice(0, -1)], ["鍵盤快速鍵", named(["開新 Agent 或 Terminal", "下一個 Terminal", "上一個 Terminal", "第 1 至第 9 個 Terminal", "用整個視窗顯示", "訊息欄", "設定"], "至")]);
+    assert.deepEqual([title, rest.slice(0, -1)], ["鍵盤快速鍵", named(["開新 Agent 或 Terminal", "下一個 Terminal", "上一個 Terminal", "第 1 至第 9 個 Terminal", "用整個視窗顯示", "訊息欄", "設定"], "或", "至")]);
     await send("Emulation.setUserAgentOverride", { userAgent: "" });
   });
 

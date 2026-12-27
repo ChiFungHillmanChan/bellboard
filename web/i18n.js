@@ -136,7 +136,7 @@ export const TEXT = {
       barUsage: { name: "在選單列顯示用量", hint: "在圖示旁邊顯示各帳戶用得最多的一項限額（最多四個帳戶），只用已有的數字，不會另外查詢。" },
       phoneNew: { name: "每個新 agent 都連接手機", hint: "在這個視窗開啟 Claude Code 或 Antigravity 時，會預先剔選「同時可以用手機操作」，每次都可以取消。已經開啟的 agent 不會改變。" },
     },
-    shortcuts: { h: "鍵盤快速鍵", nth: "第 1 至第 9 個 Terminal", to: "至", say: "訊息欄", hint: "在 Terminal 裏也可以使用。其他按鍵一律交給 Terminal 內的程式。" },
+    shortcuts: { h: "鍵盤快速鍵", nth: "第 1 至第 9 個 Terminal", to: "至", or: "或", say: "訊息欄", hint: "在 Terminal 裏也可以使用。其他按鍵一律交給 Terminal 內的程式。" },
     agents: {
       found: "已找到",
       missing: "未找到。安裝後便會自動找到，最遲在下次開啟 Bellboard 時。",
@@ -365,7 +365,7 @@ export const TEXT = {
       barUsage: { name: "Show use in the menu bar", hint: "Puts the fullest limit of each account (at most four) beside the icon, from the numbers that are already here; nothing more is called." },
       phoneNew: { name: "Connect every new agent to the phone", hint: "For Claude Code and Antigravity, when you open them in this window: “Also use it from my phone” starts ticked, and you can clear it each time. Agents that are open stay as they are." },
     },
-    shortcuts: { h: "Keyboard shortcuts", nth: "Terminal 1 to 9", to: "to", say: "Message box", hint: "They work in a terminal too. Every other key belongs to the program in the terminal." },
+    shortcuts: { h: "Keyboard shortcuts", nth: "Terminal 1 to 9", to: "to", or: "or", say: "Message box", hint: "They work in a terminal too. Every other key belongs to the program in the terminal." },
     agents: {
       found: "Found",
       missing: "Not found. Install it and it appears here, at the latest when Bellboard is opened again.",
