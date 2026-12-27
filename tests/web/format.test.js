@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, daysAgo, duration, freshness, lampOf, matches, menuOf, promptHas, recapOf, screenHas, shortPath, withoutFolder } from "../../web/format.js";
+import { clock, daysAgo, duration, freshness, lampOf, matches, memory, menuOf, promptHas, recapOf, screenHas, shortPath, withoutFolder } from "../../web/format.js";
 
 test("lampOf follows the same rule as the counts in core/src/monitor.rs", () => {
   const l = (status, pid = 1) => lampOf({ status, pid });
@@ -23,7 +23,10 @@ test("duration", () => {
   assert.deepEqual(duration(90_000_000), { unit: "d", a: 1 });
   assert.deepEqual(duration(-5), { unit: "s", a: 0 });
 });
-test("clock", () => assert.equal(clock(new Date(2026, 11, 25, 9, 5, 3).getTime()), "09:05:03"));
+test("memory is said as short as a person says it, and not at all when it is not known", () => {
+  assert.deepEqual([0, 1, 640, 999, 1000, 2150, 12_000].map(memory), ["", "1 MB", "640 MB", "999 MB", "1.0 GB", "2.1 GB", "11.7 GB"]);
+});
+test("clock",() => assert.equal(clock(new Date(2026, 11, 25, 9, 5, 3).getTime()), "09:05:03"));
 test("shortPath shows the home folder as ~, on both systems", () => {
   assert.equal(shortPath("/Users/me/shop", "/Users/me"), "~/shop");
   assert.equal(shortPath("/Users/me", "/Users/me"), "~");

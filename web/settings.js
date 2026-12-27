@@ -131,7 +131,7 @@ export function toggle(props) {
 }
 
 /** The fixed parts of a section, made the first time. */
-function parts(root, make) {
+export function parts(root, make) {
   if (!root.childElementCount) root.append(...make());
   return root.children;
 }

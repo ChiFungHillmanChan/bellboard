@@ -16,6 +16,9 @@ export function duration(ms) {
   return { unit: "d", a: Math.floor(s / 86_400) };
 }
 
+/** Nothing for 0: then it is not known. */
+export const memory = (mb) => (mb < 1 ? "" : mb < 1000 ? `${mb} MB` : `${(mb / 1024).toFixed(1)} GB`);
+
 /** Old data must never look new: three missed refreshes, and at least five seconds. */
 export function freshness(now, beatAt, everyMs) {
   const forMs = now - beatAt;

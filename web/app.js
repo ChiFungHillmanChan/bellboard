@@ -1,3 +1,4 @@
+import { idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
 import { $, button, confirmed, createMeter, el, put, putMeter } from "./dom.js";
@@ -82,14 +83,36 @@ async function stop(s) {
   trouble = null;
   // The app never refuses to close a shell, and it may have ended before the answer comes.
   if (shell && terminals.has(s.terminal)) terminals.get(s.terminal).closing = true;
-  const run = (force) => invoke("stop", { key: s.key, remove: stalled, force, window: answer.checked });
+  await end({ key: s.key, remove: stalled, window: answer.checked }, (error) => fail(s.key, error));
+}
+
+/** Ends an agent, one that does not end by itself only after another yes. Answers whether it was ended. */
+async function end(what, failed) {
+  const run = (force) => invoke("stop", { ...what, force }).then(() => true);
+  const not = (error) => { failed(error); return false; };
   try {
-    await run(false);
+    return await run(false);
   } catch (error) {
-    if (error !== "stillRunning") return fail(s.key, error);
-    if (!(await confirmed({ title: t("confirm.forceH"), text: t("confirm.force"), yes: t("confirm.forceYes") }))) return;
-    await run(true).catch((again) => fail(s.key, again));
+    if (error !== "stillRunning") return not(error);
+    if (!(await confirmed({ title: t("confirm.forceH"), text: t("confirm.force"), yes: t("confirm.forceYes") }))) return false;
+    return run(true).catch(not);
   }
+}
+
+/** Closes an agent that Settings lists as idle, after a yes, and its terminal with it. A plain terminal is the user's
+ *  own and stays. */
+async function closeIdle(key) {
+  const [one, s] = [auto.idle.find((one) => one.key === key), find(key)];
+  if (!one || !s) return;
+  // Past has the conversations of the tools that are read in full, and no others.
+  if (!(await confirmed({ title: t("confirm.shutH", nameOf(s)), text: t("idle.closing", can(s.tool, "full"), one.commands), yes: t("shut") }))) return;
+  // Said above Settings, where the user looks, also when the panel shows this agent.
+  const failed = (error) => { trouble = { key: "settings", text: `${nameOf(s)}: ${reason(error)}` }; render(); };
+  if (!rests(one, find)) return failed("changed"); // it has begun to work since the question came
+  trouble = null;
+  const place = terminals.get(s.terminal);
+  if (place && !place.plain) place.closing = true;
+  if (!(await end({ key, remove: false, window: false }, failed)) && place) place.closing = false;
 }
 
 const moving = new Set(); // sessions on their way into this window
@@ -504,6 +527,27 @@ function renderPast() {
   });
 }
 
+// ---- what the app finds and does by itself (auto.js)
+const NONE = { idle: [] };
+let auto = NONE;
+let log = [];
+let asks = 0;
+/** Asked for only when the app has said that it did something. */
+async function readLog() {
+  const ask = ++asks;
+  const list = await invoke("activity").catch(() => null);
+  if (ask !== asks) return; // the answer to a later one has more in it
+  log = list ?? [];
+  renderAwake();
+}
+
+function renderIdle() {
+  const words = idleWords({ auto, find, t });
+  $("idle").hidden = !words;
+  put($("idle"), words);
+  $("idle").title = t("idle.open");
+}
+
 function render() {
   document.documentElement.lang = t("htmlLang");
   for (const node of document.querySelectorAll("[data-t]")) put(node, t(node.dataset.t));
@@ -554,6 +598,7 @@ function render() {
     const lines = (more?.split(" ") ?? []).map((what) => withKeys(t(`tabs.${what}`), what));
     node.title = [keys ? withKeys(t(label), keys) : t(label), ...lines].join("\n");
   }
+  renderIdle();
   // Who has waited longest comes first, and a new one never pushes the others down.
   const waiting = all.filter((s) => lampOf(s) === "waiting" && !isSent(s)).sort((a, b) => (a.since ?? 0) - (b.since ?? 0));
   waiting.filter(mayHaveMenu).forEach(readMenu);
@@ -683,7 +728,7 @@ function renderSettings() {
   // On a Mac the menu of the app says the shortcut. Windows has no such menu.
   button.title = [newer ? t("update.to", newer.version) : "", mac ? "" : withKeys(t("settings"), "settings")].filter(Boolean).join("\n");
   const tools = state?.tools.filter((tool) => tool.id !== SHELL);
-  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update });
+  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update, auto, log, find, nameOf, toolOf, reason, closeIdle });
 }
 function showSettings(id) {
   openSettings(id);
@@ -696,6 +741,7 @@ function leaveSettings() {
 $("open-settings").addEventListener("click", () => (settingsOpen() ? leaveSettings() : showSettings()));
 $("settings-done").addEventListener("click", leaveSettings);
 $("usage").addEventListener("click", () => showSettings("accounts"));
+$("idle").addEventListener("click", () => showSettings("automation"));
 
 // ---- a newer version of this app
 let version = "";
@@ -912,8 +958,10 @@ await listen("beat", ({ payload }) => {
 await listen("settings-asked", ({ payload }) => showSettings(payload));
 await listen("terminal-opened", ({ payload }) => adopt(payload));
 await listen("terminal-behind", ({ payload }) => behind(payload));
+await listen("auto", ({ payload }) => { auto = payload; renderAwake(); });
 await listen("first-unsent", ({ payload: { key, id, why } }) => {
   firstUnsent(id, why);
+  readLog();
   // Said where the user looks now: they think that it works.
   const s = side.current.terminal !== id && find(key);
   if (s) trouble = { key, text: `${nameOf(s)}: ${why === "unsent" ? reason(why) : t("say.first", reason(why))}`, boxed: true };
@@ -957,6 +1005,9 @@ await listen("newer", ({ payload }) => {
 });
 await listen("update-asked", () => { showSettings("about"); update(); }); // there it says how far it is
 newer ??= await invoke("get_newer");
+const found = await invoke("get_auto");
+if (found && auto === NONE) auto = found; // unless there is news already
+readLog();
 version = await invoke("get_version");
 for (const terminal of await invoke("terminals")) adopt(terminal); // before the board can lead to one
 const [firstState, firstBeat] = await invoke("get_state");
