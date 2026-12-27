@@ -1234,8 +1234,9 @@ fn take_back(hub: &Hub, id: u32, text: &str) -> bool {
     const KEY: &str = "\x7f";
     let (Ok(text), Ok(saying)) = (message(text), hub.saying(id)) else { return false };
     let _alone = lock(&saying);
-    // `screen::keys` types a space behind it.
-    let keys = KEY.repeat(text.chars().count() + 1);
+    // A tool can put several spaces in the place of a tab, Claude Code four, and each takes a key of its own. More keys
+    // than there is text do nothing. `screen::keys` types a space behind it.
+    let keys = KEY.repeat(text.chars().map(|c| if c == '\t' { 8 } else { 1 }).sum::<usize>() + 1);
     press(hub, id, keys.as_bytes(), true, |open| open.untouched.get() && screen::typed_alone(&open.shows(), &text)).is_ok() && until_taken(hub, id, &text)
 }
 

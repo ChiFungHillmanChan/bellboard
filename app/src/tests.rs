@@ -144,6 +144,7 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 		typed=$line ;;
 	esac
 	typed=$typed$piece
+	case "$PWD" in */tabs) typed=$(printf '%s' "$typed" | tr '\t' '#' | sed 's/#/    /g') ;; esac # as Claude Code does it with a paste
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
 	line=$(printf '%s' "${typed%"$enter"}" | sed "s/$esc\[20[01]~//g")
 	case "$typed" in *"$enter") [ -z "$above" ] && printf '%s\n' "${line% }" >> sent; typed= line= above= below=
@@ -154,7 +155,7 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 	*/queues?*) [ -e sent ] && below='tab to queue message' ;;
 	*/files?*) case "${line##* }" in @*) above=notes.txt ;; esac ;;
 	*/always?* | */deaf?*) above=notes.txt ;;
-	*/adds?*) late=above ;; # a row of its own, which has nothing to do with the text and stays
+	*/adds?* | */tabs?*) late=above ;; # a row of its own, which has nothing to do with the text and stays
 	*/lags?*) case "$piece" in /*) continue ;; esac; late=above ;; # the same, and it draws Enter and a command only at the next key
 	*/joins?*) line="$line mine" ;; # as if the user had typed behind it
 	*/begins?*) below='tab to queue message' ;;
@@ -2023,7 +2024,7 @@ fn typed(text: &str) -> String {
     format!("\x1b[200~{text} \x1b[201~")
 }
 fn taken_back(text: &str) -> String {
-    "\x7f".repeat(text.chars().count() + 1)
+    "\x7f".repeat(text.chars().map(|c| if c == '\t' { 8 } else { 1 }).sum::<usize>() + 1)
 }
 
 /// The tool draws a row of its own just when the message has been typed. With the text there nobody can tell it from a
@@ -2034,14 +2035,16 @@ fn a_first_message_is_typed_once_more_when_the_tool_has_drawn_something_in_betwe
     let hub = app.state::<Hub>();
     let (send, unsent) = channel();
     app.listen_any("first-unsent", move |event| drop(send.send(event.payload().to_string())));
-    let agents = ["claude", "codex"].map(|tool| Agent::new(&window, &place, tool, "adds", Some("hello")));
-    for agent in &agents {
+    // A tool can put several spaces in the place of a tab, and each of them takes a key.
+    let new = |tool: &str, name: &str, text: &'static str| (Agent::new(&window, &place, tool, name, Some(text)), text);
+    let agents = [new("claude", "adds", "hello"), new("codex", "adds", "hello"), new("claude", "tabs", "a\tb\tc")];
+    for (agent, text) in &agents {
         until("it is sent", || {
             assert_eq!(unsent.try_recv().ok(), None, "and it showed {:#?}", shows(&hub, agent.id));
             (!agent.file("sent").is_empty()).then_some(())
         });
-        assert_eq!(agent.keys(), [typed("hello"), taken_back("hello"), typed("hello"), "\r".into()].concat());
-        assert_eq!(agent.file("sent"), "hello\n", "once");
+        assert_eq!(agent.keys(), [typed(text), taken_back(text), typed(text), "\r".into()].concat());
+        assert_eq!(agent.file("sent"), text.replace('\t', "    ") + "\n", "once");
     }
     assert!(unsent.try_recv().is_err());
     assert_eq!(call(&window, "activity", json!({})), Ok(json!([])));
