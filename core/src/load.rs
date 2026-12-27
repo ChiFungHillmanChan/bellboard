@@ -4,7 +4,8 @@ use serde::Serialize;
 use std::time::Instant;
 use sysinfo::{System, MINIMUM_CPU_UPDATE_INTERVAL};
 
-/// The computer is nearly full from `HIGH` on, and until it is below `LOW` again: see `queue::full`.
+/// The computer is nearly full from `HIGH` on, and until it is below `LOW` again: see `queue::full`. For the memory
+/// that is the system's own measure, on a Mac another one than on Windows: see `Load::mem`.
 pub const MEM_HIGH: f32 = 90.0;
 pub const MEM_LOW: f32 = 85.0;
 pub const CPU_HIGH: f32 = 85.0;
@@ -15,9 +16,10 @@ pub const CPU_LOW: f32 = 70.0;
 pub struct Load {
     /// Percent of all processors in use.
     pub cpu: f32,
-    /// Percent of the memory that is not available. Windows says how much is available. On a Mac it is what is free,
-    /// inactive or can be thrown away, less what the compressor takes: more is in use by this than by the Mac's own
-    /// "memory pressure", as the system can still compress a part of the rest.
+    /// Percent of the memory that is not available, by the system's own measure. Windows says how much is available. A
+    /// Mac says how much it counts as free, in whole percents: all but what can never move and what is compressed
+    /// already. Only when it does not say is it, as `sysinfo` has it, what is free, inactive or can be thrown away,
+    /// less what the compressor takes, which makes far more of the memory in use.
     pub mem: f32,
 }
 
@@ -52,11 +54,33 @@ impl LoadMeter {
             self.system.refresh_cpu_usage();
             (self.looked, self.cpu) = (Instant::now(), self.system.global_cpu_usage());
         }
-        self.system.refresh_memory();
-        let (all, free) = (self.system.total_memory(), self.system.available_memory());
-        let mem = if all > 0 { (all.saturating_sub(free) as f64 * 100.0 / all as f64) as f32 } else { 0.0 };
+        let mem = in_use(system_free(), || {
+            self.system.refresh_memory();
+            let (all, free) = (self.system.total_memory(), self.system.available_memory());
+            if all > 0 { (all.saturating_sub(free) as f64 * 100.0 / all as f64) as f32 } else { 0.0 }
+        });
         Load { cpu: self.cpu, mem }
     }
+}
+
+/// Percent of the memory that a Mac itself counts as free: what the last line of its command `memory_pressure` says.
+#[cfg(target_os = "macos")]
+fn system_free() -> Option<i32> {
+    let mut free: std::ffi::c_int = 0;
+    let mut size = size_of_val(&free);
+    // SAFETY: the name ends with a zero, and the size is that of the number.
+    let failed = unsafe { libc::sysctlbyname(c"kern.memorystatus_level".as_ptr(), (&raw mut free).cast(), &mut size, std::ptr::null_mut(), 0) };
+    (failed == 0 && size == size_of_val(&free)).then_some(free)
+}
+#[cfg(not(target_os = "macos"))]
+fn system_free() -> Option<i32> {
+    None
+}
+
+/// Percent in use, from the percent that the system counts as free. `otherwise`: when it does not say, or says what
+/// cannot be.
+fn in_use(free: Option<i32>, otherwise: impl FnOnce() -> f32) -> f32 {
+    free.filter(|free| (0..=100).contains(free)).map_or_else(otherwise, |free| (100 - free) as f32)
 }
 
 /// One moment of work says little, so what was there before counts for more than half.
@@ -76,6 +100,24 @@ mod tests {
         assert_eq!(smooth(None, l(40.0, 60.0)), l(40.0, 60.0));
         let s = smooth(Some(l(100.0, 0.0)), l(0.0, 100.0));
         assert!((s.cpu - 70.0).abs() < 0.01 && (s.mem - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn what_the_system_does_not_count_as_free_is_in_use() {
+        let of = |free| in_use(free, || 12.5);
+        assert_eq!((of(Some(61)), of(Some(0)), of(Some(100))), (39.0, 100.0, 0.0));
+        assert_eq!((of(Some(-1)), of(Some(101)), of(None)), (12.5, 12.5, 12.5), "then the other number counts");
+        assert_eq!(in_use(Some(61), || panic!("nobody asks for the other number")), 39.0);
+    }
+
+    /// The name of the number is only a text to the compiler.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_says_how_much_memory_is_free() {
+        let free = system_free();
+        assert!(free.is_some_and(|free| (0..=100).contains(&free)), "{free:?}");
+        let mem = LoadMeter::new().read().mem;
+        assert!((0.0..=100.0).contains(&mem) && mem.fract() == 0.0, "the whole percents of the system: {mem}");
     }
 
     /// The first number that the system has for the processors is not about now, and must hold nobody.
