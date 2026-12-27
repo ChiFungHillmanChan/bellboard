@@ -18,8 +18,8 @@ export const SHELL = "shell";
  *  (who reads it now), `answers` (what its tool asks the terminal is answered here), `left` (a promise:
  *  the page has left it, and nothing more comes) and `moving` (null, or: once it is drawn, it is brought to this
  *  `line`; Infinity is its end, and null where the user has scrolled to since). For the next picture: `up` (how
- *  far from the end the user was reading, from the moment when that picture comes until it is drawn; 0 when they
- *  type in between; or null), `told` (the last that its tool heard of being in front) and `old` (it has ended, and
+ *  far from the end the user was reading, from the moment when that picture comes until it is drawn or they type;
+ *  or null), `told` (the last that its tool heard of being in front) and `old` (it has ended, and
  *  its last words are not in the picture). */
 export const terminals = new Map();
 /** What a terminal sends when it comes to the front, and when it is not there any more. */
@@ -70,8 +70,9 @@ function add(id, entry) {
   // A terminal also answers its tool, for example where the cursor is. What was asked before this
   // picture was made is not answered again: the tool would take it for keys. What the user types counts.
   let byUser = false, asked = false; // `asked`: whether it is in front
-  // Whoever types goes to the end, also when the next picture knows already where they were reading.
-  entry.term._core?.coreService?.onUserInput(() => { byUser = true; entry.up &&= 0; });
+  // Whoever types goes to the end, also when the next picture knows already where they were reading. One that comes
+  // after that asks anew: they can have scrolled up again.
+  entry.term._core?.coreService?.onUserInput(() => { byUser = true; entry.up = null; });
   entry.term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (modes) => { asked = modes.includes(1004); return false; });
   const type = (text) => {
     const report = text === FRONT || text === AWAY;

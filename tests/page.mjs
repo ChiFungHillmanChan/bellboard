@@ -1523,25 +1523,54 @@ try {
     await followsItsTool();
   });
 
-  await scene("a key between two new pictures, of which the first was never drawn to its end, leads to the end", async () => {
+  /** One turn up from the end, until that is drawn. The row and the number of a line are the same here. */
+  const turnsUp = async () => {
+    await turn(-600);
+    return until(async () => { const now = await place(); assert.ok(now.up > 0 && now.text.startsWith(`line ${now.line}line`), "it is scrolled, and that is drawn"); return now; });
+  };
+  /** The new picture comes, and the user is where they were. */
+  const comesAndStays = async (before) => {
+    await run(`comes()`);
+    await atRest(1);
+    await until(async () => assert.deepEqual(await place(), before));
+  };
+
+  for (const what of ["a key", "a key and a turn up"]) await scene(`${what} between two new pictures, of which the first was never drawn to its end: what the user did last counts`, async () => {
     await longOne(100);
     await run(`const attach = replies.terminal_attach; replies.terminal_attach = async (asked) => { replies.terminal_attach = attach; await attach(asked); ${GIVEN_UP} };
       delete pages[1]; on["terminal-behind"]({ payload: 1 })`);
-    await until(async () => assert.ok(await run(`return Boolean(window.comes)`)));
+    await until(async () => { assert.ok(await run(`return Boolean(window.comes)`)); assert.match((await place()).text, /line 299$/, "the first one is on the screen"); });
     await typesInTheFirst();
-    await run(`comes()`);
-    await followsItsTool();
+    if (what === "a key") {
+      await run(`comes()`);
+      await followsItsTool();
+    } else await comesAndStays(await turnsUp());
   });
 
   for (const [late, when] of [[givenUp, ""], [cameBack, ", after another terminal"]]) await scene(`who scrolls up before the new picture is there stays there${when}`, async () => {
     await longOne();
     await late();
-    await turn(-600);
-    // The row and the number of a line are the same here.
-    const before = await until(async () => { const now = await place(); assert.ok(now.up > 0 && now.text.startsWith(`line ${now.line}line`), "it is scrolled, and that is drawn"); return now; });
-    await run(`comes()`);
-    await atRest(1);
-    await until(async () => assert.deepEqual(await place(), before));
+    await comesAndStays(await turnsUp());
+  });
+
+  await scene("who has typed and scrolls up after that stays there when a new picture comes", async () => {
+    await longOne();
+    await typesInTheFirst();
+    const before = await turnsUp();
+    await givenUp();
+    await comesAndStays(before);
+  });
+
+  // The new picture has the questions of the tool in it, and xterm answers them once more while it is drawn.
+  await scene("what the terminal itself answers is no key: the user stays where they were reading", async () => {
+    await longOne(100);
+    await run(`show(0, "\\u001b[6n\\u001b[c")`);
+    const before = await until(async () => { const now = await place(); assert.ok(now.text.startsWith(`line ${now.line}line`), "that is drawn"); return now; });
+    assert.equal(before.up, 100);
+    await givenUp();
+    await run(`window.answers = 0; (await import("/term.js")).terminals.get(1).term.onData(() => { answers++; })`);
+    await comesAndStays(before);
+    assert.equal(await run(`return answers`), 2, "it has answered");
   });
 
   // Nobody has scrolled. That the terminal stands above its end for a moment is not where the user reads.
