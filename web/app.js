@@ -1125,6 +1125,7 @@ document.addEventListener("keydown", (event) => {
     event.stopPropagation();
   }
 }, true);
+addEventListener("blur", () => { pressed = null; }); // one that is pressed in another app is not heard here, only its repeats
 document.addEventListener("keydown", (event) => {
   if (document.querySelector("dialog[open]")) return; // it comes first
   if (event.key === "Escape" && settingsOpen()) leaveSettings();

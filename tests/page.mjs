@@ -2036,6 +2036,21 @@ try {
     await run(`localStorage.clear()`);
   });
 
+  await scene("Enter that was pressed in another app, and is still down when that one brings the window to the front, is not typed", async () => {
+    await run(`push({ id: "A", job: "a" }); await bring(0); push({ id: "A", terminal: 1 })`);
+    await terminalHasKeys();
+    const typed = async () => (await called("terminal_type")).map(({ text }) => text).filter((text) => text === "\r").length;
+    await pressEnter();
+    await shows(typed, 1);
+    // The terminal keeps the focus of the page meanwhile, and of the key only the repeats arrive here.
+    await run(`dispatchEvent(new Event("blur")); dispatchEvent(new Event("focus"))`);
+    for (let n = 0; n < 3; n++) await pressEnter({ autoRepeat: true });
+    assert.equal(await typed(), 1);
+    await pressEnter();
+    await pressEnter({ autoRepeat: true });
+    await shows(typed, 3, "one that is pressed here is the terminal's");
+  });
+
   await scene("the line works with the keyboard, and who goes through it goes on from the next one", async () => {
     await run(`${full}push({ id: "A" }); waits(["/w/a"], ["/w/b", { first: "go on" }], ["/w/c"], ["/w/d"]); replies.queue_remove = async ({ id }) => news({ queue: now.queue.filter((one) => one.id !== id) }); replies.queue_start = replies.queue_remove`);
     await shows(whoWaits, ["/w/a", "/w/b", "/w/c", "/w/d"]);
