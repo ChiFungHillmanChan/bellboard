@@ -2251,6 +2251,65 @@ fn one_that_cannot_start_any_more_leaves_the_line_to_the_next() {
     lined.end();
 }
 
+/// How full the computer is shows a moment after a start. So there is a rest after each, also when there is room for all.
+#[test]
+fn the_line_does_not_empty_itself_at_once_when_there_is_room_for_all() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let hub = lined.hub();
+    let _works = lined.full();
+    let names = ["one", "two", "three"];
+    for name in names {
+        assert_eq!(lined.ask(name, json!({}), Some(true)), Err(json!("queued")));
+    }
+    lined.set(json!({ "mostWorking": 0 }));
+    let mut times = vec![];
+    until("all have started", || {
+        let done = lined.waits().is_empty();
+        times.extend(lock(&hub.line).opened.filter(|at| times.last() != Some(at)));
+        done.then_some(())
+    });
+    assert_eq!(times.len(), 3, "one for each: {times:?}");
+    assert!(times.windows(2).all(|two| two[1] - two[0] >= 700), "{times:?}");
+    let mut opened = names.map(|name| lined.is_open(name).unwrap());
+    let in_line = opened;
+    opened.sort();
+    assert_eq!(opened, in_line, "whoever has waited longest comes first");
+    lined.end();
+}
+
+/// It has nothing to do yet, and says so. Without this, a limit of one would let in everyone who waits.
+#[test]
+fn a_new_agent_counts_as_one_that_works_for_its_first_seconds() {
+    const COUNTS: Duration = Duration::from_millis(1_500);
+    let lined = Lined::new(RESTING_STAND_IN);
+    let hub = lined.hub();
+    lined.set(json!({ "mostWorking": 1 }));
+    let first = lined.ask("first", json!({}), None).unwrap().as_u64().unwrap() as u32;
+    until("it is idle", || hub.session_in(first).filter(|s| s.lamp() == Lamp::Idle));
+    // As if it were opened now, however long that has taken.
+    let began = Instant::now();
+    lock(&hub.terminals).open.get_mut(&first).unwrap().since = began;
+    loop {
+        let before = began.elapsed();
+        let said = lined.ask("second", json!({}), None);
+        if said.is_ok() {
+            assert!(began.elapsed() >= COUNTS, "after {:?}", began.elapsed());
+            break;
+        }
+        assert_eq!(said, Err(json!("held")));
+        assert!(before < COUNTS, "it does not count for ever: {before:?}");
+    }
+    for name in ["third", "fourth"] {
+        assert_eq!(lined.ask(name, json!({}), Some(true)), Err(json!("queued")));
+    }
+    let since = ["second", "third", "fourth"].map(|name| {
+        let id = until("it starts", || lined.is_open(name));
+        hub.with_terminal(id, |open| open.since).unwrap()
+    });
+    assert!(since.windows(2).all(|two| two[1] - two[0] >= COUNTS), "each of the line has the place for itself first: {since:?}");
+    lined.end();
+}
+
 /// There is nobody to ask when the app starts one by itself.
 #[test]
 fn an_agent_that_the_app_starts_by_itself_waits_in_the_line_without_a_question() {

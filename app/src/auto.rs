@@ -129,7 +129,7 @@ pub struct Line {
     /// The last number given in the line.
     last: u64,
     /// When the app itself last opened one, in milliseconds since 1970.
-    opened: Option<i64>,
+    pub opened: Option<i64>,
     load: Option<Load>,
     /// What the computer is nearly full of, whether anybody waits for it or not.
     full: Option<Held>,
