@@ -586,7 +586,7 @@ async function startNow(id) {
 async function takeOut(id) {
   const one = inLine(id);
   if (!one) return;
-  if (one.first && !(await confirmed({ title: t("queue.removeH", nameInLine(one)), text: t("queue.remove"), yes: t("remove") }))) return;
+  if (one.first && !(await confirmed({ title: t("queue.removeH", nameInLine(one)), text: t("queue.remove", one.first), yes: t("remove") }))) return;
   trouble = inLine(id) ? null : { key: "line", text: `${nameInLine(one)}: ${reason("leftLine")}` }; // it had its turn while that was asked
   render();
   if (!trouble) invoke("queue_remove", { id });

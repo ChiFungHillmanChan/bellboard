@@ -2224,8 +2224,8 @@ fn a_new_agent_over_the_limit_waits_and_starts_when_there_is_room() {
     let queue = lined.auto()["queue"].clone();
     let since = queue[0]["since"].as_i64().unwrap();
     assert!((before..=now_ms()).contains(&since));
-    assert_eq!(queue[0], json!({ "id": 1, "tool": "claude", "folder": lined.folder("next"), "account": null, "since": since, "why": "most", "schedule": null, "phone": false, "first": true }));
-    assert_eq!((&queue[1]["id"], &queue[1]["tool"], &queue[1]["first"]), (&json!(2), &json!("codex"), &json!(false)));
+    assert_eq!(queue[0], json!({ "id": 1, "tool": "claude", "folder": lined.folder("next"), "account": null, "since": since, "why": "most", "schedule": null, "phone": false, "first": "go on" }));
+    assert_eq!((&queue[1]["id"], &queue[1]["tool"], queue[1].get("first")), (&json!(2), &json!("codex"), None));
     lined.stays();
     assert_eq!(lined.log("started"), []);
 
@@ -2245,6 +2245,24 @@ fn a_new_agent_over_the_limit_waits_and_starts_when_there_is_room() {
     assert_eq!(lock(&hub.terminals).open.len(), 4, "and nothing was closed for it");
     until("nothing is held then", || (lined.auto()["held"] == Value::Null).then_some(()));
     lined.end();
+}
+
+/// Two that wait for the same folder are told apart by it, in one row.
+#[test]
+fn the_line_shows_how_a_first_message_begins() {
+    let begins = |text: &str| auto::beginning(text);
+    for nothing in ["", " \n\t ", "\x1b\x07", "\u{3000}"] {
+        assert_eq!(begins(nothing), None, "{nothing:?}");
+    }
+    assert_eq!(begins("  mend\r\n\r\n\tthe \u{3000} shop\n").as_deref(), Some("mend the shop"));
+    assert_eq!(begins("a \x1b[31mred\x07 word").as_deref(), Some("a [31mred word"), "no command for a terminal, as it is typed");
+    // Characters and not bytes, and no character is cut in two.
+    for one in ["x", "字", "🦀"] {
+        assert_eq!(begins(&one.repeat(120)), Some(one.repeat(120)), "all of it");
+        assert_eq!(begins(&one.repeat(121)), Some(format!("{}…", one.repeat(119))), "it says that there is more");
+        assert_eq!(begins(&format!("{}  \n ", one.repeat(120))), Some(one.repeat(120)), "white space is no more");
+    }
+    assert_eq!(begins(&"word ".repeat(4_000)).map(|text| text.chars().count()), Some(120));
 }
 
 #[test]

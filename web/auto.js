@@ -1,7 +1,7 @@
 // What the app finds and does by itself: the section "Automation" of Settings, and the word above the board that leads
 // there. The app closes nothing. The user does, with the button of each line here. And the new agents that wait in the
 // line above the board until there is room.
-import { $, button, el, put } from "./dom.js";
+import { $, button, el, put, putCut } from "./dom.js";
 import { daysAgo, lampOf, memory, shortPath } from "./format.js";
 import { addSection, choice, parts, row, toggle } from "./settings.js";
 import { sync } from "./sync.js";
@@ -85,22 +85,27 @@ export function drawQueue(node, { auto, most, home, t, span, toolOf, nameInLine,
   keepPlace(rows, () => last, () => sync(rows, auto.queue, ({ id }) => String(id), ({ id }) => {
     const [start, out] = [inList("btn", (event) => onStart(id, event)), inList("btn", (event) => onRemove(id, event))];
     const line = row({ control: el("div", "pair", start, out) });
-    line.parts = { start, out, tool: el("span", "tag"), phone: el("span", "tag") };
+    line.parts = { start, out, tool: el("span", "tag"), phone: el("span", "tag"), place: el("span", "place"), begins: el("p", "begins") };
     const words = line.firstElementChild;
-    words.prepend(el("div", "line", words.firstElementChild, line.parts.tool, line.parts.phone));
+    words.prepend(line.parts.place, el("div", "line", words.firstElementChild, line.parts.tool, line.parts.phone), line.parts.begins);
     return line;
   }, (line, one) => {
-    const { start, out, tool, phone } = line.parts;
+    const { start, out, tool, phone, place, begins } = line.parts;
+    const at = auto.queue.indexOf(one) + 1;
     const why = auto.held ? t(`queue.why.${one.why}`, most) : t("queue.soon");
     line.update({ label: shortPath(one.folder, home), facts: `${t("waitingFor", whole(span(Date.now() - one.since)))} · ${why}` });
     line.querySelector("b").title = one.folder;
     put(tool, toolOf(one));
     put(phone, t("queue.phone"));
     phone.hidden = !one.phone;
+    // These two tell those apart that wait for the same folder.
+    put(place, String(at));
+    putCut(begins, one.first ?? "");
+    begins.hidden = !one.first;
     put(start, t("queue.now"));
     put(out, t("remove"));
-    start.setAttribute("aria-label", t("queue.nowOf", nameInLine(one)));
-    out.setAttribute("aria-label", t("queue.removeOf", nameInLine(one)));
+    start.setAttribute("aria-label", t("queue.nowOf", at, nameInLine(one)));
+    out.setAttribute("aria-label", t("queue.removeOf", at, nameInLine(one)));
   }));
 }
 

@@ -9,6 +9,7 @@ use bellboard_core::activity::{Activity, Kind};
 use bellboard_core::load::{smooth, Load, LoadMeter};
 use bellboard_core::procs::Processes;
 use bellboard_core::queue::{full, may_start, Held};
+use bellboard_core::screen;
 use bellboard_core::tools::HAS_PHONE;
 use bellboard_core::types::{Lamp, Session, Snapshot};
 use serde::Serialize;
@@ -68,8 +69,25 @@ pub struct QueuedView {
     pub schedule: Option<String>,
     /// It will be on the maker's own phone app too.
     pub phone: bool,
-    /// The user has typed a first message for it. That is lost when they take it out, so the page asks before.
-    pub first: bool,
+    /// How the first message begins that the user has typed for it, if they have: see `beginning`. It tells two that
+    /// wait for the same folder apart. The message is lost when they take this one out, so the page asks before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first: Option<String>,
+}
+
+/// At most so many characters of a first message are for the page. All of it can be very long, and it is told of the
+/// line again and again.
+const BEGINNING: usize = 120;
+
+/// The beginning of a message in one row, or nothing when there is nothing in it. Its last character says when there is
+/// more: where the page has room for all of this, nobody could see that otherwise.
+pub fn beginning(text: &str) -> Option<String> {
+    let row = screen::clean(text).split_whitespace().collect::<Vec<_>>().join(" ");
+    match row.chars().count() {
+        0 => None,
+        ..=BEGINNING => Some(row),
+        _ => Some(row.chars().take(BEGINNING - 1).chain(['…']).collect()),
+    }
 }
 
 /// Who has asked for an agent.
@@ -274,7 +292,7 @@ pub fn wait<R: Runtime>(app: &AppHandle<R>, new: New, by: By, why: Held) -> Resu
         return Err("updating"); // the line would end with this app
     }
     line.last += 1;
-    let first = new.first.as_deref().is_some_and(|text| !text.trim().is_empty());
+    let first = new.first.as_deref().and_then(beginning);
     let view = QueuedView { id: line.last, tool: new.tool.clone(), folder: new.folder.clone(), account, since: now_ms(), why, schedule: None, phone: new.phone, first };
     line.waiting.push(Waiting { view, new, by, starts: false });
     line.tell(app);

@@ -663,7 +663,7 @@ try {
     // With twelve in line there is less room for the accounts, and in a narrow window there may be none.
     for (const [width, least, inLine] of [[1280, 3, 0], [900, 2, 0], [560, 1, 0], [560, 0, 12], [900, 0, 12], [1280, 1, 12]]) {
       await resize(width);
-      await run(`on.auto({ payload: { idle: [], queue: Array.from({ length: ${inLine} }, (_, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account: null, since: Date.now(), why: "most", schedule: null, phone: false, first: false })), load: null, held: null, working: 0 } })`);
+      await run(`on.auto({ payload: { idle: [], queue: Array.from({ length: ${inLine} }, (_, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account: null, since: Date.now(), why: "most", schedule: null, phone: false })), load: null, held: null, working: 0 } })`);
       const [over, whole, half] = await run(`await wait(100); const bar = $$(".bar")[0], box = $$("#usage")[0].getBoundingClientRect();
         const inside = (n, r = n.getBoundingClientRect()) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.bottom <= box.bottom + 0.5;
         const seen = $$("#usage .meter").filter((m) => m.getBoundingClientRect().top < box.bottom);
@@ -678,7 +678,7 @@ try {
   await scene("the bar says in full what can be opened, where nothing has to give way for that", async () => {
     const TEXTS = { en: ["New agent", "New agent or terminal"], zh: ["開新 Agent", "開新 Agent 或 Terminal"] };
     await run(`${accounts} window.of = (count) => Array.from({ length: count }, (_, i) => ({ ...madeAccounts[0], id: "claude@" + i, name: i ? "work" + i : "", limits: [limit(300, 90 - i)] })); window.counted = { working: 3, waiting: 1, idle: 2 };
-      window.waitsFor = (count) => on.auto({ payload: { idle: [], queue: Array.from({ length: count }, (_, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account: null, since: Date.now(), why: "most", schedule: null, phone: false, first: false })), load: null, held: null, working: 0 } })`);
+      window.waitsFor = (count) => on.auto({ payload: { idle: [], queue: Array.from({ length: count }, (_, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account: null, since: Date.now(), why: "most", schedule: null, phone: false })), load: null, held: null, working: 0 } })`);
     /** Whether the bar has its order, and whether the long words are there exactly if they move and cut nothing:
      *  both are tried here. */
     const bar = ([short, long]) => run(`const box = (n) => n.getBoundingClientRect(), node = $$(".bar [data-new]")[0], words = node.textContent;
@@ -1384,7 +1384,7 @@ try {
       assert.deepEqual((await called("stop")).map((c) => [c.key, c.window]), [["claude:one", first]]);
     }
 
-    await run(`${resting} rest(["A", 90, 900], ["B", 80, 640], ["C", 70, 300]); on.auto({ payload: { idle: idles.map((one) => one.told), queue: [{ id: 1, tool: "claude", folder: "/w/line", account: null, since: Date.now(), why: "most", schedule: null, phone: false, first: true }], load: null, held: "most", working: 3 } }); ${automation}`);
+    await run(`${resting} rest(["A", 90, 900], ["B", 80, 640], ["C", 70, 300]); on.auto({ payload: { idle: idles.map((one) => one.told), queue: [{ id: 1, tool: "claude", folder: "/w/line", account: null, since: Date.now(), why: "most", schedule: null, phone: false, first: "go on" }], load: null, held: "most", working: 3 } }); ${automation}`);
     for (const [order, expected] of [
       // One question after the other, as it is on a fast computer.
       ["A yes told", "A"], ["A no told", ""], ["A escape told", ""], ["A no told A yes told", "A"], ["A no told B yes told", "B"], ["A yes told B no told", "A"],
@@ -1465,7 +1465,7 @@ try {
     replies.get_auto = async () => structuredClone(now);
     window.news = (more) => { Object.assign(now, more); on.auto({ payload: structuredClone(now) }); };
     window.given = 0;
-    window.waiting = ([folder, more]) => ({ id: ++given, tool: "claude", folder, account: null, since: Date.now() - 125_000, why: "most", schedule: null, phone: false, first: false, ...more });
+    window.waiting = ([folder, more]) => ({ id: ++given, tool: "claude", folder, account: null, since: Date.now() - 125_000, why: "most", schedule: null, phone: false, ...more });
     window.waits = (...list) => news({ held: "most", queue: list.map(waiting) });
     window.holds = (held, more) => {
       Object.assign(now, { held, working: 3, ...more });
@@ -1473,7 +1473,7 @@ try {
         if (line === false) return ++made;
         if (!line) throw "held";
         const { tool, folder, account, phone, first } = what.new;
-        news({ queue: [...now.queue, waiting([folder.replace("~", "/h"), { tool, account: account || null, why: held, phone, first: Boolean(first) }])] });
+        news({ queue: [...now.queue, waiting([folder.replace("~", "/h"), { tool, account: account || null, why: held, phone, ...(first && { first }) }])] });
         throw "queued";
       };
     };
@@ -1691,7 +1691,7 @@ try {
     const all = [["~/projects/shop", ["Claude Code"], "waiting for 2 min · starts when fewer than 3 are working"], ["/w/<b>api</b>", ["Claude Code · <i>work</i>", "On the phone"], "waiting for 2 min · starts when more memory is free"], ["/w/x", ["Codex"], "waiting for 2 min · starts when the processor is less busy"]];
     await shows(async () => [await inLine(), await barSays()], [all, "3 in line"]);
     assert.deepEqual(await run(`const box = (what) => $$(what)[0].getBoundingClientRect(); return [box("#queue").bottom <= box("#board .project").top, $$("#main > #queue").length, $$("#queue h3")[0].textContent, $$("#queue b b, #queue i").length, $$("#queue .pref b").map((n) => n.title), $$("#in-line")[0].title]`), [true, 1, "In line", 0, ["/h/projects/shop", "/w/<b>api</b>", "/w/x"], "New agents that wait until there is room. Click to see them."]);
-    assert.deepEqual(await run(`return $$("#queue button").map((n) => [n.textContent, n.getAttribute("aria-label")]).slice(0, 4)`), [["Start now", "Start now: Claude Code, ~/projects/shop"], ["Remove", "Remove: Claude Code, ~/projects/shop"], ["Start now", "Start now: Claude Code · <i>work</i>, /w/<b>api</b>"], ["Remove", "Remove: Claude Code · <i>work</i>, /w/<b>api</b>"]], "which one it is, for who cannot see the line");
+    assert.deepEqual(await run(`return $$("#queue button").map((n) => [n.textContent, n.getAttribute("aria-label")]).slice(0, 4)`), [["Start now", "Start now: number 1, Claude Code, ~/projects/shop"], ["Remove", "Remove: number 1, Claude Code, ~/projects/shop"], ["Start now", "Start now: number 2, Claude Code · <i>work</i>, /w/<b>api</b>"], ["Remove", "Remove: number 2, Claude Code · <i>work</i>, /w/<b>api</b>"]], "which one it is, for who cannot see the line");
     // The first one has its turn, and the others wait for something else now.
     await run(`window.kept = $$("#queue button")[3]; kept.focus(); news({ queue: now.queue.slice(1).map((one) => ({ ...one, why: "most" })) })`);
     await shows(async () => (await inLine()).map(([folder, , words]) => [folder, words.split(" · ")[1]]), [["/w/<b>api</b>", "starts when fewer than 3 are working"], ["/w/x", "starts when fewer than 3 are working"]]);
@@ -1707,7 +1707,7 @@ try {
   });
 
   await scene("one of the line starts at once or leaves it with one click, and is asked about only when something is lost", async () => {
-    await run(`${full}push({ id: "A" }); waits(["/w/one"], ["/w/two", { first: true }], ["/w/three"])`);
+    await run(`${full}push({ id: "A" }); waits(["/w/one"], ["/w/two", { first: "mend <i>it</i>" }], ["/w/three"])`);
     const button = (folder, i) => run(`const line = () => $$("#queue .pref").find((n) => n.querySelector("b").textContent === "${folder}"); await till(line); line().querySelectorAll("button")[${i}].click()`);
     const said = () => run(`return $$("#notice")[0].checkVisibility() ? $$("#notice")[0].textContent : ""`);
     const dialogs = () => run(`return $$("dialog[open]").length`);
@@ -1716,7 +1716,7 @@ try {
     await button("/w/three", 1);
     assert.deepEqual([await called("queue_remove"), await dialogs()], [[{ id: 3 }], 0], "nothing is lost with it");
     await button("/w/two", 1);
-    assert.deepEqual(await question('Take "Claude Code, /w/two" out of the line?'), ["It will not start, and the first message that you typed for it is lost.", "Remove"]);
+    assert.deepEqual(await question('Take "Claude Code, /w/two" out of the line?'), ["It will not start, and the first message that you typed for it is lost: “mend <i>it</i>”", "Remove"]);
     await decide(false);
     assert.equal((await called("queue_remove")).length, 1, "Cancel means no");
     await button("/w/two", 1);
@@ -1738,10 +1738,40 @@ try {
     await run(`replies.queue_start = async () => { throw "gone"; }`);
     await button("/w/one", 0);
     await shows(said, "", "that is no news");
-    await run(`settings.lang = "zh"; news({ queue: [waiting(["/w/two", { first: true }])] }); push({ id: "A" })`);
+    await run(`settings.lang = "zh"; news({ queue: [waiting(["/w/two", { first: "修好它" }])] }); push({ id: "A" })`);
     await button("/w/two", 1);
-    assert.deepEqual(await question("不再輪候開啟「Claude Code, /w/two」？"), ["它不會開啟，你為它輸入的第一則訊息亦會失去。", "移走"]);
+    assert.deepEqual(await question("不再輪候開啟「Claude Code, /w/two」？"), ["它不會開啟，你為它輸入的第一則訊息亦會失去：「修好它」", "移走"]);
     await decide(false);
+  });
+
+  await scene("those that wait for the same folder are told apart by their place, and by how their first message begins", async () => {
+    const [long, deep] = ["mend the <b>login</b> page & then ".repeat(4).slice(0, 119) + "…", `/w/${"a-folder-with-a-long-name/".repeat(6)}shop`];
+    await run(`${full}openedByApp(9); push({ id: "beside", terminal: 9 }); waits(["/w/shop", { first: "go on" }], ["/w/shop", { first: ${JSON.stringify(long)} }], ["/w/shop"], ["/w/shop"], [${JSON.stringify(deep)}, { first: ${JSON.stringify(long)}, account: "work", phone: true }])`);
+    const seen = () => run(`return $$("#queue .pref").map((n) => [".place", ".begins"].map((what) => { const part = n.querySelector(what); return part.checkVisibility() ? part.textContent : null; }))`);
+    await shows(seen, [["1", "go on"], ["2", long], ["3", null], ["4", null], ["5", long]]);
+    assert.deepEqual(await run(`return [$$("#queue .begins *").length, $$("#queue .begins")[1].title]`), [0, long], "it is text that somebody typed");
+    assert.deepEqual(await run(`return $$("#queue button").slice(4, 8).map((n) => n.getAttribute("aria-label"))`), ["Start now: number 3, Claude Code, /w/shop", "Remove: number 3, Claude Code, /w/shop", "Start now: number 4, Claude Code, /w/shop", "Remove: number 4, Claude Code, /w/shop"]);
+    // It is one row, and is cut where it does not fit.
+    const [short, cut] = [1, 2].map((n) => `$$("#queue .begins")[${n - 1}]`);
+    for (const beside of [false, true]) {
+      if (beside) await run(`$$(".row .name")[0].click(); await till(() => $$("#side-name")[0].checkVisibility())`);
+      for (const width of beside ? [900, 1280] : [560, 861]) {
+        await resize(width);
+        await shows(() => run(`const [short, cut] = [${short}, ${cut}], right = $$("#queue .rows")[0].getBoundingClientRect().right;
+          return [short.offsetHeight === cut.offsetHeight, short.scrollWidth > short.clientWidth, cut.scrollWidth > cut.clientWidth, $$("#main, #queue .rows, #queue .pref").filter((n) => n.scrollWidth > n.clientWidth).length, $$("#queue .pref *").filter((n) => n.getBoundingClientRect().right > right).length]`), [true, false, true, 0, 0], `${width}, ${beside ? "beside an agent" : "alone"}`);
+      }
+    }
+    // The question says which of them it is about.
+    await run(`$$("#queue button")[3].click()`);
+    assert.equal((await question('Take "Claude Code, /w/shop" out of the line?'))[0], `It will not start, and the first message that you typed for it is lost: “${long}”`);
+    await decide(false);
+    // Who had its turn leaves its place to the next one.
+    await run(`news({ queue: now.queue.slice(1) })`);
+    await shows(seen, [["1", long], ["2", null], ["3", null], ["4", long]]);
+    await run(`settings.lang = "zh"; push({ id: "beside", terminal: 9 })`);
+    await shows(() => run(`return $$("#queue button").slice(2, 4).map((n) => n.getAttribute("aria-label"))`), ["立即開啟：第 2 個，Claude Code, /w/shop", "移走：第 2 個，Claude Code, /w/shop"]);
+    await run(`localStorage.clear()`);
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("a click in the line never reaches the agent that has moved under the pointer", async () => {
@@ -1754,7 +1784,7 @@ try {
       const node = document.elementFromPoint(x + width / 2, y + height / 2).closest("button");
       node.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
       return node.getAttribute("aria-label")`);
-    assert.equal(hit, "Remove: Claude Code, /w/two");
+    assert.equal(hit, "Remove: number 1, Claude Code, /w/two");
     assert.deepEqual(await called("queue_remove"), [], "nobody has meant that one");
     await run(`await wait(700)`);
     await click("#queue button:nth-child(2)");
@@ -1762,10 +1792,10 @@ try {
   });
 
   await scene("the line works with the keyboard, and who goes through it goes on from the next one", async () => {
-    await run(`${full}push({ id: "A" }); waits(["/w/a"], ["/w/b", { first: true }], ["/w/c"], ["/w/d"]); replies.queue_remove = async ({ id }) => news({ queue: now.queue.filter((one) => one.id !== id) }); replies.queue_start = replies.queue_remove`);
+    await run(`${full}push({ id: "A" }); waits(["/w/a"], ["/w/b", { first: "go on" }], ["/w/c"], ["/w/d"]); replies.queue_remove = async ({ id }) => news({ queue: now.queue.filter((one) => one.id !== id) }); replies.queue_start = replies.queue_remove`);
     await shows(whoWaits, ["/w/a", "/w/b", "/w/c", "/w/d"]);
     const at = () => run(`const has = document.activeElement; return has === document.body ? "nowhere" : has.getAttribute("aria-label") ?? has.textContent`);
-    const [now, remove] = ["Start now: Claude Code, ", "Remove: Claude Code, "];
+    const [now, remove] = ["Start now: number 1, Claude Code, ", "Remove: number 1, Claude Code, "]; // the one before it has gone each time
     await run(`$$("#queue button")[0].focus()`);
     await strike("Tab", 9);
     assert.equal(await at(), `${remove}/w/a`);
@@ -1830,7 +1860,7 @@ try {
     // The question about one of them has the names too.
     await resize(560);
     for (const name of marked) {
-      await run(`waits(["/w/${name}/shop", { first: true }])`);
+      await run(`waits(["/w/${name}/shop", { first: "${name}" }])`);
       await shows(async () => (await whoWaits()).length, 1);
       await run(`$$("#queue button")[1].click()`);
       await question(`Take "Claude Code, /w/${name}/shop" out of the line?`);
@@ -4267,6 +4297,17 @@ try {
     }
     await run(`settings.phoneNew = false; waits(["/h/projects/shop"]); busy()`);
     await at("line-one", "", [[1280, 820], [900, 600], [560, 420]]);
+    // Some for the same folder, one with a long message in a long one, and the question about that.
+    const words = lang === "zh" ? ["修好登入頁面，再把所有測試由頭到尾執行一次，然後告訴我有什麼改變了，以及為什麼要這樣改。如果測試不通過，先找出原因，不要改動測試本身；完成後把改動分成幾個小的提交，每個提交都用一句話說明它做了什麼，最後列出仍未完成的事…", "讀一讀記錄"] : ["Mend the login page, then run all the tests from the beginning to the end and tell me what has changed and why it had…", "Read the logs"];
+    await run(`window.words = ${JSON.stringify(words)}; window.same = () => { waits(["/h/projects/shop", { first: words[1] }], ["/h/projects/shop"], ["/h/projects/shop"], ["/h/" + "a-folder-with-a-long-name/".repeat(5) + "shop", { first: words[0], account: "work", phone: true }]); busy(); }; same()`);
+    await at("line-words", "", [[1280, 820], [560, 420]]);
+    await at("line-words-end", `$$("#queue")[0].scrollIntoView({ block: "end" })`, [[560, 420]]);
+    await run(`$$(".row .name")[0].click()`);
+    await at("line-words-beside", "", [[1280, 820], [900, 600]]);
+    await run(`$$("#side-close")[0].click(); $$("#queue button")[7].click()`);
+    await until(async () => assert.ok(await run(`return $$("#confirm")[0].open`)));
+    await at("line-words-remove");
+    await decide(false);
     await run(`waits(["/h/projects/shop", { why: "memory", since: Date.now() - 3 * 3600_000 }], ["/h/projects/notes", { tool: "codex", why: "memory", since: Date.now() - 47 * 60_000 }], ["/h/" + "a-folder-with-a-long-name/".repeat(5) + "shop", { account: "work", why: "memory", phone: true }], ["/h/projects/the-website", { tool: "antigravity", why: "memory", phone: true, since: Date.now() - 9000 }]); busy()`);
     await at("line-many", "", [[1280, 820], [900, 600], [560, 420]]);
     await at("line-many-end", `$$("#queue")[0].scrollIntoView({ block: "end" })`, [[560, 420]]);
@@ -4278,7 +4319,7 @@ try {
     // Beside an agent.
     await run(`counted = { working: 3, waiting: 0, idle: 0 }; waits(["/h/projects/shop"], ["/h/projects/notes", { account: "work", phone: true }]); busy(); $$(".row .name")[0].click()`);
     await at("line-beside", "", [[1280, 820], [900, 600]]);
-    await run(`$$("#side-close")[0].click(); waits(["/h/projects/shop", { first: true }]); await till(() => $$("#queue button").length === 2); $$("#queue button")[1].click()`);
+    await run(`$$("#side-close")[0].click(); waits(["/h/projects/shop", { first: words[0] }]); await till(() => $$("#queue button").length === 2); $$("#queue button")[1].click()`);
     await until(async () => assert.ok(await run(`return $$("#confirm")[0].open`)));
     await at("line-remove");
     await decide(false);

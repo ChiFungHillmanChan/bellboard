@@ -146,6 +146,11 @@ main { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 28px; }
 #board, #past, #queue { max-width: 1160px; margin: 0 auto; }
 #queue { margin-bottom: 20px; }
 #queue b { font-weight: 600; }
+/* Its place in the line stands before all of its words. */
+#queue .pref > :first-child { display: grid; grid-template-columns: minmax(1.2em, auto) minmax(0, 1fr); gap: 0 8px; }
+#queue .pref > :first-child > :not(.place) { grid-column: 2; }
+.place { color: var(--second); font-variant-numeric: tabular-nums; }
+.begins { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #queue .line { flex-wrap: wrap; gap: 2px 8px; }
 #queue .line > * { min-width: 0; max-width: 100%; }
 #queue .tag { overflow: hidden; text-overflow: ellipsis; }
