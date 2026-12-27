@@ -926,7 +926,7 @@ try {
     // This one runs in the user's own shell, and does not end by itself.
     await run(`replies.stop = ({ force }) => (force ? Promise.resolve() : Promise.reject("stillRunning"))`);
     await close("B");
-    assert.deepEqual(await dialog(), ['Close "B"?', `${kept} It still runs a command it started. Closing ends that too.`, "Close"]);
+    assert.deepEqual(await dialog(), ['Close "B"?', `${kept} It still runs a command it started. Closing usually ends that too.`, "Close"]);
     await click("#confirm-yes");
     assert.equal((await dialog())[0], "It does not respond");
     await click("#confirm-yes");

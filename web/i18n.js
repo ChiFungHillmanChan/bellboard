@@ -154,7 +154,7 @@ export const TEXT = {
       for: (d) => `閒置了 ${d}`,
       sum: (n, memory) => [`${n} 個閒置`, memory].filter(Boolean).join("，"),
       open: "在設定顯示閒置的 Terminal",
-      closing: (past, commands) => `${past ? "對話會保留，可以在「以前的對話」繼續。" : "「以前的對話」沒有這個工具的對話，但工具本身可能有保留。"}${commands ? "它開始的指令仍在執行，關閉後會一併結束。" : ""}`,
+      closing: (past, commands) => `${past ? "對話會保留，可以在「以前的對話」繼續。" : "「以前的對話」沒有這個工具的對話，但工具本身可能有保留。"}${commands ? "它開始的指令仍在執行，關閉後通常會一併結束。" : ""}`,
     },
     did: {
       h: "Bellboard 自行做過的事",
@@ -405,7 +405,7 @@ export const TEXT = {
       for: (d) => `idle for ${d}`,
       sum: (n, memory) => [`${n} idle`, memory].filter(Boolean).join(", "),
       open: "Show the idle terminals in Settings",
-      closing: (past, commands) => `${past ? "The conversation is kept and can be continued from Past." : "Past has no conversations of this tool. The tool itself may have kept this one."}${commands ? " It still runs a command it started. Closing ends that too." : ""}`,
+      closing: (past, commands) => `${past ? "The conversation is kept and can be continued from Past." : "Past has no conversations of this tool. The tool itself may have kept this one."}${commands ? " It still runs a command it started. Closing usually ends that too." : ""}`,
     },
     did: {
       h: "What Bellboard did by itself",
