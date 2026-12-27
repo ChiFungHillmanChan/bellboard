@@ -398,8 +398,10 @@ struct Hub {
     heard: AtomicU64,
     /// A newer version, once one is out.
     newer: Mutex<Option<update::Newer>>,
-    /// This app ends, because the user quits or a new version is being put in place: no agent may start here now.
-    leaving: AtomicBool,
+    /// This app ends, because the user quits or because a new version is being put in place. Only the second can be over
+    /// again. See `leaves`.
+    quits: AtomicBool,
+    updates: AtomicBool,
     /// What the icon's menu shows now.
     menu: Mutex<Option<tray::Shown>>,
     /// Agents with a notification that is still on the screen.
@@ -473,9 +475,14 @@ impl Hub {
         self.with_terminal(id, |open| Ok(open.for_typing()?.saying.clone()))?
     }
 
+    /// Whether this app ends: no agent may start here now.
+    fn leaves(&self) -> bool {
+        self.quits.load(Ordering::SeqCst) || self.updates.load(Ordering::SeqCst)
+    }
+
     /// Whether what runs in this terminal is about to end, because the user closes it or the app. It can still read keys.
     fn ends(&self, open: &Open) -> bool {
-        self.leaving.load(Ordering::SeqCst) || lock(&open.written).closing
+        self.leaves() || lock(&open.written).closing
     }
 
     /// Whether the agent in a terminal asks something now, for the moment in which the terminal is locked.
@@ -687,7 +694,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let programs = hub.programs();
     // Held until the terminal is on the list and the page is told, so its end cannot come first.
     let mut terminals = lock(&hub.terminals);
-    if hub.leaving.load(Ordering::SeqCst) {
+    if hub.leaves() {
         return Err("updating");
     }
     let id = terminals.last + 1;
@@ -1316,11 +1323,10 @@ fn bring_up<R: Runtime>(app: &AppHandle<R>, key: Option<&str>) {
     }
 }
 
-/// Closes all terminals because the app ends, and waits for that. From here on none can open: the next one of the line
-/// would take the first place that is free.
+/// Closes all terminals because the app ends, and waits for that. Whoever calls this has seen to it that none can open:
+/// the next one of the line would take the first place that is free.
 fn end_terminals<R: Runtime>(app: &AppHandle<R>) {
     let hub = app.state::<Hub>();
-    hub.leaving.store(true, Ordering::SeqCst);
     lock(&hub.terminals).open.values().for_each(Open::close);
     for _ in 0..30 {
         if lock(&hub.terminals).open.is_empty() {
@@ -1330,10 +1336,16 @@ fn end_terminals<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// The same because the user quits. A new version that cannot be put in place just then changes nothing about that.
+fn end_all<R: Runtime>(app: &AppHandle<R>) {
+    app.state::<Hub>().quits.store(true, Ordering::SeqCst);
+    end_terminals(app);
+}
+
 /// Ends the app, and first the terminals inside it.
 #[tauri::command(async)]
 fn quit<R: Runtime>(app: AppHandle<R>) {
-    end_terminals(&app);
+    end_all(&app);
     app.exit(0);
 }
 
@@ -1687,7 +1699,8 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         asked: AtomicU64::new(0),
         heard: AtomicU64::new(0),
         newer: Mutex::default(),
-        leaving: AtomicBool::new(false),
+        quits: AtomicBool::new(false),
+        updates: AtomicBool::new(false),
         menu: Mutex::default(),
         told: Mutex::default(),
         answered: Mutex::default(),

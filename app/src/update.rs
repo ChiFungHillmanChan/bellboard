@@ -148,7 +148,7 @@ pub(crate) fn leave<R: Runtime>(app: &AppHandle<R>, agreed: &Agreed) -> Result<(
     if agreed.misses_one(&terminals, &line) {
         return Err("agentsRun"); // one was started in the meantime
     }
-    if hub.leaving.swap(true, Ordering::SeqCst) { Err("updating") } else { Ok(()) }
+    if hub.leaves() || hub.updates.swap(true, Ordering::SeqCst) { Err("updating") } else { Ok(()) }
 }
 
 async fn replace<R: Runtime>(app: &AppHandle<R>, agreed: &Agreed) -> Result<(), &'static str> {
@@ -187,10 +187,15 @@ async fn replace<R: Runtime>(app: &AppHandle<R>, agreed: &Agreed) -> Result<(), 
         installed
     };
     if installed.is_err() {
-        app.state::<Hub>().leaving.store(false, Ordering::SeqCst); // the app stays, and the line goes on
+        stay(&app.state());
         return Err("updateFailed");
     }
     app.restart()
+}
+
+/// The new version has not come, so the app stays, and the line goes on. Not when the user quits by now.
+pub(crate) fn stay(hub: &Hub) {
+    hub.updates.store(false, Ordering::SeqCst);
 }
 
 #[cfg(test)]

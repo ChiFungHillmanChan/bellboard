@@ -537,7 +537,7 @@ fn open_answer_and_stop() {
     assert_eq!(update::leave(app.handle(), &others), Err("agentsRun"), "this one was started after the user had agreed");
     assert_eq!(update::leave(app.handle(), &update::Agreed::to_all(&app.state::<Hub>())), Ok(()));
     assert_eq!(open(json!({ "new": { "tool": "claude", "folder": work } })), Err(json!("updating")), "it would end at once");
-    app.state::<Hub>().leaving.store(false, Ordering::SeqCst);
+    update::stay(&hub);
     lock(&app.state::<Hub>().newer).as_mut().unwrap().percent = Some(40);
     assert_eq!(call(&window, "update_now", json!({ "end": true })), Ok(Value::Null), "a second click changes nothing");
     assert_eq!(call(&window, "get_newer", json!({})).unwrap()["percent"], 40);
@@ -2127,7 +2127,7 @@ fn no_first_message_is_typed_while_its_terminal_or_the_app_ends() {
         agent.key(Lamp::Working);
     }
     lock(&hub.terminals).open[&closed.id].close();
-    hub.leaving.store(true, Ordering::SeqCst);
+    hub.updates.store(true, Ordering::SeqCst);
     for agent in [&closed, &kept, &late] {
         fs::write(agent.folder.join("go"), "").unwrap();
     }
@@ -2136,7 +2136,7 @@ fn no_first_message_is_typed_while_its_terminal_or_the_app_ends() {
     assert!(screen::typed_alone(&shows(&hub, late.id), "hello"), "Enter would have sent it");
 
     // The new version could not be put in place, so the app stays.
-    hub.leaving.store(false, Ordering::SeqCst);
+    update::stay(&hub);
     until("it is sent after all", || (kept.file("sent") == "hello\n").then_some(()));
     assert_eq!(kept.file("keys"), format!("idle now: {}\r", typed("hello")));
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
@@ -2667,7 +2667,7 @@ fn the_app_asks_before_it_ends_with_agents_in_the_line() {
     call(&lined.window, "heard", json!({})).unwrap();
 
     // While a new version is put in place nothing starts, and nothing is taken out for that.
-    hub.leaving.store(true, Ordering::SeqCst);
+    hub.updates.store(true, Ordering::SeqCst);
     lock(&hub.terminals).open[&works.id].close();
     until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
     until("the board knows it", || hub.session_in(works.id).is_none().then_some(()));
@@ -2683,7 +2683,7 @@ fn the_app_asks_before_it_ends_with_agents_in_the_line() {
     assert_eq!(call(&lined.window, "update_now", json!({ "end": false })), Err(json!("agentsRun")));
     assert_eq!(update::leave(lined.app.handle(), &update::Agreed { terminals: vec![], line: 1 }), Err("agentsRun"), "they were told of the first one only");
     // It did not work, so the line goes on.
-    hub.leaving.store(false, Ordering::SeqCst);
+    update::stay(&hub);
     until("both have started", || lined.is_open("one").and(lined.is_open("two")));
     lined.end();
 }
@@ -2698,7 +2698,11 @@ fn none_of_the_line_starts_while_the_app_ends() {
     for name in ["next", "after"] {
         assert_eq!(lined.ask(name, json!({ "first": "go on" }), Some(true)), Err(json!("queued")));
     }
-    end_terminals(lined.app.handle()); // as `quit` does
+    // A new version is being put in place, and that does not work while the app ends. It takes back only what it has said
+    // itself.
+    assert_eq!(update::leave(lined.app.handle(), &update::Agreed::to_all(&hub)), Ok(()));
+    end_all(lined.app.handle()); // as `quit` does
+    update::stay(&hub);
     let opened = || {
         let terminals = lock(&hub.terminals);
         (terminals.last, terminals.open.len())
@@ -2707,9 +2711,8 @@ fn none_of_the_line_starts_while_the_app_ends() {
     lined.stays();
     assert_eq!((opened(), lined.waits().len(), lined.log("started")), ((1, 0), 2, vec![]));
     assert_eq!(fs::read_to_string(lined.folder("next").join("keys")).unwrap_or_default(), "", "and nothing was typed");
-    // A new version that could not be put in place takes only back what it has said itself.
     assert_eq!(update::leave(lined.app.handle(), &update::Agreed::to_all(&hub)), Err("updating"));
-    assert!(hub.leaving.load(Ordering::SeqCst));
+    assert!(hub.leaves());
     lined.end();
 }
 

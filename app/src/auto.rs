@@ -13,7 +13,6 @@ use bellboard_core::screen;
 use bellboard_core::tools::HAS_PHONE;
 use bellboard_core::types::{Lamp, Session, Snapshot};
 use serde::Serialize;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
@@ -288,7 +287,7 @@ pub fn wait<R: Runtime>(app: &AppHandle<R>, new: New, by: By, why: Held) -> Resu
     let new = new.certain(&hub)?;
     let account = new.account.clone().filter(|name| !name.is_empty());
     let mut line = lock(&hub.line);
-    if hub.leaving.load(Ordering::SeqCst) {
+    if hub.leaves() {
         return Err("updating"); // the line would end with this app
     }
     line.last += 1;
@@ -390,7 +389,7 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
     // A clock that was set back must not keep them waiting.
     let soon = line.opened.is_some_and(|at| (0..BETWEEN).contains(&(now - at)));
     let mut next = None;
-    if room.is_ok() && !soon && !hub.leaving.load(Ordering::SeqCst) && !line.waiting.iter().any(|one| one.starts) {
+    if room.is_ok() && !soon && !hub.leaves() && !line.waiting.iter().any(|one| one.starts) {
         if let Some(one) = line.waiting.first_mut() {
             one.starts = true;
             next = Some((one.view.id, one.new.clone(), one.by));
