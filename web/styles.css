@@ -122,15 +122,23 @@ select {
 .left, .home { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .home { flex: 1; }
 .tools-row { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 1200px; margin: 0 auto; padding: 14px 20px 0; }
-#tool-filter { flex: none; } /* the search gives way first */
+/* The search gives way to the others, but a word that is typed there always has room. */
+#search { min-width: 130px; }
+#tool-filter { flex: none; max-width: 160px; }
 #idle, #idle[hidden] + #past-toggle { margin-left: auto; }
-/* Beside an agent there is not enough room for all of them. What appears only sometimes gets a line of its own. */
-@container (max-width: 480px) {
-  .tools-row { flex-wrap: wrap; }
-  #search { flex: 1 1 30px; }
-  #tool-filter { max-width: 45%; }
-  #idle { order: 1; flex: 1 0 100%; margin: 0; }
-  #idle + #past-toggle { margin-left: auto; }
+#idle { flex: none; }
+/* Beside an agent there is not enough room for all of them. What appears only sometimes gets a second line, on which
+   everything stands that comes after `::after`. */
+@container (max-width: 600px) {
+  .tools-row { flex-wrap: wrap; row-gap: 0; }
+  .tools-row::after { content: ""; order: 1; flex: none; width: 100%; }
+  #search { flex: 1 1 130px; }
+  #tool-filter { max-width: 35%; }
+  #idle { order: 2; margin-top: 8px; }
+}
+/* Here the filter has no room beside the search either. */
+@container (max-width: 420px) {
+  #tool-filter { order: 2; max-width: 45%; margin-top: 8px; }
 }
 main { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 28px; }
 #board, #past { max-width: 1160px; margin: 0 auto; }

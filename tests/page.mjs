@@ -856,48 +856,57 @@ try {
     await until(async () => assert.equal(await idleWord(), "1 idle, 700 MB", "a new page asks for what the app has found before"));
   });
 
-  await scene("the word above the board pushes nothing out of its row", async () => {
-    await run(`${resting} openedByApp(1); rest(["a", 90, 12000, { tool: "codex" }], ...Array.from({ length: 11 }, (_, i) => ["b" + i, 20, 3]))`);
+  await scene("the word above the board pushes nothing out of its row, and the search has room for a word in every window", async () => {
+    await run(`${resting} openedByApp(99); window.resting = (count) => { rest(...Array.from({ length: count }, (_, i) => ["b" + i, 90, 520])); board({ id: "a", terminal: 99, tool: "codex" }, { id: "b" }); }; resting(0)`);
     let beside = 0;
     for (const open of [false, true]) {
       if (open) await resize(1280);
-      if (open) await run(`$$(".row .name")[0].click()`);
-      for (const lang of ["en", "zh"]) for (let width = 560; width <= 1300; width += 74) {
+      if (open) await run(`$$(".row .name").find((n) => n.textContent === "a").click()`);
+      for (const [lang, typed] of [["en", "login"], ["zh", "登入頁"]]) for (const width of [560, 600, 640, 700, 780, 861, 900, 960, 1040, 1100, 1160, 1240, 1280, 1360, 1440, 1520]) {
         await resize(width, 420);
-        const { seen, out, over, cut, same } = await run(`settings.lang = "${lang}"; board(); await wait(20);
-          /** The others, but for the search, which has what is left. */
-          const others = () => ["#tool-filter", "#past-toggle"].map((what) => $$(what)[0].getBoundingClientRect().width).join();
-          const now = others();
-          $$("#idle")[0].hidden = true;
-          const same = now === others();
-          $$("#idle")[0].hidden = false;
-          const row = $$("#tools-row")[0], box = row.getBoundingClientRect(), all = [...row.children].filter((n) => n.checkVisibility()), at = all.map((n) => n.getBoundingClientRect());
-          return { same, seen: all.map((n) => n.id), out: at.filter((r) => r.left < box.left || r.right > box.right || r.bottom > box.bottom).length, cut: all.filter((n) => n.matches("button") && n.scrollWidth > n.clientWidth).map((n) => n.id),
-            over: at.filter((r, i) => at.some((other, k) => k < i && r.left < other.right && other.left < r.right && r.top < other.bottom && other.top < r.bottom)).length }`);
-        if (open && !seen.length) continue; // so narrow that the panel covers the board
-        if (open) beside++;
-        assert.deepEqual([seen, out, over, cut, same], [["search", "tool-filter", "idle", "past-toggle"], 0, 0, [], true], `${lang}, ${width}, ${open ? "beside an agent" : "alone"}`);
+        for (const count of [0, 1, 24]) {
+          const { seen, out, over, cut, same, room } = await run(`settings.lang = "${lang}"; resting(${count}); await wait(20);
+            const [search, filter, word, past] = ["search", "tool-filter", "idle", "past-toggle"].map((id) => $$("#" + id)[0]);
+            /** The others, but for the search, which has what is left. */
+            const others = () => [filter, past].map((n) => n.getBoundingClientRect().width).join();
+            const [now, hidden] = [others(), word.hidden];
+            word.hidden = true;
+            const same = now === others();
+            word.hidden = hidden;
+            search.value = "${typed}";
+            const row = $$("#tools-row")[0], box = row.getBoundingClientRect(), all = [...row.children].filter((n) => n.checkVisibility()), at = all.map((n) => n.getBoundingClientRect());
+            return { same, seen: all.map((n) => n.id), out: at.filter((r) => r.left < box.left || r.right > box.right || r.bottom > box.bottom).length, cut: all.filter((n) => n.matches("button") && n.scrollWidth > n.clientWidth).map((n) => n.id),
+              over: at.filter((r, i) => at.some((other, k) => k < i && r.left < other.right && other.left < r.right && r.top < other.bottom && other.top < r.bottom)).length,
+              // Two words with their own arrow have room in the filter, so one has it in a field that is as wide.
+              room: [search.offsetWidth, filter.offsetWidth, search.scrollWidth <= search.clientWidth] }`);
+          if (open && !seen.length) continue; // so narrow that the panel covers the board
+          if (open) beside++;
+          const where = `${lang}, ${width}, ${count} idle, ${open ? "beside an agent" : "alone"}`;
+          assert.deepEqual([seen, out, over, cut, same], [["search", "tool-filter", ...(count ? ["idle"] : []), "past-toggle"], 0, 0, [], true], where);
+          assert.ok(room[0] >= room[1] && room[2], `${where}: the search and the filter are ${room} wide`);
+        }
       }
     }
     assert.ok(beside > 0, "also beside an agent");
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
-  await scene("a click gives no other answer than the one it was meant for when the word above the board comes or goes", async () => {
+  await scene("a click gives no other answer than the one it was meant for when something above the board comes or goes", async () => {
     const choices = ["Keep the data", "Delete the data", "Ask me later"].map((label) => ({ label, description: "" }));
     const question = JSON.stringify({ id: "Q", terminal: 2, status: "waiting", ask: { id: "tq", kind: "question", tool: "", text: "", shown: "And the old data?", simple: true, questions: [{ text: "And the old data?", multi: false, choices }] } });
     await resize(900);
     await run(`${resting} openedByApp(1); openedByApp(2); show(1, "And the old data?\\n 1. Keep the data\\n 2. Delete the data\\n 3. Ask me later"); rest(["a", 12, 900]);
-      window.rested = (minutes) => { idles[0].told.since = idles[0].seen.since = Date.now() - minutes * 60_000; tell(); board(${question}); };
+      window.rested = (minutes, ...others) => { idles[0].told.since = idles[0].seen.since = Date.now() - minutes * 60_000; tell(); board(${question}, ...others); };
       rested(12); $$(".row .name").find((n) => n.textContent === "a").click(); await wait(700)`);
-    for (const [now, minutes, aimed, under] of [["comes", 90, "Delete the data", "Keep the data"], ["goes", 12, "Keep the data", "Delete the data"]]) {
+    const [down, up] = [["Delete the data", "Keep the data"], ["Keep the data", "Delete the data"]];
+    for (const [what, change, [aimed, under]] of [["the word comes", `90`, down], ["the word goes", `12`, up], ["the filter comes", `12, { id: "z", tool: "codex" }`, down], ["the filter goes", `12`, up]]) {
       const hit = await run(`const { x, y, width, height } = $$(".ask .choice").find((n) => n.textContent === "${aimed}").getBoundingClientRect();
-        rested(${minutes});
+        rested(${change});
         const node = document.elementFromPoint(x + width / 2, y + height / 2).closest("button");
         node.click();
         return node.textContent`);
-      assert.equal(hit, under, `the word ${now}, and another answer is under the pointer`);
-      assert.deepEqual(await called("answer"), [], `the word ${now}: nobody has meant that one`);
+      assert.equal(hit, under, `${what}, and another answer is under the pointer`);
+      assert.deepEqual(await called("answer"), [], `${what}: nobody has meant that one`);
       await run(`await wait(700)`);
     }
     await click(".ask .choice");
