@@ -85,7 +85,7 @@ pub fn beginning(text: &str) -> Option<String> {
     let row = screen::clean(text).split_whitespace().collect::<Vec<_>>().join(" ");
     match row.chars().count() {
         0 => None,
-        ..=BEGINNING => Some(row),
+        1..=BEGINNING => Some(row),
         _ => Some(row.chars().take(BEGINNING - 1).chain(['…']).collect()),
     }
 }
