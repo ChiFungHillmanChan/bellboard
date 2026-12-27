@@ -1,6 +1,6 @@
 // What the app finds and does by itself: the section "Automation" of Settings, and the word above the board that leads
 // there. The app closes nothing. The user does, with the button of each line here.
-import { button, el, put } from "./dom.js";
+import { $, button, el, put } from "./dom.js";
 import { daysAgo, lampOf, memory, shortPath } from "./format.js";
 import { addSection, parts, row } from "./settings.js";
 import { sync } from "./sync.js";
@@ -26,20 +26,42 @@ let now = null; // as the section was last drawn
 /** A time or a size, which is only whole on one line. */
 const whole = (text) => text.replaceAll(" ", "\u00a0");
 
+let asked = null; // the button whose question came last, if it had the focus: the dialog has that while it is open
+
+/** After the line at this place has gone, and the focus with it: who closes one after the other with the keyboard goes on
+ *  from the next line that is left, from the one before when there is none, or from the title. */
+function goOn(lines, place, title) {
+  const left = (some) => some.filter((line) => line.isConnected);
+  title.tabIndex = -1;
+  (left(lines.slice(place))[0]?.control ?? left(lines.slice(0, place)).at(-1)?.control ?? title).focus();
+}
+
 function drawIdle(node, ctx) {
   const { find, nameOf, toolOf, span, t } = ctx;
   const [title, about, rows] = node.children;
-  const list = resting(ctx);
+  const [dialog, lines, list] = [$("confirm"), [...rows.children], resting(ctx)];
+  const has = dialog.open ? asked : document.activeElement;
+  const place = lines.findIndex(({ control }) => control === has);
   put(title, t("idle.h"));
   put(about, t(list.length ? "idle.about" : "idle.none"));
   rows.hidden = !list.length;
-  sync(rows, list, ({ key }) => key, ({ key }) => row({ control: button("btn", () => now.closeIdle(key)) }), (line, { key, since, mb }) => {
+  sync(rows, list, ({ key }) => key, ({ key }) => row({ control: button("btn", ({ currentTarget }) => {
+    asked = document.activeElement === currentTarget ? currentTarget : null;
+    now.closeIdle(key);
+  }) }), (line, { key, since, mb }) => {
     const s = find(key);
     line.update({ label: nameOf(s), hint: [toolOf(s), t("idle.for", whole(span(Date.now() - since))), whole(memory(mb))].filter(Boolean).join(" · ") });
     line.querySelector("b").title = s.cwd;
     put(line.control, t("shut"));
     line.control.setAttribute("aria-label", t("tabs.close", nameOf(s)));
   });
+  if (place < 0 || lines[place].isConnected) return;
+  if (!dialog.open) return goOn(lines, place, title);
+  // Nothing behind a question can have the focus. When the dialog closes it finds nobody to give it back to.
+  dialog.addEventListener("close", () => {
+    const has = document.activeElement;
+    if (has === document.body || dialog.contains(has)) goOn(lines, place, title);
+  }, { once: true });
 }
 
 /** The page's own words for a code that the app wrote down. They are about then: the user reads them later. */

@@ -1031,6 +1031,47 @@ try {
     await click('#confirm button[value=""]');
   });
 
+  await scene("who closes one idle agent after the other with the keyboard goes on from the next line", async () => {
+    await run(`${resting} for (let id = 1; id <= 5; id++) openedByApp(id);
+      rest(["a", 90, 900], ["b", 80, 640], ["c", 70, 300], ["d", 60, 300], ["e", 50, 300]);
+      window.one = (name) => idles.find((one) => one.seen.id === name);
+      window.busy = (name) => { one(name).seen.status = "busy"; board(); };
+      window.gone = (name) => { const { terminal } = one(name).seen; idles = idles.filter((other) => other !== one(name)); on["terminal-ended"]({ payload: terminal }); tell(); board(); };
+      window.go = (name) => $$("#idle-list .pref").find((n) => n.querySelector("b").textContent === name).querySelector("button").focus();
+      await wait(50); $$(".row .name").find((n) => n.textContent === "a").click(); await wait(50); ${automation}; await wait(50)`);
+    const enter = () => send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+    const asked = () => until(async () => assert.ok(await run(`return $$("#confirm")[0].open`), "the question"));
+    /** Where the keyboard is: at which agent, or at what else. */
+    const at = () => run(`await wait(100); const has = document.activeElement; return has === document.body ? "nowhere" : (has.closest("#idle-list .pref")?.querySelector("b") ?? has).textContent`);
+    await run(`go("b")`);
+    await enter();
+    await asked();
+    await run(`$$("#confirm-yes")[0].focus()`);
+    await enter();
+    assert.equal(await at(), "b", "until it has ended");
+    assert.deepEqual((await called("stop")).map(({ key }) => key), ["claude:b"]);
+    await run(`gone("b")`);
+    assert.equal(await at(), "c", "the next one");
+    await enter();
+    await asked();
+    await run(`busy("c"); await wait(100)`);
+    await strike("Escape", 27);
+    assert.equal(await at(), "d", "it has begun to work while the question was open");
+    await run(`go("e"); busy("e")`);
+    assert.equal(await at(), "d", "there is none after it");
+    await run(`gone("d")`);
+    assert.equal(await at(), "a");
+    await enter();
+    await asked();
+    await run(`$$("#confirm-yes")[0].focus()`);
+    await enter();
+    await run(`await wait(100); gone("a")`);
+    assert.equal(await at(), "Idle terminals", "none is left, and its terminal was the one in the panel");
+    // Who is somewhere else stays there.
+    await run(`rest(["f", 90, 900], ["g", 80, 640]); await wait(50); $$("#settings-done")[0].focus(); gone("f")`);
+    assert.equal(await at(), "Done");
+  });
+
   await scene("Settings has a log of what Bellboard did by itself, in words", async () => {
     await run(`const at = (days) => { const day = new Date(); day.setHours(9, 5, 0, 0); day.setDate(day.getDate() - days); return day.getTime(); };
       window.entry = (days, kind, more) => ({ at: at(days), kind, name: "fix it", tool: "claude", folder: "/h/shop", why: "", ...more });
