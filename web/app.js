@@ -768,6 +768,7 @@ function renderNew() {
   put($("phone-hint"), about && t(about));
   const absent = state.tools.filter((tool) => !tool.installed).map((tool) => tool.name);
   put($("absent"), absent.length ? t("notInstalled", ...absent) : "");
+  put($("new-start"), t("start", toolName(chosen))); // in a low window the tool itself can be out of sight
   const folders = [...new Set([...recent, ...state.groups.map((g) => g.root)])].filter((f) => f && f !== state.home).slice(0, 6);
   sync($("folders"), folders, (folder) => folder, (folder) => {
     const button = el("button");

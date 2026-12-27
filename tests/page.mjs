@@ -424,6 +424,21 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
+  await scene("the button that starts says what it starts", async () => {
+    await run(`localStorage.removeItem("tool"); push({ id: "a" }); $$("[data-new]")[0].click()`);
+    const button = () => run(`return $$("#new-start")[0].textContent`);
+    const pick = (i) => run(`$$("#tools input").at(${i}).click()`);
+    for (const [lang, open] of [["en", "Open"], ["zh", "開啟"]]) {
+      await run(`settings.lang = "${lang}"; push({ id: "a" })`);
+      for (const [i, name] of [[0, "Claude Code"], [1, "Codex"], [-1, "Terminal"], [0, "Claude Code"]]) {
+        await pick(i);
+        assert.equal(await button(), `${open} ${name}`);
+      }
+    }
+    await run(`$$("#new-cancel")[0].click(); paths = {}; push({ id: "a" }); $$("[data-new]")[0].click()`);
+    assert.equal(await button(), "開啟 Terminal", "where no tool is installed");
+  });
+
   await scene("whoever switches the phone on can read first what leaves the computer", async () => {
     await run(`push(); on["settings-asked"]({ payload: "phone" }); await wait(50); window.first = $$("#settings-body [role=switch]")[0]`);
     const words = await run(`const { TEXT } = await import("/i18n.js"); return TEXT.en.confirm.phone`);

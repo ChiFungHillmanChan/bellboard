@@ -194,7 +194,7 @@ export const TEXT = {
     launchHint: "會執行該工具原本的程式，並使用你原有的設定。",
     shellHint: "會在這個資料夾開啟你平時的 shell，並使用你原有的設定。",
     notInstalled: (...names) => `這部電腦未安裝：${names.join("、")}`,
-    start: "開啟",
+    start: (tool) => `開啟 ${tool}`,
     cancel: "取消",
     launchError: {
       noTool: "請選擇一個工具。",
@@ -423,7 +423,7 @@ export const TEXT = {
     launchHint: "Runs the tool's own program, with your own settings.",
     shellHint: "Opens your usual shell in this folder, with your own settings.",
     notInstalled: (...names) => `Not installed on this computer: ${names.join(", ")}`,
-    start: "Open",
+    start: (tool) => `Open ${tool}`,
     cancel: "Cancel",
     launchError: {
       noTool: "Choose a tool.",
