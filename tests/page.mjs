@@ -934,6 +934,10 @@ try {
     await run(`window.kept = $$("#idle-list button")[1]; kept.focus(); idles[0].seen.status = "busy"; idles[1].told.mb = 700; tell(); board()`);
     assert.deepEqual((await idleList()).map(([name, line]) => [name, line.split(" · ").at(-1)]), [["<b>x</b>", "700_MB"], ["api", "idle for 11_min"]]);
     assert.equal(await run(`return kept === $$("#idle-list button")[0] && document.activeElement === kept`), true, "the same button, with the focus");
+    await run(`idles[1].seen.subagentRunning = 1; board()`);
+    assert.deepEqual((await idleList()).map(([name]) => name), ["api"], "it waits for a subagent, and closing would end that one too");
+    await run(`idles[1].seen.subagentRunning = 0; board()`);
+    assert.equal((await idleList()).length, 2);
     await run(`idles[1].seen.since = Date.now() - 4000; board()`);
     assert.deepEqual((await idleList()).map(([name]) => name), ["api"], "that one has worked in the meantime, and rests since a moment");
     await run(`push()`);
