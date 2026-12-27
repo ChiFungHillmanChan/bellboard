@@ -88,6 +88,7 @@ export const TEXT = {
       held: {
         most: (n, most) => `有 ${n} 個 agent 正在執行，你的上限是 ${most} 個。`,
         memory: (percent) => `記憶體快要用盡（${percent}%）。`,
+        pressure: "macOS 表示記憶體壓力偏高。",
         cpu: (percent) => `處理器正忙（${percent}%）。`,
       },
       wait: "加入輪候",
@@ -108,9 +109,18 @@ export const TEXT = {
     limit: {
       h: "電腦繁忙時",
       most: { name: "最多同時有多少個 agent 執行", hint: "看板上每個執行中的 agent 都計算在內，包括在其他 Terminal 的；閒置的不計算。" },
-      busy: { name: "記憶體或處理器快要用盡時，開啟 agent 前先提醒我", hint: "指記憶體用了超過 90%，或處理器用了超過 85%。其他監察程式計算記憶體的方法可能不同。" },
+      busy: {
+        name: "記憶體或處理器快要用盡時，開啟 agent 前先提醒我",
+        hint: {
+          unknown: "指剩餘的記憶體不多，或處理器用了超過 85%。",
+          percent: "指記憶體用了超過 90%，或處理器用了超過 85%。其他監察程式計算記憶體的方法可能不同。",
+          pressure: "指 macOS 的記憶體壓力（即「活動監視器」顯示的那個）不再正常，或處理器用了超過 85%。",
+        },
+      },
       off: "不限",
       load: (mem, cpu) => `記憶體 ${mem}%，處理器 ${cpu}%`,
+      pressure: (level, cpu) => `記憶體壓力${level}，處理器 ${cpu}%`,
+      level: { 1: "正常", 2: "偏高", 4: "極高" },
       promise: "Bellboard 絕不會暫停、減慢或停止任何正在執行的程式。你自己開啟 agent 時會先問你；由排程開啟的 agent 會輪候。第一個 agent 一定會開啟。",
     },
     ask: {
@@ -386,6 +396,7 @@ export const TEXT = {
       held: {
         most: (n, most) => `${n} agent${s(n)} ${n === 1 ? "is" : "are"} working, your limit is ${most}.`,
         memory: (percent) => `Memory is nearly full (${percent}%).`,
+        pressure: "macOS says that memory is under pressure.",
         cpu: (percent) => `The processor is busy (${percent}%).`,
       },
       wait: "Wait in line",
@@ -406,9 +417,18 @@ export const TEXT = {
     limit: {
       h: "When the computer is full",
       most: { name: "At most this many agents working at once", hint: "Every agent on the board that works counts, also in other terminals. One that is idle does not." },
-      busy: { name: "Warn before starting an agent while memory or the processor is nearly full", hint: "That is more than 90% of the memory or 85% of the processor in use. Other monitors may count memory in another way." },
+      busy: {
+        name: "Warn before starting an agent while memory or the processor is nearly full",
+        hint: {
+          unknown: "That is when little memory is left, or more than 85% of the processor is in use.",
+          percent: "That is more than 90% of the memory or 85% of the processor in use. Other monitors may count memory in another way.",
+          pressure: "That is when macOS's own memory pressure, the one that Activity Monitor draws, is no longer normal, or more than 85% of the processor is in use.",
+        },
+      },
       off: "Off",
       load: (mem, cpu) => `Memory ${mem}%, processor ${cpu}%`,
+      pressure: (level, cpu) => `Memory pressure ${level}, processor ${cpu}%`,
+      level: { 1: "normal", 2: "high", 4: "critical" },
       promise: "Nothing is ever paused, slowed or stopped. When you start an agent yourself you are asked; an agent that a schedule starts waits in line. The first agent always starts.",
     },
     ask: {

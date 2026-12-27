@@ -107,6 +107,18 @@ export function drawQueue(node, { auto, most, home, t, span, toolOf, nameInLine,
 /** So many agents may work at once. 0: as many as the user likes. */
 const LIMITS = [0, 1, 2, 3, 4, 6, 8];
 
+/** What decides whether memory is nearly full: a Mac has a word of its own for the pressure on it, and elsewhere a
+ *  percentage does. Only a reading tells which, and before the first one the page must not say what may be wrong. */
+export const goesBy = (load) => (load ? (load.pressure === undefined ? "percent" : "pressure") : "unknown");
+
+/** How full the computer is now. A word that the Mac did not say, or that is not known here, is none: then it is the
+ *  percentage, which is still true. */
+function loadWords(load, t) {
+  if (!load) return t("starting");
+  const [level, cpu] = [`limit.level.${load.pressure}`, Math.round(load.cpu)];
+  return t(level) === level ? t("limit.load", Math.round(load.mem), cpu) : t("limit.pressure", t(level), cpu);
+}
+
 /** When the user is asked before one more agent starts. How full the computer is stands there only while they want to be
  *  warned of that: otherwise the app does not look. */
 function drawLimit(node, { auto, state, set, t }) {
@@ -123,9 +135,9 @@ function drawLimit(node, { auto, state, set, t }) {
   most.control.update({ value: mostWorking, options: LIMITS.map((n) => [n, n ? String(n) : t("limit.off")]) });
   most.update({ label: t("limit.most.name"), hint: t("limit.most.hint") });
   busy.control.update({ on: holdBusy, label: t("limit.busy.name") });
-  busy.update({ label: t("limit.busy.name"), hint: t("limit.busy.hint") });
+  busy.update({ label: t("limit.busy.name"), hint: t(`limit.busy.hint.${goesBy(auto.load)}`) });
   $("load").hidden = !holdBusy;
-  put($("load"), auto.load ? t("limit.load", Math.round(auto.load.mem), Math.round(auto.load.cpu)) : t("starting"));
+  put($("load"), loadWords(auto.load, t));
   put(promise, t("limit.promise"));
 }
 

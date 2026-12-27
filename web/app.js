@@ -1,4 +1,4 @@
-import { drawQueue, few, idleWords, rests } from "./auto.js";
+import { drawQueue, few, goesBy, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
 import { $, askWith, button, confirmed, createMeter, el, put, putMeter, settleLast } from "./dom.js";
@@ -969,7 +969,11 @@ $("first").addEventListener("focus", () => $("first").scrollIntoView({ block: "n
 
 $("new-cancel").addEventListener("click", () => $("new").close());
 
-const heldWords = ({ held, working, load }) => (held === "most" ? t("queue.held.most", working, state.settings.mostWorking) : t(`queue.held.${held}`, Math.round((held === "memory" ? load?.mem : load?.cpu) ?? 0)));
+function heldWords({ held, working, load }) {
+  if (held === "most") return t("queue.held.most", working, state.settings.mostWorking);
+  if (held === "memory" && goesBy(load) === "pressure") return t("queue.held.pressure"); // no percentage has decided it
+  return t(`queue.held.${held}`, Math.round((held === "memory" ? load?.mem : load?.cpu) ?? 0));
+}
 /** The question was about the agent as it was chosen then. */
 function unhold() {
   if (!held) return;

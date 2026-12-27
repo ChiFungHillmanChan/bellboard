@@ -1618,6 +1618,17 @@ try {
     assert.equal((await foot())[0], false, "and can begin again");
   });
 
+  await scene("where the system has a word of its own for the memory, the question says that and no number", async () => {
+    await run(full);
+    for (const [held, load, lang, words] of [["memory", { cpu: 20, mem: 40, pressure: 2 }, "en", "macOS says that memory is under pressure."], ["memory", { cpu: 20, mem: 95, pressure: 4 }, "en", "macOS says that memory is under pressure."], ["cpu", { cpu: 88, mem: 95, pressure: 1 }, "en", "The processor is busy (88%)."],
+      ["memory", { cpu: 20, mem: 40, pressure: 2 }, "zh", "macOS 表示記憶體壓力偏高。"], ["cpu", { cpu: 88, mem: 95, pressure: 1 }, "zh", "處理器正忙（88%）。"]]) {
+      await run(`holds("${held}", { load: ${JSON.stringify(load)} }); settings.lang = "${lang}"; push({ id: "A" })`);
+      await opens();
+      await shows(async () => (await foot())[1], words, `${held}, ${lang}`);
+      await strike("Escape", 27);
+    }
+  });
+
   await scene("in every window the question is in sight as a whole, with the words for the phone", async () => {
     await run(`localStorage.setItem("folders", JSON.stringify(Array.from({ length: 6 }, (_, i) => "/w/some-project-" + i))); localStorage.setItem("tool", "claude"); window.old = true`);
     await send("Page.reload");
@@ -1625,9 +1636,9 @@ try {
     await run(`${full}madeAccounts = [{ id: "claude", tool: "claude", name: "", email: "me@example.com", plan: "", limits: [], chosen: true, signedIn: true, at: 1 }]; paths = Object.fromEntries(["claude", "codex", "antigravity", "grok", "gemini", "copilot"].map((id) => [id, "/h/bin/" + id]))`);
     for (const lang of ["en", "zh"]) for (const [width, height] of [[560, 420], [1000, 600], [1280, 820]]) for (const on of [true, false]) {
       await resize(width, height);
-      for (const held of ["most", "memory", "cpu"]) {
-        const where = `${width}x${height} ${lang}, ${held}, ${on}`;
-        await run(`holds("${held}", { working: 24, load: { cpu: 100, mem: 100 } }); settings.lang = "${lang}"; settings.phoneNew = ${on}; push({ id: "a" })`);
+      for (const [held, more = ""] of [["most"], ["memory"], ["memory", ", pressure: 2"], ["cpu"]]) {
+        const where = `${width}x${height} ${lang}, ${held}${more}, ${on}`;
+        await run(`holds("${held}", { working: 24, load: { cpu: 100, mem: 100${more} } }); settings.lang = "${lang}"; settings.phoneNew = ${on}; push({ id: "a" })`);
         await opens();
         await shows(() => run(`${sees} const parts = ["#held-why", "#held-anyway", "#held-wait", "#new-cancel", "#phone-check", ...(${on} ? ["#phone-hint"] : [])].map((what) => $$(what)[0]);
           return [parts.map((n) => Boolean(n.textContent) && sees(n)), document.activeElement.id, $$("#held-why, #new-foot .actions button").filter((n) => n.checkVisibility() && n.scrollWidth > n.clientWidth).length]`), [Array(on ? 6 : 5).fill(true), "held-wait", 0], where);
@@ -1861,6 +1872,37 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
     await click("#limit [role=switch]");
     await shows(load, null, "nor when it is off again");
+  });
+
+  await scene("Settings says of the memory what the system itself goes by, and nothing that may be wrong before that is known", async () => {
+    await run(`${full}settings.holdBusy = true; push(); ${automation}`);
+    const says = () => run(`return [...$$("#limit .pref")[1].querySelectorAll(".small")].filter((n) => n.checkVisibility()).map((n) => n.textContent.replaceAll("\\u00a0", " "))`);
+    const hints = {
+      en: ["That is when little memory is left, or more than 85% of the processor is in use.", "That is more than 90% of the memory or 85% of the processor in use. Other monitors may count memory in another way.",
+        "That is when macOS's own memory pressure, the one that Activity Monitor draws, is no longer normal, or more than 85% of the processor is in use."],
+      zh: ["指剩餘的記憶體不多，或處理器用了超過 85%。", "指記憶體用了超過 90%，或處理器用了超過 85%。其他監察程式計算記憶體的方法可能不同。",
+        "指 macOS 的記憶體壓力（即「活動監視器」顯示的那個）不再正常，或處理器用了超過 85%。"],
+    };
+    const lines = {
+      en: ["Reading…", "Memory 61%, processor 23%", "Memory pressure normal, processor 23%", "Memory pressure high, processor 23%", "Memory pressure critical, processor 23%"],
+      zh: ["正在讀取……", "記憶體 61%，處理器 23%", "記憶體壓力正常，處理器 23%", "記憶體壓力偏高，處理器 23%", "記憶體壓力極高，處理器 23%"],
+    };
+    for (const lang of ["en", "zh"]) {
+      const [[unknown, percent, own], [reading, numbers, ...words]] = [hints[lang], lines[lang]];
+      const said = async (load, now, why) => {
+        await run(`news({ load: ${JSON.stringify(load)} }); settings.lang = "${lang}"; push()`);
+        await shows(says, now, `${lang}, ${why}`);
+      };
+      await said(null, [unknown, reading], "nothing is read yet");
+      await said({ cpu: 23, mem: 61 }, [percent, numbers], "a percentage decides");
+      for (const [i, pressure] of [1, 2, 4].entries()) await said({ cpu: 23, mem: 61, pressure }, [own, words[i]], `level ${pressure}`);
+      await said({ cpu: 23, mem: 61, pressure: 0 }, [own, numbers], "there is a word, but it could not be read");
+      for (const width of [560, 861, 1280]) {
+        await resize(width);
+        await shows(() => run(`const end = $$("#limit .rows")[0].getBoundingClientRect().right; return [document.documentElement.lang.slice(0, 2), $$("#settings-body")[0].scrollWidth > $$("#settings-body")[0].clientWidth, $$("#limit *").filter((n) => n.getBoundingClientRect().right > end).length]`), [lang, false, 0], `${width}`);
+      }
+      await send("Emulation.clearDeviceMetricsOverride");
+    }
   });
 
   await scene("how full the computer is costs the page nothing while nobody looks at that", async () => {
@@ -4210,12 +4252,12 @@ try {
       window.counted = { working: 3, waiting: 0, idle: 0 };
       busy()`);
     // The question in the dialog, with each of the three reasons, and with the words for the phone.
-    for (const [why, more, phone] of [["most", "", false], ["memory", "load: { cpu: 20, mem: 92 }", false], ["cpu", "load: { cpu: 88, mem: 50 }", false], ["most", "", true]]) {
+    for (const [why, more, phone, name = why] of [["most", "", false], ["memory", "load: { cpu: 20, mem: 92 }", false], ["memory", "load: { cpu: 20, mem: 60, pressure: 2 }", false, "pressure"], ["cpu", "load: { cpu: 88, mem: 50 }", false], ["most", "", true, "most-phone"]]) {
       await run(`holds("${why}", { ${more} }); settings.phoneNew = ${phone}; busy()`);
       await opens("~/projects/shop");
       await until(async () => assert.ok(await run(`return $$("#held-why")[0].checkVisibility()`)));
       await strike("Shift", 16); // as with the keyboard: with the ring of the focus
-      await at(`held-${why}${phone ? "-phone" : ""}`, "", [[1280, 820], [1000, 600], [560, 420]]);
+      await at(`held-${name}`, "",[[1280, 820], [1000, 600], [560, 420]]);
       await strike("Escape", 27);
     }
     await run(`settings.phoneNew = false; waits(["/h/projects/shop"]); busy()`);
@@ -4238,11 +4280,15 @@ try {
     await run(`replies.queue_start = async () => { throw "noFolder"; }; $$("#queue button")[0].click(); await till(() => $$("#notice")[0].checkVisibility())`);
     await at("line-failed");
     // Settings.
-    await run(`replies.queue_start = null; ${automation}`);
+    await run(`replies.queue_start = null; news({ load: null }); ${automation}`); // nobody reads it while the switch is off
     await at("limit-off", `$$("#limit")[0].scrollIntoView()`);
     await run(`settings.mostWorking = 3; settings.holdBusy = true; news({ load: { cpu: 23, mem: 61 } }); busy()`);
     await at("limit-on", `$$("#limit")[0].scrollIntoView()`);
     await at("limit-on-end", `$$("#limit > .small")[0].scrollIntoView({ block: "end" })`, [[560, 420]]);
+    for (const [pressure, word] of [[1, "normal"], [2, "high"], [4, "critical"]]) {
+      await run(`news({ load: { cpu: 23, mem: 61, pressure: ${pressure} } }); busy()`);
+      await at(`limit-mac-${word}`, `$$("#limit > .small")[0].scrollIntoView({ block: "end" })`);
+    }
     await run(`on["settings-asked"]({ payload: "calls" })`);
     await at("calls-line", `$$("#settings-body")[0].scrollTop = 1e4`);
     const rows = Array.from({ length: 12 }, (_, i) => (i % 4 === 3 ? "" : `${i + 1}  ${["error: could not read the settings of this folder", "  at /h/projects/shop/node_modules/some-package-with-a-long-name/dist/index.js:1024:17", "Please run /login and then start again"][i % 3]} ${"and more of the same line ".repeat(i % 3)}`)).join("\n");
