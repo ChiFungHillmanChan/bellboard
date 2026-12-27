@@ -2590,7 +2590,27 @@ try {
       await run(`$$("#settings-nav [data-key=${id}]")[0].click()`);
       await picture(`narrow-${id}`);
     }
-    await run(`$$("#settings-done")[0].click()`);
+    // In the smallest window, from the top and at the end. One tool is in a folder with a long name.
+    await run(`paths.gemini = "/opt/${"a-folder-with-a-long-name/".repeat(5)}bin/gemini"; moreTools = [["gemini", "Gemini CLI"], ["grok", "Grok Build"]]; fill()`);
+    await resize(560, 420);
+    for (const id of ["agents", "phone", "general"]) {
+      await run(`$$("#settings-nav [data-key=${id}]")[0].click()`);
+      await picture(`smallest-${id}`);
+      await run(`$$("#settings-body")[0].scrollTop = 1e4`);
+      await picture(`smallest-${id}-end`);
+    }
+    await resize(1280);
+    await run(`$$("#settings-nav [data-key=agents]")[0].click()`);
+    await picture("agents-long-path");
+    await run(`settings.phoneNew = true; $$("#settings-nav [data-key=phone]")[0].click(); fill(); $$("#settings-body [role=switch]")[0].focus()`);
+    await strike("Shift", 16);
+    await picture("phone-on");
+    await run(`$$("#settings-done")[0].click(); $$("[data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"`);
+    await picture("new-phone");
+    await resize(560, 420);
+    await picture("smallest-new-phone");
+    await run(`settings.phoneNew = false; delete paths.gemini; moreTools = []; $$("#new-cancel")[0].click(); fill()`);
+    await resize(560, 720);
     await picture("narrow-board");
     await resize(1280);
     await run(`$$(".row .name")[1].click(); await wait(50)`);
@@ -2688,6 +2708,17 @@ try {
     await smallest("smallest-tabs-many");
     await run(`$$("#side-tabs [role=tab]")[1].click()`);
     await smallest("smallest-plain");
+    // The shortcuts, as they are written on each system.
+    for (const mac of [true, false]) {
+      await as(mac);
+      await run(`settings.lang = "${lang}"; push(); on["settings-asked"]({ payload: "general" })`);
+      await picture(`shortcuts-${mac ? "mac" : "windows"}`);
+      await resize(560, 420);
+      await run(`$$("#settings-body")[0].scrollTop = 1e4`);
+      await picture(`smallest-shortcuts-${mac ? "mac" : "windows"}`);
+      await resize(1280);
+    }
+    await send("Emulation.setUserAgentOverride", { userAgent: "" });
   });
 } catch (error) {
   failed = error;
