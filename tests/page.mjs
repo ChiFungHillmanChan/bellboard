@@ -1869,9 +1869,11 @@ try {
       await run(`settings.lang = "${lang}"; push()`);
       await shows(() => run(`const end = $$("#limit .rows")[0].getBoundingClientRect().right; return [document.documentElement.lang.slice(0, 2), $$("#settings-body")[0].scrollWidth > $$("#settings-body")[0].clientWidth, $$("#limit *").filter((n) => n.getBoundingClientRect().right > end).length]`), [lang, false, 0], `${width}`);
     }
-    await send("Emulation.clearDeviceMetricsOverride");
+    // While the window still has a size that is known: right after that is taken back, a button can be read at one place
+    // and be at another when the click comes.
     await click("#limit [role=switch]");
     await shows(load, null, "nor when it is off again");
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("Settings says of the memory what the system itself goes by, and nothing that may be wrong before that is known", async () => {
