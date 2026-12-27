@@ -20,10 +20,12 @@ if (process.platform !== "darwin") {
 
 /** The most that `--check` allows, in percent of one core of an Apple-silicon laptop. What agents write
  *  costs the app something, as it has to read it. The page pays only for what is on the screen. For a flood it
- *  is the most memory of the page in MB, and how many seconds after the last byte the page has drawn it.
- *  PROVISIONAL: the numbers of both floods are guesses, not measured. They are to be about 1.5 times the worst of
- *  three runs on a quiet computer, each of its own case. */
-const BUDGETS = { front: { app: 1.5, page: 1.5, GPU: 1 }, hidden: { total: 1 }, busy: { page: 1.5, GPU: 1 }, "busy-shown": {}, flood: { memory: 600, drawn: 5 }, "flood-lines": { memory: 600, drawn: 5 } };
+ *  is the most memory of the page in MB, and how many seconds after the last byte the page has drawn it. The memory
+ *  is 1.5 times the most of three runs on such a laptop, which was 460 MB with long lines and 361 MB with short ones.
+ *  The page had drawn all after 0.02 s at the most; less than a second would say more about the computer. These runs
+ *  were made behind a locked screen, with a window that was taken for seen and an app that was kept awake. When the
+ *  app did not wait for the page yet, long lines took 1290 MB to 5157 MB there, and the terminal did not answer. */
+const BUDGETS = { front: { app: 1.5, page: 1.5, GPU: 1 }, hidden: { total: 1 }, busy: { page: 1.5, GPU: 1 }, "busy-shown": {}, flood: { memory: 700, drawn: 1 }, "flood-lines": { memory: 550, drawn: 1 } };
 const POURING = 6;
 /** What the user's shell is in a flood, whose case it gets as its argument. It has a program write all that and asks
  *  where the cursor is: the page answers once it has drawn it. Then a program writes without an end until Ctrl+C,
@@ -165,13 +167,12 @@ async function flood() {
   const { size, wrote, drawn, stopped, byApp } = JSON.parse(readFileSync(join(data, "said.json"), "utf8"));
   const after = (seconds) => (seconds === null ? "no answer in 30 s" : `${seconds.toFixed(2)} s`);
   assert.notDeepEqual(size, [100, 30], "the terminal never was on the screen");
-  // It cannot be told from here which of the two it was.
-  assert.ok(!byApp, "the app has answered, as no page showed the terminal. Either nobody saw the window for a while: then measure again. Or the page was given up, as it was too slow and said nothing for 3 s: then this has failed");
   console.log(`${options.case}, ${options.case === "flood" ? "80 MB of long lines" : "2 MB of short lines"} in a terminal of ${size.join(" x ")}`);
   parts.forEach(({ name }, i) => console.log(`  ${name.padEnd(9)}${String(before[i]).padStart(6)} MB before, ${most[i]} MB at the most`));
   console.log(`  written in ${wrote.toFixed(2)} s, and all of it drawn after that: ${after(drawn)}`);
   console.log(`  all drawn after Ctrl+C: ${after(stopped)}`);
-  console.log(`  provisional limits, not measured yet: page ${budget.memory} MB, drawn after ${budget.drawn} s`);
+  // It cannot be told from here which of the two it was.
+  assert.ok(!byApp, "the app has answered, as no page showed the terminal. Either nobody saw the window for a while: then measure again. Or the page was given up, as it was too slow and said nothing for 3 s: then this has failed");
   // Whatever the limits are: a terminal that does not answer is dead, or as good as that.
   assert.ok(drawn !== null && stopped !== null, `no answer ${drawn === null ? "when all was written" : "after Ctrl+C"}`);
   return { memory: most[parts.findIndex(({ name }) => name === "page")], drawn };
