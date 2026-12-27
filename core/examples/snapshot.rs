@@ -7,7 +7,7 @@ fn main() {
     let shell = login_shell().unwrap_or_default();
     let programs = Programs::new(&home, Some(shell.path).filter(|path| !path.is_empty()));
     let claude = env::var_os("BELLBOARD_CLAUDE").map(PathBuf::from).or_else(|| programs.find("claude"));
-    let tools: Vec<ToolInfo> = TOOLS.iter().map(|t| ToolInfo { id: t.id, name: t.name, installed: programs.find(t.program).is_some() }).collect();
+    let tools: Vec<ToolInfo> = TOOLS.iter().map(|t| t.info(programs.find(t.program))).collect();
     let accounts = {
         let mut accounts = Accounts::open(PathBuf::new(), &home);
         for (tool, variable, theirs) in [(CLAUDE, "CLAUDE_CONFIG_DIR", shell.claude), (CODEX, "CODEX_HOME", shell.codex)] {

@@ -224,12 +224,20 @@ pub struct Counts {
     pub open: usize,
 }
 
-/// A tool as the window shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// A tool as the window shows it, and what this app can do with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ToolInfo {
     pub id: &'static str,
     pub name: &'static str,
     pub installed: bool,
+    /// Where its program was found.
+    pub path: Option<String>,
+    /// Its state, questions, conversation and use are read. Of the others it is known that they are open.
+    pub full: bool,
+    /// Its maker has a remote control that can be switched on from here.
+    pub phone: bool,
+    /// It can have several accounts side by side.
+    pub accounts: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,11 +281,14 @@ pub struct Settings {
     pub usage: bool,
     /// Show that beside the icon in the menu bar.
     pub bar_usage: bool,
+    /// Start new agents with their maker's own remote control on, where there is one. A request for a new
+    /// agent can say something else.
+    pub phone_new: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask, updates: true, usage: true, bar_usage: false }
+        Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask, updates: true, usage: true, bar_usage: false, phone_new: false }
     }
 }
 

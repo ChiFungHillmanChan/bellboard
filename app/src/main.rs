@@ -21,7 +21,7 @@ use bellboard_core::status::State as Said;
 use bellboard_core::status_line;
 use bellboard_core::subagents::record_of;
 use bellboard_core::talk::{read_sub_talk, read_talk, Turn};
-use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, SHELL, TOOLS};
+use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, HAS_PHONE, SHELL, TOOLS};
 use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo};
 use bellboard_core::usage::Usage;
 use serde::{Deserialize, Serialize};
@@ -62,8 +62,6 @@ mod system {
 
 /// `claude agents`, and which tools are installed.
 const SLOW_REFRESH: Duration = Duration::from_secs(30);
-/// Tools whose makers let a session go on in their own phone app. This app opens no way in itself.
-const HAS_PHONE: &[&str] = &[CLAUDE, ANTIGRAVITY];
 /// A living page answers at once, also when it is busy or hidden.
 const PAGE_ANSWERS: Duration = Duration::from_secs(4);
 /// A question that is still there this long after an answer did not get it, and may be answered again.
@@ -526,9 +524,8 @@ enum What {
         folder: String,
         /// The name of the account. Without one it is the account that the user has chosen.
         account: Option<String>,
-        /// Also on the maker's own phone app.
-        #[serde(default)]
-        phone: bool,
+        /// Also on the maker's own phone app. When nothing is said the setting decides.
+        phone: Option<bool>,
         /// Typed and sent once the agent waits for the user.
         #[serde(default)]
         first: Option<String>,
@@ -558,6 +555,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let (tool, program, folder, args, record, key, ours, account) = match what {
         What::New { tool, folder, account, phone, first: text } => {
             first = text.filter(|text| !text.trim().is_empty()).map(|text| message(&text)).transpose()?;
+            let phone = phone.unwrap_or_else(|| lock(&hub.settings).get().phone_new);
             let args = if phone && HAS_PHONE.contains(&tool.as_str()) { vec!["--remote-control".to_string()] } else { vec![] };
             let (program, folder, account) = (find(&tool)?, hub.folder(&folder)?, hub.account_for(&tool, account.as_deref())?);
             let ours = tool == CLAUDE;
@@ -1240,8 +1238,8 @@ fn tell<R: Runtime>(app: &AppHandle<R>, news: &[Event], snapshot: &Snapshot, set
 /// What can be opened here: every tool, and a plain terminal as the last one. The page has its own words
 /// for that.
 fn installed(hub: &Hub) -> Vec<ToolInfo> {
-    let tools = TOOLS.iter().map(|t| ToolInfo { id: t.id, name: t.name, installed: hub.program(t.id).is_some() });
-    tools.chain([ToolInfo { id: SHELL, name: "Terminal", installed: true }]).collect()
+    let tools = TOOLS.iter().map(|t| t.info(hub.program(t.id)));
+    tools.chain([ToolInfo { id: SHELL, name: "Terminal", installed: true, ..Default::default() }]).collect()
 }
 
 /// `BELLBOARD_OPEN=<file>`: agents to open at the start, without a click. `tests/cost.mjs` measures the

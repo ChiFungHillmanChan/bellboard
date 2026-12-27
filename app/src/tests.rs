@@ -32,6 +32,7 @@ sleep 60
 /// One that goes on with an older conversation only rings the bell, like tools that do not report.
 const CODEX_STAND_IN: &str = r#"#!/bin/sh
 [ "$1" = app-server ] && exit
+echo "$*" > "$CODEX_HOME/args"
 stty -icanon -echo
 [ "$1" = resume ] && printf '\a' && dd bs=1 count=1 2>/dev/null > "$CODEX_HOME/bell" && sleep 60
 printf '\033]7501;state=blocked:app=codex:kind=permission\033\\'
@@ -625,6 +626,57 @@ fn typing() -> (Place, App<MockRuntime>, WebviewWindow<MockRuntime>) {
     fs::write(place.base.join("bin/codex"), TYPING_STAND_IN).unwrap();
     let (app, window) = started();
     (place, app, window)
+}
+
+/// The computer that runs this can have any of the other tools, so nothing is said about where those are.
+#[test]
+fn a_tool_that_is_found_says_where_it_is_and_what_can_be_done_with_it() {
+    let place = place(CLAUDE_STAND_IN);
+    let (app, _window) = started();
+    let hub = app.state::<Hub>();
+    let path = |id: &str| installed(&hub).into_iter().find(|t| t.id == id).unwrap().path;
+    let file = |name: &str| Some(place.base.join(name).to_str().unwrap().to_string());
+    assert!(path(CLAUDE) == file("claude") && path(CODEX) == file("bin/codex"), "the stand-ins");
+    let tools = installed(&hub);
+    for tool in &tools {
+        assert_eq!(tool.path.is_some(), tool.installed && tool.id != SHELL, "{}", tool.id);
+    }
+    let with = |has: fn(&ToolInfo) -> bool| tools.iter().filter(|t| has(t)).map(|t| t.id).collect::<Vec<_>>();
+    assert_eq!((with(|t| t.full), with(|t| t.phone), with(|t| t.accounts)), (vec![CLAUDE, CODEX, ANTIGRAVITY], vec![CLAUDE, ANTIGRAVITY], vec![CLAUDE, CODEX]));
+
+    // One that is installed while the app runs is there at the next look.
+    fs::write(place.base.join("bin/crush"), "").unwrap();
+    assert!(path("crush") == file("bin/crush"));
+}
+
+#[test]
+fn a_new_agent_is_on_the_phone_when_the_request_says_so_or_else_the_setting() {
+    let place = place(CLAUDE_STAND_IN);
+    let base = &place.base;
+    let (app, window) = started();
+    let nothing_runs = || lock(&app.state::<Hub>().terminals).open.is_empty().then_some(());
+    // What the tool was started with. `config` is the folder where it writes that down.
+    let args = |tool: &str, config: &str, phone: Option<bool>| {
+        let mut new = json!({ "tool": tool, "folder": base });
+        if let Some(phone) = phone {
+            new["phone"] = json!(phone);
+        }
+        let file = base.join(config).join("args");
+        let _ = fs::remove_file(&file);
+        let id = call(&window, "open_here", json!({ "what": { "new": new }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap();
+        let args = until("it starts", || fs::read_to_string(&file).ok().filter(|args| args.ends_with('\n')));
+        call(&window, "terminal_close", json!({ "id": id })).unwrap();
+        until("it has ended", nothing_runs);
+        args
+    };
+    let claude = || [None, Some(false), Some(true)].map(|phone| args(CLAUDE, "config", phone).contains("--remote-control"));
+    let set = |on: bool| call(&window, "set_settings", json!({ "patch": { "phoneNew": on } })).unwrap();
+    assert_eq!(claude(), [false, false, true], "off at first");
+    assert_eq!(set(true)["phoneNew"], true);
+    assert_eq!(claude(), [true, false, true]);
+    assert_eq!([None, Some(true)].map(|phone| args(CODEX, "codex", phone)), ["\n", "\n"], "Codex has no such word");
+    set(false);
+    assert!(!args(CLAUDE, "config", None).contains("--remote-control"));
 }
 
 /// The page says only which subagent. Which file that is, and of which session, is looked up here.

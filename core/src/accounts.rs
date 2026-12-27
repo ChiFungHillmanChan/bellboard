@@ -40,6 +40,11 @@ fn way(tool: &str) -> Option<&'static Way> {
     WAYS.iter().find(|w| w.tool == tool)
 }
 
+/// Whether this tool can have more than one account.
+pub fn can_have_several(tool: &str) -> bool {
+    way(tool).is_some()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
     pub tool: &'static str,

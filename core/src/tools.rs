@@ -1,6 +1,8 @@
 //! The coding agents this app knows. Every one is the maker's own command-line program:
 //! this app finds, watches and opens them, and never talks to a model itself.
 
+use crate::accounts::can_have_several;
+use crate::types::ToolInfo;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -39,6 +41,27 @@ pub const TOOLS: &[Tool] = &[
     tool("goose", "Goose", "goose"),
     tool("aider", "Aider", "aider"),
 ];
+
+/// Tools whose state, questions, conversation and use this app reads. Of the others it knows that they are open.
+const IS_READ: &[&str] = &[CLAUDE, CODEX, ANTIGRAVITY];
+/// Tools whose makers let a session go on in their own phone app. This app opens no way in itself.
+pub const HAS_PHONE: &[&str] = &[CLAUDE, ANTIGRAVITY];
+
+impl Tool {
+    /// For the window. `path`: where its program was found.
+    pub fn info(&self, path: Option<PathBuf>) -> ToolInfo {
+        let has = |list: &[&str]| list.contains(&self.id);
+        ToolInfo {
+            id: self.id,
+            name: self.name,
+            installed: path.is_some(),
+            path: path.map(|path| path.to_string_lossy().into_owned()),
+            full: has(IS_READ),
+            phone: has(HAS_PHONE),
+            accounts: can_have_several(self.id),
+        }
+    }
+}
 
 pub fn by_id(id: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.id == id)
