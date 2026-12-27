@@ -225,7 +225,7 @@ button.choice:hover { border-color: var(--accent); }
 /* With room for the ring of the focus. Where a scrollbar takes room, both leave it, always: so the
    cards of every section end where Done ends. */
 .settings-head, #settings-body { scrollbar-gutter: stable; margin: 0 -8px; padding: 0 8px; }
-.settings-head { overflow: hidden; margin-block: -4px; padding-block: 4px; }
+.settings-head { overflow: hidden; margin-block: -5px; padding-block: 5px; }
 #settings-body { overflow: hidden auto; padding-bottom: 28px; }
 #settings-h:focus { outline: none; } /* only so that the keyboard goes on from here */
 #settings-nav { display: flex; flex-direction: column; gap: 2px; }
@@ -262,7 +262,7 @@ button.choice:hover { border-color: var(--accent); }
 /* Beside an agent, or in a narrow window. */
 @container (max-width: 700px) {
   .settings { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); gap: 12px; }
-  #settings-nav { flex-direction: row; gap: 6px; overflow: auto hidden; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--second) 50%, transparent) transparent; margin: -4px; padding: 4px; }
+  #settings-nav { flex-direction: row; gap: 6px; overflow: auto hidden; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--second) 50%, transparent) transparent; margin: -5px; padding: 5px; }
   #settings-nav button { flex: none; padding: 6px 11px; border-color: var(--line); border-radius: 999px; }
   #settings-body > section > h3 { display: none; } /* the chosen one above says it */
   .section { margin-top: 0; }

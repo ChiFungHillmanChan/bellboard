@@ -46,6 +46,13 @@ export function closeSettings() {
 
 /** In a narrow window the list is one line that slides. In its middle the chosen one has its neighbours beside it. */
 const reveal = () => $("settings-nav").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "center" });
+/** Not each time the page is drawn: whoever slides the list looks for another section. */
+let wide = 0;
+new ResizeObserver(([{ contentRect }]) => {
+  if (contentRect.width === wide) return;
+  wide = contentRect.width;
+  reveal();
+}).observe($("settings-nav"));
 
 export function drawSettings(next) {
   ctx = next;

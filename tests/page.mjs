@@ -536,6 +536,29 @@ try {
       assert.deepEqual([narrow.lines, narrow.slides, narrow.titled], [1, true, false], "one line that slides, and it is the title");
       assert.ok(narrow.seen.includes(id), `${id} is in sight: ${narrow.seen}`);
     }
+    // The window gets narrow while a section is open. Nothing hears of a size that no frame had.
+    await resize(1280, 480);
+    await run(`$$("#settings-nav [data-key=about]")[0].click(); for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame)`);
+    await resize(560, 480);
+    await until(async () => assert.ok((await pills()).seen.includes("about"), "it is in sight without a click"));
+    await run(`$$("#settings-nav")[0].scrollLeft = 0; push()`);
+    assert.deepEqual([(await pills()).seen.includes("general"), await run(`return $$("#settings-nav")[0].scrollLeft`)], [true, 0], "who slides the list keeps it there");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("the ring of the focus is whole in Settings", async () => {
+    await run(`push(); on["settings-asked"]({ payload: "general" })`);
+    for (const width of [1280, 560]) {
+      await resize(width, 480);
+      await run(`$$("#settings-h")[0].focus()`);
+      for (const [clip, has] of [[".settings-head", "settings-done"], ["#settings-nav", "general"]]) {
+        await strike("Tab", 9);
+        const room = await run(`const node = document.activeElement, { outlineWidth, outlineOffset } = getComputedStyle(node), [ring, box] = [node, $$("${clip}")[0]].map((n) => n.getBoundingClientRect());
+          return { has: node.id || node.dataset.key, ring: parseFloat(outlineWidth) + parseFloat(outlineOffset), least: Math.min(ring.left - box.left, ring.top - box.top, box.bottom - ring.bottom, box.right - ring.right), cut: getComputedStyle($$("${clip}")[0]).overflow !== "visible" }`);
+        assert.equal(room.has, has);
+        assert.ok(room.ring > 0 && (!room.cut || room.least >= room.ring), `${width}: ${JSON.stringify(room)}`);
+      }
+    }
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
