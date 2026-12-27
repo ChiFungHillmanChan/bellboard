@@ -2068,12 +2068,13 @@ fn a_first_message_that_cannot_be_sent_stays_there_for_the_user() {
         // The user has typed something, before the app or behind it.
         agents.push((new(tool, "joins", "hello"), typed("hello"), false));
         // By chance those can be the very words of the message.
-        for (name, own, keys, alone) in [("later", "mine ", format!("mine {}", typed("hello")), false), ("same/later", "hello", "hello".into(), true)] {
-            let later = new(tool, name, "hello");
-            later.0.key(Lamp::Working);
-            later.0.press(own);
-            fs::write(later.0.folder.join("go"), "").unwrap();
-            agents.push((later, format!("idle now: {keys}"), alone));
+        for (name, own, keys, alone) in [("mine", "mine ", format!("mine {}", typed("hello")), false), ("same", "hello", "hello".into(), true)] {
+            let agent = Agent::new(&window, &place, tool, name, None);
+            agent.key(Lamp::Idle);
+            agent.press(own);
+            until("it is on the screen", || screen::typed_alone(&shows(&hub, agent.id), own).then_some(()));
+            lock(&hub.terminals).open.get_mut(&agent.id).unwrap().first = Some(First { text: "hello".into(), since: Instant::now(), idle: None, typed: 0 });
+            agents.push(((agent, "hello".into()), keys, alone));
         }
     }
     let mut told: Vec<Value> = agents.iter().map(|_| unsent.recv_timeout(Duration::from_secs(60)).expect("the page is told")).collect();
