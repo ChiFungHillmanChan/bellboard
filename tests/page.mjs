@@ -4,6 +4,8 @@
 //   node tests/page.mjs <words>        only the scenes that have these words in their name
 //   BELLBOARD_SHOTS=<folder> node tests/page.mjs        also saves pictures: <moment>-<lang>-<light|dark>.png
 //   BELLBOARD_SLOW=<times> node tests/page.mjs        in a page that is so many times slower, as on a busy computer
+//   BELLBOARD_LATE=<ms> node tests/page.mjs        in a page that gets its frames so much later, as where drawing is slow.
+//        BELLBOARD_SLOW does not show a wait that is too short for that: 20 times slower, a frame still comes within 15 ms.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -28,8 +30,22 @@ const table = [...lines.matchAll(/^ {4}tool\("?([\w-]+)"?, "(.+?)", /gm)].map(([
 const entries = lines.replace(/"[^"]*"|\/\/.*/g, "").replace(/\([^()]*\)|\{[^{}]*\}/g, "").split(",").filter((entry) => entry.trim());
 assert.ok(table[0]?.[0] === "claude" && table.length === entries.length, `the table of tools was not read: ${table.length} of ${entries.length}`);
 
+/** So many milliseconds later comes what the browser tells the page with a frame: that a dialog has closed, that it is time
+ *  to draw, that something has another size. */
+const lag = Number(process.env.BELLBOARD_LATE ?? 0);
+const later = `
+addEventListener("close", (event) => {
+  if (!event.isTrusted) return;
+  event.stopImmediatePropagation();
+  setTimeout(() => event.target.dispatchEvent(new Event("close")), ${lag});
+}, true);
+window.requestAnimationFrame = (run) => setTimeout(() => run(performance.now()), ${lag});
+window.cancelAnimationFrame = clearTimeout;
+window.ResizeObserver = class extends ResizeObserver { constructor(run) { super((...all) => setTimeout(run, ${lag}, ...all)); } };
+`;
+
 // `calls`: what the page asked of the Rust side. `replies`: what that answers.
-const stub = `
+const stub = `${lag ? later : ""}
 window.calls = []; window.on = {}; window.replies = {};
 // The Rust side knows a channel only by the number that it was made with.
 const channels = [];
@@ -156,6 +172,23 @@ const resize = async (width, height = 820) => {
   await until(async () => assert.deepEqual(await run(`return [innerWidth, innerHeight]`), [width, height], "the window has its new size"));
 };
 const called = (name) => run(`await wait(150); return calls.filter(([c]) => c === "${name}").map(([, args]) => args)`);
+/** Until the page shows this, or has done it. `read` looks once and does not wait. */
+const shows = (read, expected, why) => until(async () => assert.deepEqual(await read(), expected, why));
+/** Until the question with this title is open. Answers what else it says: the text, and the word for yes. */
+const question = (title) => until(async () => {
+  const [open, words, ...rest] = await run(`return [$$("#confirm")[0].open, ...["h", "text", "yes"].map((part) => $$("#confirm-" + part)[0].textContent)]`);
+  assert.deepEqual([open, words], [true, title]);
+  return rest;
+});
+/** Does what closes the question that is open, and waits until the page has heard of that. The browser tells it with the
+ *  next frame, and on a computer that is slow to draw that is long after the click. */
+const closes = async (act) => {
+  await run(`window.heard = false; $$("#confirm")[0].addEventListener("close", () => { heard = true; }, { once: true })`);
+  await act();
+  await until(async () => assert.ok(await run(`return heard`), "the page has heard the answer"));
+};
+/** A click on yes or on Cancel. */
+const decide = (yes) => closes(() => click(yes ? "#confirm-yes" : '#confirm button[value=""]'));
 
 /** Until the terminal on the screen has the keys. It takes them once the page has drawn it. */
 const terminalHasKeys = () => until(async () => assert.ok(await run(`return Boolean(document.activeElement.closest(".term")?.checkVisibility())`), "the terminal has the keys"));
@@ -239,12 +272,17 @@ try {
   });
 
   await scene("stopping is never removing, and a terminal decides whose view it is", async () => {
-    await run(`push({ id: "D", job: "d", kind: "background", status: "unknown", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await asked("stop");
-      push({ id: "D", job: "d", kind: "background", status: "blocked", pid: null }); $$(".row .end")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await asked("stop", 2)`);
-    assert.deepEqual((await called("stop")).map((c) => [c.remove, "since" in c]), [[false, false], [true, false]], "what the board stops need not be idle");
+    for (const [status, title] of [["unknown", 'Stop "D"?'], ["blocked", 'Remove "D" from the list?']]) {
+      await run(`push({ id: "D", job: "d", kind: "background", status: "${status}", pid: null }); $$(".row .end")[0].click()`);
+      await question(title);
+      await decide(true);
+    }
+    await shows(async () => (await called("stop")).map((c) => [c.remove, "since" in c]), [[false, false], [true, false]], "what the board stops need not be idle");
     // After /clear the terminal runs N, and O goes on in another window.
-    await run(`push({ id: "O", job: "o" }); await bring(0); push({ id: "O" }, { id: "N", terminal: 1 }); await wait(50); $$("#side-stop")[0].click(); await wait(50); $$("#confirm-yes")[0].click(); await asked("stop", 3)`);
-    assert.equal((await called("stop")).at(-1).key, "claude:N");
+    await run(`push({ id: "O", job: "o" }); await bring(0); push({ id: "O" }, { id: "N", terminal: 1 }); await till(() => $$("#side-name")[0].textContent === "N"); $$("#side-stop")[0].click()`);
+    await question('Stop "N"?');
+    await decide(true);
+    await shows(async () => (await called("stop")).map((c) => c.key), ["claude:D", "claude:D", "claude:N"]);
   });
 
   await scene("Option and a number types a character, and a reload is refused", async () => {
@@ -699,23 +737,26 @@ try {
   });
 
   await scene("Settings opens over the board, and closes to where it was opened", async () => {
-    await run(`push({ id: "A" }); await wait(50)`);
-    const at = () => run(`await wait(50); return [$$("#settings")[0].hidden, $$("#main")[0].checkVisibility(), document.activeElement.id]`);
+    await run(`push({ id: "A" }); await till(() => $$(".row").length)`);
+    const at = () => run(`return [$$("#settings")[0].hidden, $$("#main")[0].checkVisibility(), document.activeElement.id]`);
     await click("#open-settings");
-    assert.deepEqual(await at(), [false, false, "settings-h"]);
-    assert.deepEqual(await run(`return $$("#settings-nav button").map((n) => [n.dataset.key, n.textContent])`), [["general", "General"], ["agents", "Agents"], ["accounts", "Accounts and use"], ["automation", "Automation"], ["phone", "Phone"], ["calls", "What Bellboard may call"], ["about", "About"]]);
-    assert.deepEqual(await settingsAt(), [true, "general"]);
+    await shows(at, [false, false, "settings-h"]);
+    await shows(() => run(`return $$("#settings-nav button").map((n) => [n.dataset.key, n.textContent])`), [["general", "General"], ["agents", "Agents"], ["accounts", "Accounts and use"], ["automation", "Automation"], ["phone", "Phone"], ["calls", "What Bellboard may call"], ["about", "About"]]);
+    await shows(settingsAt, [true, "general"]);
     await strike("Escape", 27);
-    assert.deepEqual(await at(), [true, true, "open-settings"]);
+    await shows(at, [true, true, "open-settings"]);
     await run(`on["settings-asked"]({ payload: "calls" })`);
-    assert.deepEqual(await settingsAt(), [true, "calls"]);
-    await run(`on["settings-asked"]({ payload: null })`);
+    await shows(settingsAt, [true, "calls"]);
+    // The title gets the focus once that has been done.
+    await run(`$$("#settings-done")[0].focus(); on["settings-asked"]({ payload: null })`);
+    await shows(at, [false, false, "settings-h"]);
     assert.deepEqual(await settingsAt(), [true, "calls"], "it stays where it is");
     await click("#settings-done");
-    assert.deepEqual(await at(), [true, true, "open-settings"]);
+    await shows(at, [true, true, "open-settings"]);
     await click("#open-settings");
+    await shows(at, [false, false, "settings-h"]);
     await click("#open-settings");
-    assert.deepEqual(await at(), [true, true, "open-settings"], "its own button closes it too");
+    await shows(at, [true, true, "open-settings"], "its own button closes it too");
   });
 
   await scene("a setting is one click, and its control stays the same one", async () => {
@@ -761,33 +802,38 @@ try {
     await run(`${accounts} madeAccounts[2].limits = [{ ...limit(10080, 3), models: "Claude and GPT" }, limit(10080, 0)]; push({ id: "A" }); on["settings-asked"]({ payload: "accounts" })`);
     for (const lang of ["en", "zh"]) for (const width of [560, 760, 1280]) {
       await resize(width, 480);
-      const at = await run(`settings.lang = "${lang}"; push(); await wait(50);
-        const box = (what) => $$(what).map((n) => n.getBoundingClientRect());
-        const right = (id) => { $$("#settings-nav [data-key=" + id + "]")[0].click(); return Math.round(box("#settings-body .rows")[0].right); };
-        const names = box(".account-limits .line > .small"), bars = box(".account-limits .meter");
-        return { high: new Set(names.map((r) => r.height)).size, over: names.filter((r, i) => r.right > bars[i].left && r.bottom > bars[i].top).length, right: [Math.round(box("#settings-done")[0].right), right("general"), right("accounts")] }`);
-      assert.deepEqual([at.high, at.over], [1, 0], `${lang}, ${width}: the name of a limit is one line`);
-      assert.equal(new Set(at.right).size, 1, `${lang}, ${width}: Done and all cards end at the same place: ${at.right}`);
+      await run(`settings.lang = "${lang}"; push()`);
+      await until(async () => {
+        const at = await run(`const box = (what) => $$(what).map((n) => n.getBoundingClientRect());
+          const right = (id) => { $$("#settings-nav [data-key=" + id + "]")[0].click(); return Math.round(box("#settings-body .rows")[0].right); };
+          const names = box(".account-limits .line > .small"), bars = box(".account-limits .meter");
+          return { lang: document.documentElement.lang, high: new Set(names.map((r) => r.height)).size, over: names.filter((r, i) => r.right > bars[i].left && r.bottom > bars[i].top).length, right: [Math.round(box("#settings-done")[0].right), right("general"), right("accounts")] }`);
+        assert.ok(at.lang.startsWith(lang), "drawn in its language");
+        assert.deepEqual([at.high, at.over], [1, 0], `${lang}, ${width}: the name of a limit is one line`);
+        assert.equal(new Set(at.right).size, 1, `${lang}, ${width}: Done and all cards end at the same place: ${at.right}`);
+      });
     }
     await run(`settings.lang = "en"; push()`);
-    const pills = () => run(`await wait(50); const nav = $$("#settings-nav")[0], all = [...nav.children], box = nav.getBoundingClientRect();
+    const pills = () => run(`const nav = $$("#settings-nav")[0], all = [...nav.children], box = nav.getBoundingClientRect();
       const seen = all.filter((n) => { const r = n.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; }).map((n) => n.dataset.key);
       return { count: all.length, lines: new Set(all.map((n) => n.offsetTop)).size, slides: nav.scrollWidth > nav.clientWidth, seen, titled: $$("#settings-body h3")[0].checkVisibility() }`);
-    const wide = await pills();
-    assert.deepEqual([wide.count, wide.lines, wide.slides, wide.titled], [7, 7, false, true]);
+    await shows(async () => { const { count, lines, slides, titled } = await pills(); return [count, lines, slides, titled]; }, [7, 7, false, true]);
     await resize(560, 480);
     for (const id of ["about", "general", "phone"]) {
       await run(`$$("#settings-done")[0].click(); on["settings-asked"]({ payload: "${id}" })`);
-      const narrow = await pills();
-      assert.deepEqual([narrow.lines, narrow.slides, narrow.titled], [1, true, false], "one line that slides, and it is the title");
-      assert.ok(narrow.seen.includes(id), `${id} is in sight: ${narrow.seen}`);
+      await until(async () => {
+        const narrow = await pills();
+        assert.deepEqual([narrow.lines, narrow.slides, narrow.titled], [1, true, false], "one line that slides, and it is the title");
+        assert.ok(narrow.seen.includes(id), `${id} is in sight: ${narrow.seen}`);
+      });
     }
     // The window gets narrow while a section is open. Nothing hears of a size that no frame had.
     await resize(1280, 480);
     await run(`$$("#settings-nav [data-key=about]")[0].click(); for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame)`);
     await resize(560, 480);
     await until(async () => assert.ok((await pills()).seen.includes("about"), "it is in sight without a click"));
-    await run(`$$("#settings-nav")[0].scrollLeft = 0; push()`);
+    await run(`$$("#settings-nav")[0].scrollLeft = 0; settings.lang = "zh"; push()`);
+    await shows(() => run(`return $$("#settings-h")[0].textContent`), "設定", "it has been drawn once more");
     assert.deepEqual([(await pills()).seen.includes("general"), await run(`return $$("#settings-nav")[0].scrollLeft`)], [true, 0], "who slides the list keeps it there");
     await send("Emulation.clearDeviceMetricsOverride");
   });
@@ -822,41 +868,45 @@ try {
       board();
     };`;
   /** The word above the board, or null when it is not there. */
-  const idleWord = () => run(`await wait(50); const node = $$("#idle")[0]; return node.checkVisibility() ? node.textContent : null`);
+  const idleWord = () => run(`const node = $$("#idle")[0]; return node.checkVisibility() ? node.textContent : null`);
+  /** With it the lamp of every line of the board, for where the word is not there: the board has been drawn all the same. */
+  const lampsAndWord = async () => [await run(`return $$(".row").map((n) => n.dataset.state)`), await idleWord()];
   const marks = () => run(`return $$("#settings-nav .marked").map((n) => [n.dataset.key, n.title])`);
 
   await scene("agents that have been idle for half an hour are a word above the board, and a click leads to them", async () => {
-    await run(`${resting} push({ id: "A" })`);
+    await run(`${resting} await asked("get_state"); push({ id: "A" })`); // that is the last thing it asks for when it starts
     assert.equal((await called("get_auto")).length, 1, "the page asks once what the app has found");
-    assert.equal(await idleWord(), null);
+    await shows(lampsAndWord, [["idle"], null]);
     await run(`rest(["a", 29, 900], ["b", 12, 640])`);
-    assert.equal(await idleWord(), null, "not yet");
+    await shows(lampsAndWord, [["idle", "idle"], null], "not yet");
     await run(`rest(["a", 31, 900], ["b", 12, 640], ["c", 11, 610])`);
-    assert.equal(await idleWord(), "3 idle, 2.1 GB", "all that the list has, once one of them has rested for so long");
+    await shows(idleWord, "3 idle, 2.1 GB", "all that the list has, once one of them has rested for so long");
     assert.deepEqual(await run(`const node = $$("#idle")[0]; return [node.matches("#tools-row > button"), node.title]`), [true, "Agents in this window that have been idle for 10 minutes or more. Click to see them in Settings."], "it says what it counts: the bar can say another number");
     const looks = () => run(`return ["idle", "past-toggle"].map((id) => { const { backgroundColor, borderColor, borderRadius, color } = getComputedStyle($$("#" + id)[0]); return [backgroundColor, borderColor, borderRadius, color].join(); })`);
     const [word, past] = await looks();
     assert.equal(word, past, "it looks like something to press, as the button beside it");
     await click("#idle");
-    assert.deepEqual(await settingsAt(), [true, "automation"]);
-    assert.deepEqual(await marks(), [["automation", "3 idle, 2.1 GB"]], "the list of sections says the same");
+    await shows(settingsAt, [true, "automation"]);
+    await shows(marks, [["automation", "3 idle, 2.1 GB"]], "the list of sections says the same");
     await click("#settings-done");
     await run(`settings.lang = "zh"; board()`);
-    assert.equal(await idleWord(), "3 個閒置，2.1 GB");
+    await shows(idleWord, "3 個閒置，2.1 GB");
     // The app looks only now and then. What the board says is newer.
     await run(`settings.lang = "en"; idles[0].seen.status = "busy"; board()`);
-    assert.equal(await idleWord(), null, "it works again");
+    await shows(lampsAndWord, [["working", "idle", "idle"], null], "it works again");
     await run(`rest(["a", 90, 0])`);
-    assert.equal(await idleWord(), "1 idle", "its memory is not known");
-    await run(`look = { visible: false, front: false }; beat(); rest(["a", 90, 640])`);
+    await shows(idleWord, "1 idle", "its memory is not known");
+    // The page asks for the log after the news about a first message, so it has heard all that came before that.
+    const before = (await called("activity")).length;
+    await run(`look = { visible: false, front: false }; beat(); rest(["a", 90, 640]); on["first-unsent"]({ payload: { key: null, id: 99, why: "asking" } }); await asked("activity", ${before + 1})`);
     assert.equal(await idleWord(), "1 idle", "nothing is drawn while nobody looks");
     await run(`look = {}; beat()`);
-    assert.equal(await idleWord(), "1 idle, 640 MB");
+    await shows(idleWord, "1 idle, 640 MB");
     await run(`sessionStorage.setItem("auto", JSON.stringify({ idle: [{ key: "claude:a", since: 5, mb: 700, runs: [] }] })); window.old = true`);
     await send("Page.reload");
     await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`), "the page is there again"));
     await run(`sessionStorage.clear(); push({ id: "a", terminal: 1, since: 5 })`);
-    await until(async () => assert.equal(await idleWord(), "1 idle, 700 MB", "a new page asks for what the app has found before"));
+    await shows(idleWord, "1 idle, 700 MB", "a new page asks for what the app has found before");
   });
 
   await scene("the word above the board pushes nothing out of its row, and the search has room for a word in every window", async () => {
@@ -864,12 +914,12 @@ try {
     let beside = 0;
     for (const open of [false, true]) {
       if (open) await resize(1280);
-      if (open) await run(`$$(".row .name").find((n) => n.textContent === "a").click()`);
+      if (open) await run(`$$(".row .name").find((n) => n.textContent === "a").click(); await till(() => $$("#side-name")[0].checkVisibility() && $$("#side-name")[0].textContent === "a")`);
       for (const [lang, typed] of [["en", "login"], ["zh", "登入頁"]]) for (const width of [560, 600, 640, 700, 780, 861, 900, 960, 1040, 1100, 1160, 1240, 1280, 1360, 1440, 1520]) {
         await resize(width, 420);
         for (const count of [0, 1, 24]) {
-          const { seen, out, over, cut, same, room } = await run(`settings.lang = "${lang}"; resting(${count}); await wait(20);
-            const [search, filter, word, past] = ["search", "tool-filter", "idle", "past-toggle"].map((id) => $$("#" + id)[0]);
+          await run(`settings.lang = "${lang}"; resting(${count})`);
+          const measure = () => run(`const [search, filter, word, past] = ["search", "tool-filter", "idle", "past-toggle"].map((id) => $$("#" + id)[0]);
             /** The others, but for the search, which has what is left. */
             const others = () => [filter, past].map((n) => n.getBoundingClientRect().width).join();
             const [now, hidden] = [others(), word.hidden];
@@ -882,11 +932,14 @@ try {
               over: at.filter((r, i) => at.some((other, k) => k < i && r.left < other.right && other.left < r.right && r.top < other.bottom && other.top < r.bottom)).length,
               // Two words with their own arrow have room in the filter, so one has it in a field that is as wide.
               room: [search.offsetWidth, filter.offsetWidth, search.scrollWidth <= search.clientWidth] }`);
-          if (open && !seen.length) continue; // so narrow that the panel covers the board
-          if (open) beside++;
           const where = `${lang}, ${width}, ${count} idle, ${open ? "beside an agent" : "alone"}`;
-          assert.deepEqual([seen, out, over, cut, same], [["search", "tool-filter", ...(count ? ["idle"] : []), "past-toggle"], 0, 0, [], true], where);
-          assert.ok(room[0] >= room[1] && room[2], `${where}: the search and the filter are ${room} wide`);
+          beside += await until(async () => {
+            const { seen, out, over, cut, same, room } = await measure();
+            if (open && !seen.length) return 0; // so narrow that the panel covers the board
+            assert.deepEqual([seen, out, over, cut, same], [["search", "tool-filter", ...(count ? ["idle"] : []), "past-toggle"], 0, 0, [], true], where);
+            assert.ok(room[0] >= room[1] && room[2], `${where}: the search and the filter are ${room} wide`);
+            return open ? 1 : 0;
+          });
         }
       }
     }
@@ -896,11 +949,14 @@ try {
 
   await scene("a click gives no other answer than the one it was meant for when something above the board comes or goes", async () => {
     const choices = ["Keep the data", "Delete the data", "Ask me later"].map((label) => ({ label, description: "" }));
-    const question = JSON.stringify({ id: "Q", terminal: 2, status: "waiting", ask: { id: "tq", kind: "question", tool: "", text: "", shown: "And the old data?", simple: true, questions: [{ text: "And the old data?", multi: false, choices }] } });
+    const waits = JSON.stringify({ id: "Q", terminal: 2, status: "waiting", ask: { id: "tq", kind: "question", tool: "", text: "", shown: "And the old data?", simple: true, questions: [{ text: "And the old data?", multi: false, choices }] } });
     await resize(900);
     await run(`${resting} openedByApp(1); openedByApp(2); show(1, "And the old data?\\n 1. Keep the data\\n 2. Delete the data\\n 3. Ask me later"); rest(["a", 12, 900]);
-      window.rested = (minutes, ...others) => { idles[0].told.since = idles[0].seen.since = Date.now() - minutes * 60_000; tell(); board(${question}, ...others); };
-      rested(12); $$(".row .name").find((n) => n.textContent === "a").click(); await wait(700)`);
+      window.rested = (minutes, ...others) => { idles[0].told.since = idles[0].seen.since = Date.now() - minutes * 60_000; tell(); board(${waits}, ...others); };
+      rested(12); $$(".row .name").find((n) => n.textContent === "a").click(); await till(() => $$(".ask .choice").length === 3 && $$("#side-name")[0].textContent === "a")`);
+    // For 600 ms after a change the cards take no click. That is a time, and nothing on the page says when it is over.
+    const over = () => run(`await wait(700)`);
+    await over();
     const [down, up] = [["Delete the data", "Keep the data"], ["Keep the data", "Delete the data"]];
     for (const [what, change, [aimed, under]] of [["the word comes", `90`, down], ["the word goes", `12`, up], ["the filter comes", `12, { id: "z", tool: "codex" }`, down], ["the filter goes", `12`, up]]) {
       const hit = await run(`const { x, y, width, height } = $$(".ask .choice").find((n) => n.textContent === "${aimed}").getBoundingClientRect();
@@ -910,40 +966,45 @@ try {
         return node.textContent`);
       assert.equal(hit, under, `${what}, and another answer is under the pointer`);
       assert.deepEqual(await called("answer"), [], `${what}: nobody has meant that one`);
-      await run(`await wait(700)`);
+      await over();
     }
-    await click(".ask .choice");
-    assert.deepEqual(await called("answer"), [{ key: "claude:Q", ask: "tq", choice: 1 }], "once it can have been read, it works");
+    await until(async () => {
+      await run(`$$(".ask .choice")[0]?.click()`); // it is gone once it has been answered
+      assert.deepEqual(await called("answer"), [{ key: "claude:Q", ask: "tq", choice: 1 }], "once it can have been read, it works, and none of the others was sent");
+    });
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
   /** The agents that Settings lists as idle: the name, the line under it, and the button. A space where the line cannot
    *  break is "_" here. */
-  const idleList = () => run(`await wait(50); return $$("#idle-list .pref").map((n) => ["b", ".small", "button"].map((what) => n.querySelector(what).textContent.replaceAll("\\u00a0", "_")))`);
+  const idleList = () => run(`return $$("#idle-list .pref").map((n) => ["b", ".small", "button"].map((what) => n.querySelector(what).textContent.replaceAll("\\u00a0", "_")))`);
+  const idleNames = async () => (await idleList()).map(([name]) => name);
   const automation = `on["settings-asked"]({ payload: "automation" })`;
+  /** Until the list has the line of this agent, by its name or its place, and a click on Close there. */
+  const closeOf = (which) => run(`const line = () => $$("#idle-list .pref").find((n, i) => ${JSON.stringify(which)} === (${typeof which === "number"} ? i : n.querySelector("b").textContent)); await till(line); line().control.click()`);
 
   await scene("Settings lists the agents that have been idle for long, and stays as it is under the mouse", async () => {
     await run(`${resting} push(); ${automation}`);
-    const words = () => run(`await wait(50); const list = $$("#idle-list")[0]; return [list.querySelector("h3").textContent, list.querySelector(":scope > .small").textContent, list.querySelector(".rows").checkVisibility()]`);
-    assert.deepEqual(await words(), ["Idle terminals", "No agent in this window has been idle for 10 minutes or more.", false]);
+    const words = () => run(`const list = $$("#idle-list")[0]; return [list.querySelector("h3").textContent, list.querySelector(":scope > .small").textContent, list.querySelector(".rows").checkVisibility()]`);
+    await shows(words, ["Idle terminals", "No agent in this window has been idle for 10 minutes or more.", false]);
     await run(`rest(["fix it", 134, 2150, { cwd: "/w/shop" }], ["<b>x</b>", 12, 640, { tool: "codex", account: "work" }], ["", 11, 0, { cwd: "/w/api" }])`);
-    assert.deepEqual(await words(), ["Idle terminals", "Agents in this window that have been idle for 10 minutes or more. Bellboard never closes one by itself.", true]);
-    assert.deepEqual(await idleList(), [["fix it", "Claude Code · idle for 2_h_14_min · 2.1_GB", "Close"], ["<b>x</b>", "Codex · work · idle for 12_min · 640_MB", "Close"], ["api", "Claude Code · idle for 11_min", "Close"]]);
+    await shows(words, ["Idle terminals", "Agents in this window that have been idle for 10 minutes or more. Bellboard never closes one by itself.", true]);
+    await shows(idleList, [["fix it", "Claude Code · idle for 2_h_14_min · 2.1_GB", "Close"], ["<b>x</b>", "Codex · work · idle for 12_min · 640_MB", "Close"], ["api", "Claude Code · idle for 11_min", "Close"]]);
     assert.deepEqual(await run(`return $$("#idle-list .pref").map((n) => [n.querySelector("b").title, n.querySelector("button").getAttribute("aria-label")]).slice(0, 2)`), [["/w/shop", "Close fix it"], ["/w/shop", "Close <b>x</b>"]], "which one it is, for who cannot see the line");
     // One of them works again, and the others have other numbers now.
     await run(`window.kept = $$("#idle-list button")[1]; kept.focus(); idles[0].seen.status = "busy"; idles[1].told.mb = 700; tell(); board()`);
-    assert.deepEqual((await idleList()).map(([name, line]) => [name, line.split(" · ").at(-1)]), [["<b>x</b>", "700_MB"], ["api", "idle for 11_min"]]);
+    await shows(async () => (await idleList()).map(([name, line]) => [name, line.split(" · ").at(-1)]), [["<b>x</b>", "700_MB"], ["api", "idle for 11_min"]]);
     assert.equal(await run(`return kept === $$("#idle-list button")[0] && document.activeElement === kept`), true, "the same button, with the focus");
     await run(`idles[1].seen.subagentRunning = 1; board()`);
-    assert.deepEqual((await idleList()).map(([name]) => name), ["api"], "it waits for a subagent, and closing would end that one too");
+    await shows(idleNames, ["api"], "it waits for a subagent, and closing would end that one too");
     await run(`idles[1].seen.subagentRunning = 0; board()`);
-    assert.equal((await idleList()).length, 2);
+    await shows(idleNames, ["<b>x</b>", "api"]);
     await run(`idles[1].seen.since = Date.now() - 4000; board()`);
-    assert.deepEqual((await idleList()).map(([name]) => name), ["api"], "that one has worked in the meantime, and rests since a moment");
+    await shows(idleNames, ["api"], "that one has worked in the meantime, and rests since a moment");
     await run(`push()`);
-    assert.deepEqual([await idleList(), (await words())[2]], [[], false], "all are gone from the board");
+    await shows(async () => [await idleList(), (await words())[2]], [[], false], "all are gone from the board");
     await run(`settings.lang = "zh"; rest(["fix it", 134, 2150])`);
-    assert.deepEqual([(await words())[0], await idleList()], ["閒置的 Terminal", [["fix it", "Claude Code · 閒置了 2_小時_14_分 · 2.1_GB", "關閉"]]]);
+    await shows(async () => [(await words())[0], await idleList()], ["閒置的 Terminal", [["fix it", "Claude Code · 閒置了 2_小時_14_分 · 2.1_GB", "關閉"]]]);
     // However narrow it is, a time is on one line.
     const lines = await run(`const line = $$("#idle-list .pref .small")[0], text = line.firstChild, time = document.createRange();
       time.setStart(text, text.data.indexOf("2")); time.setEnd(text, text.data.indexOf("分") + 1);
@@ -956,79 +1017,84 @@ try {
   });
 
   await scene("an idle agent is closed only after a yes, which says what ends with it", async () => {
-    await run(`${resting} openedByApp(1); openedByApp(2, "shell"); openedByApp(3); rest(["A", 90, 900], ["B", 40, 640, { runs: ["next-server", "git"] }], ["C", 20, 300]); await wait(50); $$(".row .name")[2].click(); ${automation}`);
-    const close = (name) => run(`await wait(50); $$("#idle-list .pref").find((n) => n.querySelector("b").textContent === "${name}").querySelector("button").click()`);
-    const dialog = () => run(`await wait(50); return $$("#confirm")[0].open && ["h", "text", "yes"].map((part) => $$("#confirm-" + part)[0].textContent)`);
-    const said = () => run(`await wait(50); return [$$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent, $$("#side-error")[0].textContent]`);
-    const strip = () => run(`await wait(50); return $$("#side-tabs [role=tab]").map((n) => [n.querySelector(".tab-name").textContent, n.dataset.state])`);
+    await run(`${resting} openedByApp(1); openedByApp(2, "shell"); openedByApp(3); rest(["A", 90, 900], ["B", 40, 640, { runs: ["next-server", "git"] }], ["C", 20, 300]);
+      await till(() => $$(".row .name").length === 3 && $$("#side-tabs [role=tab]").length === 3); $$(".row .name").find((n) => n.textContent === "C").click(); await till(() => $$("#side-name")[0].textContent === "C"); ${automation}`);
+    const said = () => run(`return [$$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent, $$("#side-error")[0].textContent]`);
+    const strip = () => run(`return $$("#side-tabs [role=tab]").map((n) => [n.querySelector(".tab-name").textContent, n.dataset.state])`);
+    const stops = async () => (await called("stop")).length;
+    /** Until the question about it is open. Answers what that says. */
+    const asked = async (name) => { await closeOf(name); return question(`Close "${name}"?`); };
     const kept = "The conversation is kept and can be continued from Past.";
-    await close("A");
-    assert.deepEqual(await dialog(), ['Close "A"?', kept, "Close"]);
-    await click('#confirm button[value=""]');
-    assert.deepEqual(await called("stop"), [], "Cancel means no");
-    await close("A");
-    await click("#confirm-yes");
+    const [changed, missing] = ["C: Its state has just changed, so nothing was done. Please look again.", "C: This tool was not found on this computer."];
+    assert.deepEqual(await asked("A"), [kept, "Close"]);
+    await decide(false);
+    assert.equal(await stops(), 0, "Cancel means no");
+    await asked("A");
+    await decide(true);
     // With the moment since which it was idle, so that the app can see for itself that it still is.
     const [sinceA, sinceB] = await run(`return idles.map((one) => one.told.since)`);
-    assert.deepEqual(await called("stop"), [{ key: "claude:A", remove: false, force: false, window: false, since: sinceA }]);
+    await shows(() => called("stop"), [{ key: "claude:A", remove: false, force: false, window: false, since: sinceA }]);
     await run(`on["terminal-ended"]({ payload: 1 }); idles.shift(); tell(); board()`);
-    assert.deepEqual([await strip(), await settingsAt()], [[["B", "idle"], ["C", "idle"]], [true, "automation"]], "its terminal goes with it, and Settings stays");
+    await shows(async () => [await strip(), await settingsAt()], [[["B", "idle"], ["C", "idle"]], [true, "automation"]], "its terminal goes with it, and Settings stays");
     // This one runs in the user's own shell, and does not end by itself.
     await run(`replies.stop = ({ force }) => (force ? Promise.resolve() : Promise.reject("stillRunning"))`);
-    await close("B");
-    assert.deepEqual(await dialog(), ['Close "B"?', `${kept} It still runs what it started: next-server, git. Closing usually ends that too.`, "Close"]);
-    await click("#confirm-yes");
-    assert.equal((await dialog())[0], "It does not respond");
-    await click("#confirm-yes");
-    assert.deepEqual((await called("stop")).slice(1).map((c) => [c.key, c.force, c.since]), [["claude:B", false, sinceB], ["claude:B", true, sinceB]], "also with the second yes, which can come minutes later");
-    await run(`idles.shift(); tell(); board(plain(2)); await wait(50); on["terminal-ended"]({ payload: 2 }); board()`);
-    assert.deepEqual((await strip()).map(([, state]) => state).sort(), ["ended", "idle"], "the shell was not closed: what it says at its own end can be read");
+    assert.deepEqual(await asked("B"), [`${kept} It still runs what it started: next-server, git. Closing usually ends that too.`, "Close"]);
+    await decide(true);
+    await question("It does not respond");
+    await decide(true);
+    await shows(async () => (await called("stop")).slice(1).map((c) => [c.key, c.force, c.since]), [["claude:B", false, sinceB], ["claude:B", true, sinceB]], "also with the second yes, which can come minutes later");
+    await run(`idles.shift(); tell(); board(plain(2)); await till(() => $$(".row").length === 2); on["terminal-ended"]({ payload: 2 }); board()`);
+    await shows(async () => (await strip()).map(([, state]) => state).sort(), ["ended", "idle"], "the shell was not closed: what it says at its own end can be read");
     // C is in the panel. What went wrong is still said over Settings, where the user looks.
-    await close("C");
+    await asked("C");
     await run(`idles[0].seen.status = "busy"; board()`);
-    await click("#confirm-yes");
-    assert.deepEqual([(await called("stop")).length, await said()], [3, ["C: Its state has just changed, so nothing was done. Please look again.", ""]], "it has begun to work since the question came");
+    await shows(idleNames, []);
+    await decide(true);
+    await shows(said, [changed, ""], "it has begun to work since the question came");
+    assert.equal(await stops(), 3, "and nothing was asked of the app");
     // The page has not seen that, and the app has.
     await run(`idles[0].seen.status = "idle"; board(); replies.stop = () => Promise.reject("changed")`);
-    await close("C");
-    await click("#confirm-yes");
-    assert.deepEqual([(await called("stop")).length, await said()], [4, ["C: Its state has just changed, so nothing was done. Please look again.", ""]]);
+    await asked("C");
+    await shows(said, [false, ""]);
+    await decide(true);
+    await shows(async () => [await stops(), await said()], [4, [changed, ""]]);
     assert.ok((await strip()).some(([name, state]) => name === "C" && state === "idle"), "its terminal is still there");
     await run(`replies.stop = () => Promise.reject("notInstalled")`);
-    await close("C");
-    await click("#confirm-yes");
-    assert.deepEqual(await said(), ["C: This tool was not found on this computer.", ""]);
+    await asked("C");
+    await decide(true);
+    await shows(said, [missing, ""]);
     // That goes with the next thing that the user does there, or with Settings.
-    await close("C");
-    assert.deepEqual([(await dialog())[0], await said()], ['Close "C"?', [false, ""]]);
-    await click("#confirm-yes");
-    assert.equal((await said())[0], "C: This tool was not found on this computer.");
+    await asked("C");
+    await shows(said, [false, ""]);
+    await decide(true);
+    await shows(said, [missing, ""]);
     await click("#settings-nav [data-key=phone]");
-    assert.deepEqual(await said(), [false, ""], "another section");
+    await shows(said, [false, ""], "another section");
     await run(automation);
-    await close("C");
-    await click("#confirm-yes");
-    assert.equal((await said())[0], "C: This tool was not found on this computer.");
+    await asked("C");
+    await decide(true);
+    await shows(said, [missing, ""]);
     await click("#settings-done");
-    assert.deepEqual(await said(), [false, ""], "it is not on the board");
+    await shows(said, [false, ""], "it is not on the board");
     await run(automation);
+    await shows(idleNames, ["C"]);
     assert.deepEqual(await said(), [false, ""], "nor in Settings later");
     // It can take seconds to fail. Whoever has left Settings by then sees it beside the agent.
     await run(`replies.stop = () => new Promise((_, no) => { window.refuse = () => no("notInstalled"); })`);
-    await close("C");
-    await click("#confirm-yes");
+    await asked("C");
+    await decide(true);
     await until(async () => assert.equal(await run(`return typeof window.refuse`), "function"));
     await click("#settings-done");
+    await shows(async () => (await settingsAt())[0], false);
     await run(`refuse()`);
-    assert.deepEqual(await said(), [false, "C: This tool was not found on this computer."]);
+    await shows(said, [false, missing]);
     await run(automation);
     await run(`on["terminal-ended"]({ payload: 3 }); board()`);
-    assert.ok((await strip()).some(([name, state]) => name === "C" && state === "ended"), "it was not closed, so its last words stay");
+    await until(async () => assert.ok((await strip()).some(([name, state]) => name === "C" && state === "ended"), "it was not closed, so its last words stay"));
     // Past has the conversations of three tools only.
     await run(`paths.gemini = "/h/bin/gemini"; rest(["G", 30, 300, { tool: "gemini" }])`);
-    await close("G");
-    assert.equal((await dialog())[1], "Past has no conversations of this tool. The tool itself may have kept this one.");
-    await click('#confirm button[value=""]');
+    assert.equal((await asked("G"))[0], "Past has no conversations of this tool. The tool itself may have kept this one.");
+    await decide(false);
   });
 
   await scene("what an idle agent still runs is named in its line and in the question", async () => {
@@ -1037,64 +1103,51 @@ try {
     await run(`${resting} for (let id = 1; id <= 5; id++) openedByApp(id);
       rest(["none", 95, 900], ["one", 95, 900, { runs: ["next-server"] }], ["three", 95, 900, { runs: ["node", "git", "tail"] }], ["five", 95, 0, { runs: ["node", "git", "tail", "sleep", "make"] }], ["strange", 95, 900, { runs: ["${long}", "<b>x</b>"] }]);
       ${automation}`);
-    const seen = (lines) => until(async () => assert.deepEqual((await idleList()).map(([, line]) => line.split(" · ").slice(2)), lines));
-    await seen([["900_MB"], ["900_MB", "runs next-server"], ["900_MB", "runs node, git_+1"], ["runs node, git_+3"], ["900_MB", `runs ${long}, <b>x</b>`]]);
+    const lines = async () => (await idleList()).map(([, line]) => line.split(" · ").slice(2));
+    await shows(lines, [["900_MB"], ["900_MB", "runs next-server"], ["900_MB", "runs node, git_+1"], ["runs node, git_+3"], ["900_MB", `runs ${long}, <b>x</b>`]]);
     /** What the question about this one says, once it is open. */
-    const asks = async (name, title = `Close "${name}"?`) => {
-      await run(`$$("#idle-list .pref").find((n) => n.querySelector("b").textContent === "${name}").control.click()`);
-      await until(async () => assert.deepEqual(await run(`return [$$("#confirm")[0].open, $$("#confirm-h")[0].textContent]`), [true, title]));
-      return run(`return $$("#confirm-text")[0].textContent`);
-    };
-    /** Closes it without a yes, and waits until the page has heard that. */
-    const leave = async () => {
-      await run(`window.left = new Promise((done) => $$("#confirm")[0].addEventListener("close", done, { once: true })); $$('#confirm button[value=""]')[0].click(); await left`);
-    };
+    const asks = async (name, title = `Close "${name}"?`) => { await closeOf(name); return (await question(title))[0]; };
     const kept = "The conversation is kept and can be continued from Past.";
     for (const [name, runs] of [["none", ""], ["one", "next-server"], ["three", "node, git, tail"], ["five", "node, git, tail and 2 more"], ["strange", `${long}, <b>x</b>`]]) {
       assert.equal(await asks(name), runs ? `${kept} It still runs what it started: ${runs}. Closing usually ends that too.` : kept);
-      await leave();
+      await decide(false);
     }
     for (const width of [560, 861, 1280]) {
       await resize(width);
       await asks("strange");
-      assert.deepEqual(await run(`return ["#settings-body", "#idle-list .pref:last-child", "#confirm", "#confirm-text"].filter((what) => $$(what)[0].scrollWidth > $$(what)[0].clientWidth)`), [], `${width}`);
-      await leave();
+      await shows(() => run(`return ["#settings-body", "#idle-list .pref:last-child", "#confirm", "#confirm-text"].filter((what) => $$(what)[0].scrollWidth > $$(what)[0].clientWidth)`), [], `${width}`);
+      await decide(false);
     }
     await send("Emulation.clearDeviceMetricsOverride");
     assert.equal(await run(`return $$("#idle-list p b, #confirm b").length`), 0, "a name is never HTML");
     await run(`settings.lang = "zh"; board()`);
-    await seen([["900_MB"], ["900_MB", "仍在執行 next-server"], ["900_MB", "仍在執行 node、git_+1"], ["仍在執行 node、git_+3"], ["900_MB", `仍在執行 ${long}、<b>x</b>`]]);
+    await shows(lines, [["900_MB"], ["900_MB", "仍在執行 next-server"], ["900_MB", "仍在執行 node、git_+1"], ["仍在執行 node、git_+3"], ["900_MB", `仍在執行 ${long}、<b>x</b>`]]);
     assert.equal(await asks("five", "關閉「five」？"), "對話會保留，可以在「以前的對話」繼續。它開始的程式仍在執行：node、git、tail 和另外 2 個。關閉後通常會一併結束。");
-    await leave();
+    await decide(false);
   });
 
   await scene("before an agent is forced to end the page says that what it started may go on", async () => {
     await run(`${resting} openedByApp(1, "shell"); openedByApp(2, "shell"); rest(["with", 90, 900, { runs: ["next-server"] }], ["without", 80, 640]); board({ id: "other", job: "x" });
       replies.stop = () => Promise.reject("stillRunning"); ${automation}`);
-    const question = (title) => until(async () => assert.deepEqual(await run(`return [$$("#confirm")[0].open, $$("#confirm-h")[0].textContent]`), [true, title]));
-    const second = () => run(`return $$("#confirm-text")[0].textContent`);
-    const leave = () => run(`window.left = new Promise((done) => $$("#confirm")[0].addEventListener("close", done, { once: true })); $$('#confirm button[value=""]')[0].click(); await left`);
     const plainly = "It did not end by itself within 6 seconds. Force it to end? Unsaved work can be lost.";
     const more = `${plainly} What it started may go on running.`;
     for (const [lang, close, still, name, text] of [["en", 'Close "with"?', "It does not respond", "with", more], ["en", 'Close "without"?', "It does not respond", "without", plainly],
       ["zh", "關閉「with」？", "它沒有回應", "with", "它在 6 秒內沒有自行結束。要強制結束嗎？未儲存的工作可能會失去。它開始的程式可能會繼續執行。"]]) {
       await run(`settings.lang = "${lang}"; board({ id: "other", job: "x" })`);
-      await until(async () => assert.ok(await run(`const one = $$("#idle-list .pref").find((n) => n.querySelector("b").textContent === "${name}"); one?.control.click(); return Boolean(one)`)));
+      await closeOf(name);
       await question(close);
-      await click("#confirm-yes");
-      await question(still);
-      assert.equal(await second(), text, `${name}, ${lang}`);
-      await leave();
+      await decide(true);
+      assert.equal((await question(still))[0], text, `${name}, ${lang}`);
+      await decide(false);
     }
     // The same agent, with Stop on the board. Of one that is not idle for long the app does not know what it runs.
     await run(`settings.lang = "en"; board({ id: "other", job: "x" }); $$("#settings-done")[0].click()`);
     for (const [name, text] of [["with", more], ["other", plainly]]) {
-      await until(async () => assert.ok(await run(`const one = $$(".row").find((n) => n.querySelector(".name").textContent === "${name}"); one?.querySelector(".end").click(); return Boolean(one)`)));
+      await run(`const row = () => $$(".row").find((n) => n.querySelector(".name").textContent === "${name}"); await till(() => row()?.checkVisibility()); row().querySelector(".end").click()`);
       await question(`Stop "${name}"?`);
-      await click("#confirm-yes");
-      await question("It does not respond");
-      assert.equal(await second(), text, `${name}, from the board`);
-      await leave();
+      await decide(true);
+      assert.equal((await question("It does not respond"))[0], text, `${name}, from the board`);
+      await decide(false);
     }
   });
 
@@ -1104,28 +1157,34 @@ try {
       rest(["1", 90, 0, { name: "", cwd: "/h/one/shop" }], ["2", 80, 0, { name: "", cwd: "${x}" }], ["3", 70, 0, { name: "", cwd: "/w/api" }], ["4", 60, 0, { name: "", cwd: "/w/api", tool: "codex" }], ["5", 50, 0, { name: "docs", cwd: "/w/docs" }]);
       ${automation}`);
     const [one, other] = ["~/one/shop", x.replace("/h", "~")];
-    assert.deepEqual((await idleList()).map(([name, line]) => [name, line.replace(/ · idle.*/, "")]), [["shop", `Claude Code · ${one}`], ["shop", `Claude Code · ${other}`], ["api", "Claude Code"], ["api", "Codex"], ["docs", "Claude Code"]], "the folder only where it says something");
-    const questions = [];
-    for (let i = 0; i < 5; i++) {
-      questions.push(await run(`const { control } = $$("#idle-list .pref")[${i}]; control.click(); await wait(50); return [$$("#confirm-h")[0].textContent, control.getAttribute("aria-label")]`));
-      await click('#confirm button[value=""]');
-    }
+    await shows(async () => (await idleList()).map(([name, line]) => [name, line.replace(/ · idle.*/, "")]), [["shop", `Claude Code · ${one}`], ["shop", `Claude Code · ${other}`], ["api", "Claude Code"], ["api", "Codex"], ["docs", "Claude Code"]], "the folder only where it says something");
     const names = [`shop · ${one}`, `shop · ${other}`, "api · Claude Code", "api · Codex", "docs"];
-    assert.deepEqual(questions, names.map((name) => [`Close "${name}"?`, `Close ${name}`]));
+    await shows(() => run(`return $$("#idle-list button").map((n) => n.getAttribute("aria-label"))`), names.map((name) => `Close ${name}`));
+    for (const [i, name] of names.entries()) {
+      await closeOf(i);
+      await question(`Close "${name}"?`);
+      assert.equal(await run(`return $$("#idle-list img, #confirm img").length`), 0, "a folder is never HTML");
+      await decide(false);
+    }
     // The message as well, and one that works counts too: the user sees it on the board.
-    await run(`idles[1].seen.status = "busy"; board(); replies.stop = () => Promise.reject("notInstalled"); await wait(250); $$("#idle-list .pref")[0].control.click()`);
-    await click("#confirm-yes");
-    await until(async () => assert.equal(await run(`return $$("#notice")[0].textContent`), `shop · ${one}: This tool was not found on this computer.`));
+    await run(`idles[1].seen.status = "busy"; board(); replies.stop = () => Promise.reject("notInstalled")`);
+    await shows(idleNames, ["shop", "api", "api", "docs"]);
+    await closeOf(0);
+    await question(`Close "${names[0]}"?`);
+    await decide(true);
+    await shows(() => run(`return $$("#notice")[0].textContent`), `shop · ${one}: This tool was not found on this computer.`);
     // A long folder has room in the line and in the question.
-    await run(`idles[0].seen.cwd = "/w/" + "folder".repeat(30) + "/shop"; board()`);
+    const long = `/w/${"folder".repeat(30)}/shop`;
+    await run(`idles[0].seen.cwd = "${long}"; board()`);
+    await until(async () => assert.ok((await idleList())[0][1].includes(long), "the line has the long folder"));
     for (const width of [560, 1280]) {
       await resize(width);
-      assert.deepEqual(await run(`await wait(50); $$("#idle-list .pref")[0].control.click(); await wait(50);
-        return ["#settings-body", "#idle-list .pref", "#confirm", "#confirm-h"].filter((what) => $$(what)[0].scrollWidth > $$(what)[0].clientWidth)`), [], `${width}`);
-      await click('#confirm button[value=""]');
+      await closeOf(0);
+      await question(`Close "shop · ${long}"?`);
+      await shows(() => run(`return ["#settings-body", "#idle-list .pref", "#confirm", "#confirm-h"].filter((what) => $$(what)[0].scrollWidth > $$(what)[0].clientWidth)`), [], `${width}`);
+      await decide(false);
     }
     await send("Emulation.clearDeviceMetricsOverride");
-    assert.equal(await run(`return window.hacked`), undefined);
   });
 
   await scene("who closes one idle agent after the other with the keyboard goes on from the next line", async () => {
@@ -1135,37 +1194,42 @@ try {
       window.busy = (name) => { one(name).seen.status = "busy"; board(); };
       window.gone = (name) => { const { terminal } = one(name).seen; idles = idles.filter((other) => other !== one(name)); on["terminal-ended"]({ payload: terminal }); tell(); board(); };
       window.go = (name) => $$("#idle-list .pref").find((n) => n.querySelector("b").textContent === name).querySelector("button").focus();
-      await wait(50); $$(".row .name").find((n) => n.textContent === "a").click(); await wait(50); ${automation}; await wait(50)`);
+      await till(() => $$(".row .name").length === 5); $$(".row .name").find((n) => n.textContent === "a").click(); await till(() => $$("#side-name")[0].textContent === "a"); ${automation}`);
+    await shows(idleNames, ["a", "b", "c", "d", "e"]);
     const enter = () => send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
-    const asked = () => until(async () => assert.ok(await run(`return $$("#confirm")[0].open`), "the question"));
     /** Where the keyboard is: at which agent, or at what else. */
-    const at = () => run(`await wait(100); const has = document.activeElement; return has === document.body ? "nowhere" : (has.closest("#idle-list .pref")?.querySelector("b") ?? has).textContent`);
+    const at = () => run(`const has = document.activeElement; return has === document.body ? "nowhere" : (has.closest("#idle-list .pref")?.querySelector("b") ?? has).textContent`);
+    /** Enter on Close, and then on yes. */
+    const byKeys = async (name) => {
+      await enter();
+      await question(`Close "${name}"?`);
+      await run(`$$("#confirm-yes")[0].focus()`);
+      await closes(enter);
+      await until(async () => assert.equal((await called("stop")).at(-1)?.key, `claude:${name}`));
+    };
     await run(`go("b")`);
-    await enter();
-    await asked();
-    await run(`$$("#confirm-yes")[0].focus()`);
-    await enter();
-    assert.equal(await at(), "b", "until it has ended");
-    assert.deepEqual((await called("stop")).map(({ key }) => key), ["claude:b"]);
+    await byKeys("b");
+    await shows(at, "b", "until it has ended");
     await run(`gone("b")`);
-    assert.equal(await at(), "c", "the next one");
+    await shows(at, "c", "the next one");
     await enter();
-    await asked();
-    await run(`busy("c"); await wait(100)`);
-    await strike("Escape", 27);
-    assert.equal(await at(), "d", "it has begun to work while the question was open");
+    await question('Close "c"?');
+    await run(`busy("c")`);
+    await shows(idleNames, ["a", "d", "e"]);
+    await closes(() => strike("Escape", 27));
+    await shows(at, "d", "it has begun to work while the question was open");
     await run(`go("e"); busy("e")`);
-    assert.equal(await at(), "d", "there is none after it");
+    await shows(at, "d", "there is none after it");
     await run(`gone("d")`);
-    assert.equal(await at(), "a");
-    await enter();
-    await asked();
-    await run(`$$("#confirm-yes")[0].focus()`);
-    await enter();
-    await run(`await wait(100); gone("a")`);
-    assert.equal(await at(), "Idle terminals", "none is left, and its terminal was the one in the panel");
+    await shows(at, "a");
+    await byKeys("a");
+    await run(`gone("a")`);
+    await shows(at, "Idle terminals", "none is left, and its terminal was the one in the panel");
     // Who is somewhere else stays there.
-    await run(`rest(["f", 90, 900], ["g", 80, 640]); await wait(50); $$("#settings-done")[0].focus(); gone("f")`);
+    await run(`rest(["f", 90, 900], ["g", 80, 640])`);
+    await shows(idleNames, ["f", "g"]);
+    await run(`$$("#settings-done")[0].focus(); gone("f")`);
+    await shows(idleNames, ["g"]);
     assert.equal(await at(), "Done");
   });
 
@@ -1173,9 +1237,9 @@ try {
     await run(`const at = (days) => { const day = new Date(); day.setHours(9, 5, 0, 0); day.setDate(day.getDate() - days); return day.getTime(); };
       window.entry = (days, kind, more) => ({ at: at(days), kind, name: "fix it", tool: "claude", folder: "/h/shop", why: "", ...more });
       push(); ${automation}`);
-    const log = () => run(`await wait(50); return $$("#did .did").map((n) => [...n.querySelectorAll(".at, p")].map((part) => part.textContent))`);
+    const log = () => run(`return $$("#did .did").map((n) => [...n.querySelectorAll(".at, p")].map((part) => part.textContent))`);
     const words = () => run(`return $$("#did > h3, #did > .small").filter((n) => n.checkVisibility()).map((n) => n.textContent)`);
-    assert.deepEqual([await log(), await words()], [[], ["What Bellboard did by itself", "Nothing yet."]]);
+    await shows(async () => [await log(), await words()], [[], ["What Bellboard did by itself", "Nothing yet."]]);
     const x = "<img src=x onerror=window.hacked=1>";
     await run(`replies.activity = async () => [entry(0, "unsent", { why: "asking" }), entry(1, "later", { name: "", tool: "codex", folder: "/w/api", why: "code" }), entry(40, "unsent", { name: "${x}", why: "a.newer code" })];
       on["first-unsent"]({ payload: { key: null, id: 9, why: "asking" } })`);
@@ -1186,9 +1250,10 @@ try {
     assert.deepEqual([third[1], await run(`return [$$("#settings-body img").length, window.hacked ?? 0]`)], [`The first message for "${x}" was not sent. a.newer code`, [0, 0]]);
     assert.deepEqual(await words(), ["What Bellboard did by itself"]);
     await run(`window.changes = 0; new MutationObserver((all) => { changes += all.length; }).observe($$("#did")[0], { subtree: true, childList: true, characterData: true, attributes: true }); push(); push({ id: "A" })`);
-    assert.deepEqual([await run(`await wait(50); return changes`), (await called("activity")).length], [0, 2], "it is neither drawn nor asked for with the page");
+    await shows(() => run(`return $$(".row .name").map((n) => n.textContent)`), ["A"], "the page has been drawn");
+    assert.deepEqual([await run(`return changes`), (await called("activity")).length], [0, 2], "it is neither drawn nor asked for with the page");
     await run(`settings.lang = "zh"; push()`);
-    assert.deepEqual([(await log())[0], await words()], [["今日 09:05", "給「fix it」的第一則訊息沒有送出。當時 agent 正在提問。", "Claude Code · ~/shop"], ["Bellboard 自行做過的事"]]);
+    await shows(async () => [(await log())[0], await words()], [["今日 09:05", "給「fix it」的第一則訊息沒有送出。當時 agent 正在提問。", "Claude Code · ~/shop"], ["Bellboard 自行做過的事"]]);
   });
 
   await scene("about says how fresh the board is and what it costs", async () => {
@@ -3417,7 +3482,7 @@ try {
     await at("idle-word-beside", "", [[1280, 820], [900, 600]]);
     // With a word in the search, in the windows where there is little room for it.
     await run(`openedByApp(99); window.crowd = (count) => { rest(...Array.from({ length: count }, (_, i) => ["agent " + (i + 1), 95 - i, 510])); board({ ...busy, terminal: 99 }, { id: "write the notes" }); $$("#search")[0].value = "${lang === "zh" ? "登入頁" : "login"}"; };
-      crowd(0); await wait(50); $$(".row .name").find((n) => n.textContent === "new checkout").click()`);
+      crowd(0); await till(() => $$(".row").length === 2); $$(".row .name").find((n) => n.textContent === "new checkout").click()`);
     for (const [name, count] of [["none", 0], ["one", 1], ["24", 24]]) await at(`idle-word-beside-${name}`, `crowd(${count})`, [[1280, 820], [1240, 820], [900, 600], [861, 600]]);
     await resize(1280);
     await run(`$$("#search")[0].value = ""; $$("#side-close")[0].click(); rest(); on["settings-asked"]({ payload: "automation" })`);
@@ -3430,23 +3495,31 @@ try {
     await at("automation-log", `$$("#did")[0].scrollIntoView()`);
     await run(`rest(...["shop", "old/shop", "projects/2026/spring/shop"].map((folder, i) => ["shop " + i, 95 - i, 510, { name: "", cwd: "/h/" + folder }]))`);
     await at("automation-same", top);
-    await run(`$$("#idle-list button")[2].click()`);
+    const asks = async (i, name) => { await closeOf(i); await question(lang === "zh" ? `關閉「${name}」？` : `Close "${name}"?`); };
+    await asks(2, "shop · ~/projects/2026/spring/shop");
     await at("idle-close-same");
-    await run(`$$("#confirm")[0].close(); await wait(250); rest(...some); did(entries.slice(0, 4))`);
+    await decide(false);
+    await run(`rest(...some); did(entries.slice(0, 4))`);
     await at("automation-some", top);
+    const names = ["fix the login page", "write the notes", "read the logs"];
+    await shows(idleNames, names);
     for (const [i, name] of ["idle-close", "idle-close-command", "idle-close-five"].entries()) {
-      await run(`$$("#idle-list button")[${i}].click()`);
+      await asks(i, names[i]);
       await at(name);
-      // The next question waits until the page has heard the end of this one.
-      await run(`$$("#confirm button[value='']")[0].click(); await wait(250)`);
+      await decide(false);
     }
     // One that runs something does not end by itself.
-    await run(`replies.stop = () => Promise.reject("stillRunning"); $$("#idle-list button")[1].click(); await wait(50); $$("#confirm-yes")[0].click()`);
+    await run(`replies.stop = () => Promise.reject("stillRunning")`);
+    await asks(1, names[1]);
+    await decide(true);
+    await question(lang === "zh" ? "它沒有回應" : "It does not respond");
     await at("idle-close-force");
-    await run(`$$("#confirm button[value='']")[0].click(); await wait(250)`);
-    await run(`replies.stop = () => Promise.reject("notInstalled"); $$("#idle-list button")[0].click(); await wait(50); $$("#confirm-yes")[0].click()`);
+    await decide(false);
+    await run(`replies.stop = () => Promise.reject("notInstalled")`);
+    await asks(0, names[0]);
+    await decide(true);
+    await until(async () => assert.ok(await run(`return $$("#notice")[0].checkVisibility()`), "the message is in the picture"));
     await at("idle-close-failed", top);
-    assert.ok(await run(`return $$("#notice")[0].checkVisibility()`), "the message is in the picture");
     await run(`$$("#settings-done")[0].click(); $$(".row .name")[0].click(); on["settings-asked"]({ payload: "automation" })`);
     await at("automation-beside", top, [[1280, 820], [900, 600]]);
   });
