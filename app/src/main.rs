@@ -642,6 +642,10 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
                     }
                     let word = [(CLAUDE, "--resume"), (CODEX, "resume"), (ANTIGRAVITY, "--conversation")].into_iter().find(|(t, _)| *t == tool);
                     let word = word.ok_or("cannotContinue")?.1;
+                    // The user ends it where it is, also when no page has shown it there: that is no news for the log.
+                    if let Some(terminal) = s.terminal {
+                        lock(&hub.terminals).open.entry(terminal).and_modify(|open| open.unseen = false);
+                    }
                     if s.pid.is_some_and(|pid| !end(pid, s.started_at, false)) {
                         return Err("stillRunning");
                     }

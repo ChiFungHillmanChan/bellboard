@@ -2536,6 +2536,16 @@ fn the_last_words_of_an_agent_that_nobody_has_seen_are_in_the_log() {
     let shell = open(lined.app.handle(), What::Shell { folder: lined.folder("shell").display().to_string() }, 100, 30, None, By::User).unwrap();
     types(shell, "echo mine; exit\n");
     ended(shell);
+    // Nor is one that the user goes on with in another terminal: the app ends the first program for that.
+    let moved = Agent::new(&lined.window, &lined.place, "claude", "moved", None);
+    let id = until("it is on the board", || hub.session_in(moved.id)).session_id.unwrap();
+    fs::create_dir_all(lined.place.base.join("config/projects/any")).unwrap();
+    let said = json!({ "type": "user", "cwd": moved.folder, "entrypoint": "cli", "message": { "content": "please" } });
+    fs::write(lined.place.base.join(format!("config/projects/any/{id}.jsonl")), said.to_string()).unwrap();
+    let s = until("its record is known", || hub.session_in(moved.id).filter(|s| s.record.is_some()));
+    let goes_on = call(&lined.window, "open_here", json!({ "what": { "continue": { "key": s.key } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    assert!(goes_on.is_ok(), "{goes_on:?}");
+    ended(moved.id);
 
     lined.rests(&works);
     let entries = until("it is in the log", || Some(lined.log("ended")).filter(|log| !log.is_empty()));
