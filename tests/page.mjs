@@ -1918,6 +1918,20 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
+  await scene("a click just when the page goes to the line answers nothing and starts nothing", async () => {
+    await run(`${full}openedByApp(1); openedByApp(2); show(0, "git push --force"); show(1, "npm test");
+      push({ id: "A", since: 1, terminal: 1, ...asks("ta", "Bash", "git push --force") }, { id: "B", since: 2, terminal: 2, ...asks("tb", "Bash", "npm test") }); waits(["/w/a"])`);
+    await resize(900, 420);
+    await shows(whoWaits, ["/w/a"]);
+    // Nothing else has changed: the page is only at another place, and so is all that is on it.
+    const both = `$$("#queue button")[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); $$(".ask .btn.go")[0].click()`;
+    assert.ok(await run(`await framed(); await wait(700); const main = $$("#main")[0], before = main.scrollTop; $$("#in-line")[0].click(); const after = main.scrollTop; ${both}; return after > before`), "the line was under the edge");
+    assert.deepEqual([await called("answer"), await called("queue_start")], [[], []]);
+    await run(`await wait(700); ${both}`);
+    await shows(async () => [(await called("answer")).length, (await called("queue_start")).length], [1, 1], "once it can have been read, it works");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await scene("Enter that is held down starts one of the line, or takes one out, and not all of them", async () => {
     for (const [i, command] of ["queue_start", "queue_remove"].entries()) {
       await run(`${full}push({ id: "A" }); waits(["/w/a"], ["/w/b"], ["/w/c"]); replies.${command} = async ({ id }) => news({ queue: now.queue.filter((one) => one.id !== id) })`);
