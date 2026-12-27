@@ -1386,36 +1386,78 @@ try {
   });
 
   /** The app has given the page up for the first terminal. The new picture comes only after `comes()`. */
-  const givenUp = () => run(`const leaves = replies.terminal_detach; replies.terminal_detach = (asked) => new Promise((done) => { window.comes = () => { replies.terminal_detach = leaves; done(leaves(asked)); }; }); delete pages[1]; on["terminal-behind"]({ payload: 1 })`);
-  /** The first terminal with 300 lines, on the screen and at its end. */
-  const longOne = async () => {
+  const GIVEN_UP = `const leaves = replies.terminal_detach; replies.terminal_detach = (asked) => new Promise((done) => { window.comes = () => { replies.terminal_detach = leaves; done(leaves(asked)); }; }); delete pages[1]; on["terminal-behind"]({ payload: 1 });`;
+  const givenUp = () => run(GIVEN_UP);
+  /** The user has gone from the first terminal to another one, and is back. Its new picture comes only after
+   *  `comes()`. */
+  const cameBack = async () => {
+    await run(`openedByApp(2); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 })`);
+    await choose(1);
+    await atRest(2);
+    await run(`const attach = replies.terminal_attach; replies.terminal_attach = (asked) => new Promise((done) => { window.comes = () => { replies.terminal_attach = attach; done(attach(asked)); }; })`);
+    await choose(0);
+    await until(async () => assert.ok(await run(`return Boolean(window.comes)`)));
+  };
+  /** The first terminal with 300 lines, on the screen and at its end, or so many lines above it. */
+  const longOne = async (up = 0) => {
     await run(`openedByApp(1); show(0, Array.from({ length: 300 }, (_, i) => "line " + i + "\\n").join("")); push({ id: "A", terminal: 1 })`);
     await choose(0);
     await until(async () => assert.match((await place()).text, /line 299$/));
     await atRest(1);
+    if (!up) return;
+    await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-${up})`);
+    await until(async () => assert.equal((await place()).up, up));
   };
-
-  for (const what of ["a key", "a turn down"]) await scene(`who goes back to the end before the new picture is there follows the tool: ${what}`, async () => {
-    await longOne();
-    await run(`(await import("/term.js")).terminals.get(1).term.scrollLines(-100)`);
-    await until(async () => assert.equal((await place()).up, 100));
-    await givenUp();
-    if (what === "a key") {
-      await run(`(await import("/term.js")).terminals.get(1).term.focus()`);
-      await terminalHasKeys();
-      await press("a");
-    }
-    await until(async () => { if (what === "a turn down") await turn(600); assert.equal((await place()).up, 0, "the user is at the end"); });
-    await run(`comes()`);
+  /** A key, until the app has it. */
+  const typesInTheFirst = async () => {
+    await run(`calls.length = 0; (await import("/term.js")).terminals.get(1).term.focus()`);
+    await terminalHasKeys();
+    await press("a");
+    await until(async () => assert.ok(await run(`return calls.some(([c, args]) => c === "terminal_type" && args.id === 1 && args.text === "a")`), "the key has come"));
+  };
+  const followsItsTool = async () => {
     await atRest(1);
-    assert.equal((await place()).up, 0, "and still is");
+    assert.equal((await place()).up, 0, "the user is at the end");
     await writes("later\n");
     await until(async () => assert.match((await place()).text, /later$/, "and follows the tool"));
+  };
+
+  // The old picture is still there, and the user can move in it.
+  for (const [late, when] of [[givenUp, ""], [cameBack, ", after another terminal"]]) {
+    for (const what of ["a key", "a turn down"]) await scene(`who goes back to the end before the new picture is there follows the tool: ${what}${when}`, async () => {
+      await longOne(100);
+      await late();
+      if (what === "a key") await typesInTheFirst();
+      await until(async () => { if (what === "a turn down") await turn(600); assert.equal((await place()).up, 0, "the user goes to the end"); });
+      await run(`comes()`);
+      await followsItsTool();
+    });
+  }
+
+  // Where the user was reading is asked when the first piece of the new picture comes. Who types after that is at the
+  // end all the same.
+  await scene("a key while the new picture is being drawn leads to the end", async () => {
+    await longOne(100);
+    await run(`const { term } = (await import("/term.js")).terminals.get(1), attach = replies.terminal_attach;
+      replies.terminal_attach = async (asked) => { replies.terminal_attach = attach; await attach(asked); term.input("a"); window.typed = true; };
+      delete pages[1]; on["terminal-behind"]({ payload: 1 })`);
+    await until(async () => assert.ok(await run(`return window.typed`)));
+    await followsItsTool();
   });
 
-  await scene("who scrolls up before the new picture is there stays there", async () => {
+  await scene("a key between two new pictures, of which the first was never drawn to its end, leads to the end", async () => {
+    await longOne(100);
+    await run(`const attach = replies.terminal_attach; replies.terminal_attach = async (asked) => { replies.terminal_attach = attach; await attach(asked); ${GIVEN_UP} };
+      delete pages[1]; on["terminal-behind"]({ payload: 1 })`);
+    await until(async () => assert.ok(await run(`return Boolean(window.comes)`)));
+    await typesInTheFirst();
+    await run(`comes()`);
+    await followsItsTool();
+  });
+
+  for (const [late, when] of [[givenUp, ""], [cameBack, ", after another terminal"]]) await scene(`who scrolls up before the new picture is there stays there${when}`, async () => {
     await longOne();
-    await givenUp();
+    await late();
     await turn(-600);
     const before = await until(async () => { const now = await place(); assert.ok(now.up > 0, "it is scrolled"); return now; });
     await run(`comes()`);
