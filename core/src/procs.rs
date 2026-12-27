@@ -132,51 +132,78 @@ impl AgentScanner {
 
 /// An agent runs its commands in one of these.
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash", "ksh", "pwsh", "powershell", "cmd"];
+/// Its helpers start with it. What it starts so many seconds later is a command.
+const LATER: u64 = 30;
+
+/// What the list of all processes says of one.
+struct Listed {
+    pid: u32,
+    parent: Option<u32>,
+    name: String,
+    /// In seconds since 1970.
+    began: u64,
+}
 
 /// Every process on the computer at one moment, with the one that started it. To list them is what costs, so whoever
 /// asks about several agents asks one list.
-pub struct Processes(System);
+pub struct Processes {
+    system: System,
+    all: Vec<Listed>,
+}
 
 impl Processes {
     pub fn now() -> Self {
         let mut system = System::new();
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-        Processes(system)
+        let listed = |p: &sysinfo::Process| Listed { pid: p.pid().as_u32(), parent: p.parent().map(Pid::as_u32), name: p.name().to_string_lossy().into_owned(), began: p.start_time() };
+        let all = system.processes().values().map(listed).collect();
+        Processes { system, all }
+    }
+
+    fn get(&self, pid: u32) -> Option<&Listed> {
+        self.all.iter().find(|p| p.pid == pid)
     }
 
     /// What this process has started itself. Windows keeps the number of a parent that has ended, and another program
     /// can have that number now: one that is newer than its child is not its parent.
-    fn children(&self, pid: Pid) -> impl Iterator<Item = &sysinfo::Process> {
-        let began = self.0.process(pid).map(|p| p.start_time());
-        self.0.processes().values().filter(move |p| p.parent() == Some(pid) && began.is_some_and(|began| began <= p.start_time()))
+    fn children<'a>(&'a self, above: &'a Listed) -> impl Iterator<Item = &'a Listed> {
+        self.all.iter().filter(|p| p.parent == Some(above.pid) && above.began <= p.began)
     }
 
     /// This process and everything under it. Empty when it is gone.
-    fn tree(&self, pid: u32) -> Vec<Pid> {
-        let mut found: Vec<Pid> = self.0.process(Pid::from_u32(pid)).map(|p| p.pid()).into_iter().collect();
+    fn tree(&self, pid: u32) -> Vec<&Listed> {
+        let mut found: Vec<&Listed> = self.get(pid).into_iter().collect();
         let mut next = 0;
-        while let Some(pid) = found.get(next).copied() {
-            let more: Vec<Pid> = self.children(pid).map(|p| p.pid()).filter(|p| !found.contains(p)).collect();
+        while let Some(above) = found.get(next).copied() {
+            let more: Vec<&Listed> = self.children(above).filter(|p| !found.iter().any(|known| known.pid == p.pid)).collect();
             found.extend(more);
             next += 1;
         }
         found
     }
 
-    /// Whether this agent runs a command now: a shell is right below it, or below its real program, which an npm
-    /// install starts through node.
+    /// Whether this agent runs a command now, as well as the list can tell. A command is right below the agent, or below
+    /// its real program, which an npm install starts through node, and it is one of these:
+    /// - a shell, whenever it began;
+    /// - anything that began `LATER` seconds after the program above it, or more: a shell that has only one plain
+    ///   command to run becomes that command, and no shell is left to be seen.
+    ///
+    /// It misses such a plain command from the first seconds of the agent, and all commands of a real program that has
+    /// only the name of its runtime, such as `node`. It says yes too often, which is the careful side, for a helper
+    /// that the tool starts late, such as a language server, and for one that is a shell script.
     pub fn runs_commands(&self, pid: u32) -> bool {
-        let is_shell = |p: &sysinfo::Process| SHELLS.contains(&stem(&p.name().to_string_lossy().to_lowercase()));
-        let is_agent = |p: &sysinfo::Process| by_program(&p.name().to_string_lossy()).is_some();
-        self.children(Pid::from_u32(pid)).any(|p| is_shell(p) || (is_agent(p) && self.children(p.pid()).any(is_shell)))
+        let is_shell = |p: &Listed| SHELLS.contains(&stem(&p.name.to_lowercase()));
+        let is_command = |p: &Listed, above: &Listed| is_shell(p) || p.began >= above.began + LATER;
+        let below = |above: &Listed| self.children(above).any(|p| is_command(p, above));
+        self.get(pid).is_some_and(|agent| below(agent) || self.children(agent).any(|p| by_program(&p.name).is_some() && below(p)))
     }
 
     /// The memory of this process and of everything under it, in MB. What several of them share counts for each.
     pub fn tree_mb(&mut self, pid: u32) -> u64 {
-        let tree = self.tree(pid);
+        let tree: Vec<Pid> = self.tree(pid).iter().map(|p| Pid::from_u32(p.pid)).collect();
         // Only of these: it is one more question to the system for each process.
-        self.0.refresh_processes_specifics(ProcessesToUpdate::Some(&tree), false, ProcessRefreshKind::nothing().with_memory());
-        tree.iter().filter_map(|pid| self.0.process(*pid)).map(|p| p.memory()).sum::<u64>() / 1_048_576
+        self.system.refresh_processes_specifics(ProcessesToUpdate::Some(&tree), false, ProcessRefreshKind::nothing().with_memory());
+        tree.iter().filter_map(|pid| self.system.process(*pid)).map(|p| p.memory()).sum::<u64>() / 1_048_576
     }
 }
 
@@ -389,21 +416,66 @@ mod tests {
     }
 
     /// How many processes there are under this one, and itself.
+    #[cfg(unix)]
     fn how_many(pid: u32) -> usize {
         Processes::now().tree(pid).len()
+    }
+
+    /// The programs right below this process, without their endings.
+    fn right_below(all: &Processes, pid: u32) -> Vec<String> {
+        all.get(pid).into_iter().flat_map(|above| all.children(above)).map(|p| stem(&p.name.to_lowercase()).to_string()).collect()
     }
 
     #[test]
     fn an_agent_runs_a_command_while_it_has_a_shell_below_it() {
         // The stand-ins are shells themselves, and that does not count: only what is below them.
         #[cfg(unix)]
-        let (with, without) = (StandIn::new("/bin/sh", &["-c", "sh -c 'sleep 30; true'; true"]), StandIn::new("/bin/sh", &["-c", "sleep 30; true"]));
+        let (with, without, program) = (StandIn::new("/bin/sh", &["-c", "sh -c 'sleep 30; true'; true"]), StandIn::new("/bin/sh", &["-c", "sleep 30; true"]), "sleep");
         #[cfg(windows)]
-        let (with, without) = (StandIn::new("cmd", &["/D", "/C", "cmd", "/D", "/C", "ping", "-n", "30", "127.0.0.1"]), StandIn::new("cmd", &["/D", "/C", "ping", "-n", "30", "127.0.0.1"]));
+        let (with, without, program) = (StandIn::new("cmd", &["/D", "/C", "cmd", "/D", "/C", "ping", "-n", "30", "127.0.0.1"]), StandIn::new("cmd", &["/D", "/C", "ping", "-n", "30", "127.0.0.1"]), "ping");
         soon("the first has started its shell", || runs_commands(with.pid()));
-        soon("the other has started its program", || how_many(without.pid()) > 1);
+        // By its name: Windows puts a program of its own below a `cmd` that has no window, before anything else is there.
+        soon("the other has started its program", || right_below(&Processes::now(), without.pid()).iter().any(|name| name == program));
         assert!(!runs_commands(without.pid()), "that one is no shell");
         assert!(!runs_commands(99_999_999), "nothing is there");
+    }
+
+    /// The plain case, `sh -c 'sleep 30'`: the shell has nothing to do after its command, so it becomes that command,
+    /// and no shell is there to be seen.
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_has_become_its_command_counts_by_when_it_began() {
+        let agent = StandIn::new("/bin/sh", &["-c", "sh -c 'sleep 30'; true"]);
+        soon("the shell has become its command", || right_below(&Processes::now(), agent.pid()) == ["sleep"]);
+        let mut all = Processes::now();
+        assert!(!all.runs_commands(agent.pid()), "both began together, so it can be a helper of the agent");
+        // As if the agent had been there for half a minute before.
+        all.all.iter_mut().find(|p| p.pid == agent.pid()).unwrap().began -= LATER;
+        assert!(all.runs_commands(agent.pid()));
+    }
+
+    #[test]
+    fn what_began_later_than_the_agent_is_a_command_and_what_came_with_it_is_not() {
+        // Of each its number, its parent, its name and when it began. The agent is 10 and began at 1000.
+        let runs = |others: &[(u32, u32, &str, u64)]| {
+            let agent = (10, 1, "claude", 1000);
+            let all = [agent].iter().chain(others).map(|(pid, parent, name, began)| Listed { pid: *pid, parent: Some(*parent), name: name.to_string(), began: *began }).collect();
+            Processes { system: System::new(), all }.runs_commands(10)
+        };
+        for (what, others, expected) in [
+            ("nothing", &[][..], false),
+            ("helpers that came with it", &[(11, 10, "node", 1000), (12, 10, "uv", 1029)], false),
+            ("one more, half a minute later", &[(11, 10, "node", 1000), (12, 10, "sleep", 1030)], true),
+            ("a shell counts at once", &[(11, 10, "zsh", 1000)], true),
+            ("also as Windows writes it", &[(11, 10, "CMD.EXE", 1000)], true),
+            ("what a helper starts later is the helper's", &[(11, 10, "node", 1001), (12, 11, "sleep", 5000), (13, 11, "sh", 5000)], false),
+            ("a command of its real program", &[(11, 10, "codex", 1020), (12, 11, "sleep", 1050)], true),
+            ("a helper of its real program is measured from that one",&[(11, 10, "codex", 1020), (12, 11, "node", 1040)], false),
+            ("it began before its parent: that number was another's then", &[(11, 10, "sh", 900)], false),
+            ("another agent's", &[(20, 1, "claude", 1000), (21, 20, "sh", 5000)], false),
+        ] {
+            assert_eq!(runs(others), expected, "{what}");
+        }
     }
 
     #[cfg(unix)]
