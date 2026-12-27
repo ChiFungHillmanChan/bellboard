@@ -439,6 +439,38 @@ try {
     assert.equal(await button(), "開啟 Terminal", "where no tool is installed");
   });
 
+  await scene("in a low window what a person can do without gives way in the dialog", async () => {
+    await run(`localStorage.removeItem("tool"); push({ id: "a" }); $$("[data-new]")[0].click()`);
+    /** Whether the tools that are not here, the words about the settings and those about the phone can be seen. */
+    const words = () => run(`await wait(50); return ["#absent", "#launch-hint", "#phone-hint"].map((what) => { const node = $$(what)[0]; return node.checkVisibility() && Boolean(node.textContent); })`);
+    for (const [height, enough] of [[820, true], [420, false], [820, true]]) {
+      await resize(560, height);
+      await run(`$$("#tools input")[0].click(); $$("#phone")[0].checked || $$("#phone")[0].click()`);
+      assert.deepEqual(await words(), [enough, enough, true], `Claude Code on the phone, ${height}`);
+      await run(`$$("#phone")[0].click()`);
+      assert.deepEqual(await words(), [enough, true, false], `without the phone nothing else is under the box, ${height}`);
+      await run(`$$("#tools input")[1].click()`);
+      assert.deepEqual(await words(), [enough, enough, true], `Codex, ${height}`);
+      await run(`$$("#tools input").at(-1).click()`);
+      assert.deepEqual(await words(), [enough, true, false], `a plain terminal, ${height}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("the dialog says that it goes on under its edge, also when the window changes while it is open", async () => {
+    await resize(1280, 820);
+    // `hidden` stops the redraw of every second, which would only be late with the line.
+    await run(`push({ id: "a" }); $$("[data-new]")[0].click(); Object.defineProperty(document, "hidden", { value: true, configurable: true })`);
+    /** Whether something is out of sight there, and whether a line says so. */
+    const edge = (expected, why) => until(async () => assert.deepEqual(await run(`const upper = $$("#new-what")[0]; return [upper.scrollHeight > upper.clientHeight, parseFloat(getComputedStyle($$("#new-foot")[0]).borderTopWidth) > 0]`), expected, why));
+    await edge([false, false], "all of it has room");
+    await resize(560, 420);
+    await edge([true, true], "lower");
+    await resize(1280, 820);
+    await edge([false, false], "and high again");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await scene("the dialog opens at the same place each time, wherever it was left", async () => {
     await resize(560, 420);
     await run(`paths = Object.fromEntries(Object.keys(names).map((id) => [id, "/h/bin/" + id]))`);
