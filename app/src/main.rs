@@ -27,6 +27,7 @@ use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Setti
 use bellboard_core::usage::Usage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::ffi::OsStr;
@@ -272,6 +273,10 @@ struct Open {
     /// Held while something is typed on its input line from here: the next one waits until this one is
     /// sent. In it: since when the command for the phone stands there, until the page has decided about it.
     saying: Arc<Mutex<Option<Instant>>>,
+    /// The last that was typed here is a first message: no key of the user's came after it, and no other text of the app's.
+    /// The screen cannot tell that, as the tool may not have drawn it yet. (An answer from a card is not looked at, as
+    /// nothing is taken back while the tool asks.) Only for who holds the lock of the terminals.
+    untouched: Cell<bool>,
     /// When its tool was last asked to draw its screen again: see `draw_again`.
     redrawn: Option<Instant>,
     since: Instant,
@@ -772,7 +777,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let first = first.map(|text| First { text, since: Instant::now(), idle: None, typed: 0 });
     // Never a plain terminal: what the user's shell shows is nobody else's, and goes into no log.
     let unseen = by_itself && !plain;
-    let open = Open { pty, terminal, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), redrawn: None, since: Instant::now(), by, unseen };
+    let open = Open { pty, terminal, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), untouched: Cell::default(), redrawn: None, since: Instant::now(), by, unseen };
     let view = open.view();
     terminals.last = id;
     terminals.open.insert(id, open);
@@ -854,6 +859,21 @@ fn terminal_type(hub: State<Hub>, id: u32, text: &str) {
     if let Some(open) = lock(&hub.terminals).open.get(&id) {
         let _ = open.pty.write(text.as_bytes());
         lock(&open.terminal.listening).typed(text);
+        if !no_key(text) {
+            open.untouched.set(false);
+        }
+    }
+}
+
+/// Whether the terminal of the page says this by itself, and the user has pressed nothing: whether it is in front, what its
+/// tool has asked it, and that the mouse moves or its wheel turns. What is not known here counts as a key.
+fn no_key(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("\x1b[") else {
+        return text.len() > 2 && (text.starts_with("\x1b]") || text.starts_with("\x1bP")); // no more than that is Alt with a key
+    };
+    match rest.strip_prefix('<') {
+        Some(mouse) => mouse.split(';').next().and_then(|what| what.parse::<u8>().ok()).is_some_and(|what| what >= 32),
+        None => matches!(rest.trim_start_matches(|c: char| c.is_ascii_digit() || "?>;$".contains(c)), "I" | "O" | "R" | "c" | "n" | "t" | "y"),
     }
 }
 
@@ -1188,6 +1208,7 @@ fn say_to(hub: &Hub, id: u32, text: &str, first: Option<&mut u8>) -> Result<(), 
         }
         let keys = screen::keys(&text, lock(&open.terminal.listening).pastes())?;
         open.pty.write(&keys).map_err(|_| "gone")?;
+        open.untouched.set(by_itself);
         first.into_iter().for_each(|typed| *typed += 1);
         Ok((look, (!works && !drawn).then_some(before)))
     })??;
@@ -1206,18 +1227,16 @@ fn say_to(hub: &Hub, id: u32, text: &str, first: Option<&mut u8>) -> Result<(), 
 
 /// Takes a first message back that `say_to` has typed and could not send. Without it one can see what has come onto the
 /// screen since: a list that the text has opened is gone then, and a row of the tool's own is still there. The key goes
-/// only where Enter could go, so not into a question, and only while exactly this text stands alone on the input line:
-/// nothing that the user has typed is lost. Tells whether the text is gone.
+/// only where Enter could go, so not into a question, and only while exactly this text stands alone on the input line and
+/// nothing was typed since: nothing of the user's is lost, and a text that they have sent themselves is not sent once more.
+/// Tells whether the text is gone.
 fn take_back(hub: &Hub, id: u32, text: &str) -> bool {
     const KEY: &str = "\x7f";
     let (Ok(text), Ok(saying)) = (message(text), hub.saying(id)) else { return false };
-    let phone = lock(&saying);
-    if phone.is_some_and(|since| since.elapsed() < PHONE_DECIDES) {
-        return false; // its command may have been typed behind the text, and not show yet
-    }
+    let _alone = lock(&saying);
     // `screen::keys` types a space behind it.
     let keys = KEY.repeat(text.chars().count() + 1);
-    press(hub, id, keys.as_bytes(), true, |open| screen::typed_alone(&open.shows(), &text)).is_ok() && until_taken(hub, id, &text)
+    press(hub, id, keys.as_bytes(), true, |open| open.untouched.get() && screen::typed_alone(&open.shows(), &text)).is_ok() && until_taken(hub, id, &text)
 }
 
 /// Sends the first messages whose agents wait for the user now, once their screens stand still: see `STANDS_STILL`.

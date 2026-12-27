@@ -136,6 +136,8 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 	[ -n "$piece" ] || { case "$PWD" in */works*) draw ;; */spins) printf '\033]0;a title\007' ;;
 		*/fidgets) case $left in 0) ;; 1) left=0; printf 'still now: ' >> keys ;; *) left=$((left - 1)); printf '\033]0;a title\007' ;; esac ;;
 		esac; continue; }
+	while case "$piece" in "$esc["[IO]*) ;; *) false ;; esac; do piece=${piece#???}; done # whether it is in front is no key
+	[ -n "$piece" ] || continue
 	case "$piece" in "$back"*) # each of them takes the last character back
 		case "$PWD" in */deaf) continue ;; esac
 		while [ "${piece#"$back"}" != "$piece" ]; do piece=${piece#"$back"}; line=${line%?}; done
@@ -145,7 +147,7 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 	case "$typed" in *"$esc[200~"*"$esc[201~"*) ;; *"$esc"*) continue ;; esac
 	line=$(printf '%s' "${typed%"$enter"}" | sed "s/$esc\[20[01]~//g")
 	case "$typed" in *"$enter") [ -z "$above" ] && printf '%s\n' "${line% }" >> sent; typed= line= above= below=
-		case "$PWD" in */queues) says working ;; esac
+		case "$PWD" in */queues) says working ;; */lags) continue ;; esac
 		draw; continue ;; esac
 	above=
 	case "$PWD$line" in
@@ -153,6 +155,7 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 	*/files?*) case "${line##* }" in @*) above=notes.txt ;; esac ;;
 	*/always?* | */deaf?*) above=notes.txt ;;
 	*/adds?*) late=above ;; # a row of its own, which has nothing to do with the text and stays
+	*/lags?*) case "$piece" in /*) continue ;; esac; late=above ;; # the same, and it draws Enter and a command only at the next key
 	*/joins?*) line="$line mine" ;; # as if the user had typed behind it
 	*/begins?*) below='tab to queue message' ;;
 	*/whole?*) file go ;;
@@ -2042,6 +2045,74 @@ fn a_first_message_is_typed_once_more_when_the_tool_has_drawn_something_in_betwe
     }
     assert!(unsent.try_recv().is_err());
     assert_eq!(call(&window, "activity", json!({})), Ok(json!([])));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// The text stands there unsent, and the user presses Enter, or lets the app type the command for the phone. Until the tool
+/// has drawn that, its screen shows the text as before. What would take the text back comes to an empty line then, and the
+/// message is sent twice.
+#[test]
+fn a_first_message_is_not_taken_back_once_the_user_has_pressed_a_key() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let (send, unsent) = channel();
+    app.listen_any("first-unsent", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
+    // One after the other, as each has to get its key before the app gives up to send the text.
+    let agents = [("claude", "lags", "\r"), ("codex", "lags", "\r"), ("claude", "phone/lags", "/remote-control")].map(|(tool, name, then)| {
+        let agent = Agent::new(&window, &place, tool, name, Some("hello"));
+        let key = agent.key(Lamp::Idle);
+        until("it is on the screen", || screen::typed_alone(&shows(&hub, agent.id), "hello").then_some(()));
+        match then {
+            "\r" => agent.press(then),
+            _ => assert_eq!(call(&window, "to_phone", json!({ "key": key, "step": "type" })), Ok(Value::Null)),
+        }
+        (agent, then)
+    });
+    for _ in &agents {
+        let one = until("the page is told", || {
+            agents.iter().for_each(|(agent, _)| assert!(agent.file("sent").len() <= "hello\n".len(), "sent twice: {:?}", agent.file("keys")));
+            unsent.try_recv().ok()
+        });
+        assert_eq!(one["why"], "unsent");
+    }
+    for (agent, then) in &agents {
+        assert_eq!(agent.keys(), typed("hello") + then);
+        assert_eq!(agent.file("sent"), if *then == "\r" { "hello\n" } else { "" });
+    }
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// Without a key of the user's a first message may still be taken back. What the app does not know has to count as one.
+#[test]
+fn what_the_terminal_of_the_page_says_by_itself_is_no_key() {
+    let answers = ["\x1b[24;80R", "\x1b[?24;80R", "\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[0n", "\x1b[?2026;2$y", "\x1b[8;30;100t", "\x1b]11;rgb:1a1a/1b1b/2626\x1b\\", "\x1bP1$r0m\x1b\\"];
+    for said in ["\x1b[I", "\x1b[O", "\x1b[<35;10;5M", "\x1b[<65;10;5M"].iter().chain(&answers) {
+        assert!(no_key(said), "{said:?}");
+    }
+    let mouse = ["\x1b[<0;10;5M", "\x1b[<0;10;5m", "\x1b[M !I"];
+    for key in ["\r", "x", "\x7f", "\x1b", "\x1b[A", "\x1bOA", "\x1b[3~", "\x1b[Z", "\x1b[1;2P", "\x1b\r", "\x1b[", "\x1b]", "\x1bP", "\x1b[200~I\x1b[201~", "/remote-control"].iter().chain(&mouse) {
+        assert!(!no_key(key), "{key:?}");
+    }
+}
+
+/// The terminal of the page tells the tool when the window comes to the front. The user has pressed nothing then.
+#[test]
+fn a_first_message_is_taken_back_also_when_the_window_comes_to_the_front() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    for tool in ["claude", "codex"] {
+        let agent = Agent::new(&window, &place, tool, "adds", Some("hello"));
+        until("it is typed", || (agent.file("keys") == typed("hello")).then_some(()));
+        agent.press("\x1b[O");
+        agent.press("\x1b[I");
+        until("it is sent", || {
+            assert_eq!(call(&window, "activity", json!({})), Ok(json!([])), "and it showed {:#?}", shows(&hub, agent.id));
+            (agent.file("sent") == "hello\n").then_some(())
+        });
+        assert_eq!(agent.keys(), [typed("hello"), "\x1b[O\x1b[I".into(), taken_back("hello"), typed("hello"), "\r".into()].concat());
+    }
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
