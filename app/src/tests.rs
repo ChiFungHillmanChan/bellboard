@@ -156,7 +156,7 @@ while piece=$(dd bs=4096 count=1 2>/dev/null | tee -a keys; echo x) && piece=${p
 	*/files?*) case "${line##* }" in @*) above=notes.txt ;; esac ;;
 	*/always?* | */deaf?*) above=notes.txt ;;
 	*/adds?* | */tabs?*) late=above ;; # a row of its own, which has nothing to do with the text and stays
-	*/lags?*) case "$piece" in /*) continue ;; esac; late=above ;; # the same, and it draws Enter and a command only at the next key
+	*/lags?*) case "$piece" in /*) continue ;; esac; late=above ;; # the same, and it draws Enter, and what begins with /, only at the next key
 	*/joins?*) line="$line mine" ;; # as if the user had typed behind it
 	*/begins?*) below='tab to queue message' ;;
 	*/whole?*) file go ;;
@@ -2052,9 +2052,8 @@ fn a_first_message_is_typed_once_more_when_the_tool_has_drawn_something_in_betwe
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
-/// The text stands there unsent, and the user presses Enter, or lets the app type the command for the phone. Until the tool
-/// has drawn that, its screen shows the text as before. What would take the text back comes to an empty line then, and the
-/// message is sent twice.
+/// The text stands there unsent, and the user presses Enter, or goes on writing. Until the tool has drawn that, its screen
+/// shows the text as before. What would take the text back comes to an empty line then, and the message is sent twice.
 #[test]
 fn a_first_message_is_not_taken_back_once_the_user_has_pressed_a_key() {
     let (place, app, window) = typing();
@@ -2062,15 +2061,11 @@ fn a_first_message_is_not_taken_back_once_the_user_has_pressed_a_key() {
     let (send, unsent) = channel();
     app.listen_any("first-unsent", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
     // One after the other, as each has to get its key before the app gives up to send the text.
-    let agents = [("claude", "lags", "\r"), ("codex", "lags", "\r"), ("claude", "phone/lags", "/remote-control")].map(|(tool, name, then)| {
+    let agents = [("claude", "lags", "\r"), ("codex", "lags", "\r"), ("codex", "writes/lags", "/x")].map(|(tool, name, keys)| {
         let agent = Agent::new(&window, &place, tool, name, Some("hello"));
-        let key = agent.key(Lamp::Idle);
         until("it is on the screen", || screen::typed_alone(&shows(&hub, agent.id), "hello").then_some(()));
-        match then {
-            "\r" => agent.press(then),
-            _ => assert_eq!(call(&window, "to_phone", json!({ "key": key, "step": "type" })), Ok(Value::Null)),
-        }
-        (agent, then)
+        agent.press(keys);
+        (agent, keys)
     });
     for _ in &agents {
         let one = until("the page is told", || {
@@ -2079,9 +2074,9 @@ fn a_first_message_is_not_taken_back_once_the_user_has_pressed_a_key() {
         });
         assert_eq!(one["why"], "unsent");
     }
-    for (agent, then) in &agents {
-        assert_eq!(agent.keys(), typed("hello") + then);
-        assert_eq!(agent.file("sent"), if *then == "\r" { "hello\n" } else { "" });
+    for (agent, keys) in &agents {
+        assert_eq!(agent.keys(), typed("hello") + keys);
+        assert_eq!(agent.file("sent"), if *keys == "\r" { "hello\n" } else { "" });
     }
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
