@@ -81,6 +81,8 @@ const LOOK_AT_TEXT: Duration = Duration::from_millis(60);
 const DRAWS_FOR_SIZE: Duration = Duration::from_millis(500);
 /// For the board to look at the sessions when it is asked to.
 const BOARD_LOOKS: Duration = Duration::from_secs(1);
+/// The same where nothing may be done without that look.
+const BOARD_MUST_LOOK: Duration = Duration::from_secs(10);
 /// For a tool to draw its screen again, and how seldom it is asked to: the user sees it jump. A test has a
 /// tool that is slow on purpose, and may run on a machine that is slow too.
 const DRAWS_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 1 });
@@ -400,12 +402,13 @@ impl Hub {
     }
 
     /// Has the sessions looked at now, and waits for that: what the board shows can be five seconds old.
-    /// Goes on without it after a while. Never in the thread that looks.
-    fn look_now(&self) {
+    /// Goes on without it after `longest`, and says whether there was a new look. Never in the thread that looks.
+    fn look_now(&self, longest: Duration) -> bool {
         let asked = Instant::now();
         self.refresh_now();
         let (looked, done) = &self.looked;
-        let _ = done.wait_timeout_while(lock(looked), BOARD_LOOKS, |began| began.is_none_or(|began| began < asked));
+        let old = |began: &mut Option<Instant>| began.is_none_or(|began| began < asked);
+        !done.wait_timeout_while(lock(looked), longest, old).unwrap_or_else(|e| e.into_inner()).1.timed_out()
     }
 
     fn words(&self) -> Words {
@@ -783,10 +786,21 @@ fn terminal_close(hub: State<Hub>, id: u32) {
 
 /// Ends a session, or takes one that ended long ago off Claude's list: `remove`, which is what
 /// the user agreed to. `window`: close the terminal window that it leaves empty as well. A plain terminal
-/// is closed, but an agent that was started in one leaves the user's shell there.
+/// is closed, but an agent that was started in one leaves the user's shell there. `since`: only an agent that has
+/// been idle for all the time since then, as `auto` has listed it. The user has said yes to the end of that one, and
+/// not of one that has got something to do in between, however long the yes has taken.
 #[tauri::command(async)]
-fn stop(hub: State<Hub>, key: &str, remove: bool, force: bool, window: bool) -> Result<(), String> {
-    let Some(s) = hub.session(key) else { return Ok(()) };
+fn stop(hub: State<Hub>, key: &str, remove: bool, force: bool, window: bool, since: Option<i64>) -> Result<(), String> {
+    if since.is_some() && !hub.look_now(BOARD_MUST_LOOK) {
+        return Err("failed".into());
+    }
+    let Some(s) = hub.session(key) else {
+        // Before the second yes it was asked to end once already.
+        return if since.is_none() || force { Ok(()) } else { Err("changed".into()) };
+    };
+    if since.is_some_and(|since| auto::idle_long(&s, now_ms()).is_none_or(|(now, _)| now != since)) {
+        return Err("changed".into());
+    }
     if remove && (s.job.is_none() || s.pid.is_some()) {
         return Err("changed".into());
     }
@@ -1020,7 +1034,7 @@ fn say_to(hub: &Hub, id: u32, text: &str, looked: bool) -> Result<(), &'static s
     }
     // First this, as it can take a while: nothing may wait between the new drawing and the look before typing.
     if !looked {
-        hub.look_now();
+        hub.look_now(BOARD_LOOKS);
     }
     let drawn = draw_again(hub, id, &text)?;
     let (asks, works) = (hub.asks(id), hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Working));

@@ -159,7 +159,7 @@ done
 
 /// Says at once what the name of its folder says, "busy" or "asks", or else that it is idle, and stays like that. It
 /// waits without another program, except in a folder with the name "command": there it runs one in a shell, and that
-/// one holds 64 MB.
+/// one holds 64 MB. In one with the name "stays" it does not end when it is asked to.
 const RESTING_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 case "$PWD" in */busy) status=busy ;; */asks) status=waiting ;; *) status=idle ;; esac
@@ -167,7 +167,10 @@ case "$0" in
 *codex) printf '\033]7501;state=%s:app=codex\033\\' "$status" ;;
 *) echo "{\"pid\":$$,\"sessionId\":\"s$$\",\"cwd\":\"$PWD\",\"status\":\"$status\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" ;;
 esac
-case "$PWD" in */command) sh -c 'dd if=/dev/zero bs=67108864 count=1 2>/dev/null | sleep 120; true' & ;; esac
+case "$PWD" in
+*/command) sh -c 'dd if=/dev/zero bs=67108864 count=1 2>/dev/null | sleep 120; true' & ;;
+*/stays) trap '' TERM ;;
+esac
 while read -r _; do :; done
 "#;
 
@@ -2036,6 +2039,58 @@ fn agents_in_a_terminal_here_that_are_idle_for_long_are_listed_and_none_is_close
     let mut lists = std::iter::from_fn(|| told.recv_timeout(SLOW_REFRESH + Duration::from_secs(30)).ok());
     assert!(lists.any(|list| list.as_array().unwrap().len() == 3 && !list.as_array().unwrap().iter().any(|idle| idle["key"] == json!(one))), "it is off the list");
     assert_eq!(lock(&hub.terminals).open.len(), 6, "and the others go on");
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// The user has said yes to the end of an agent that has nothing to do, and what the page shows can be old.
+#[test]
+fn an_agent_is_closed_as_an_idle_one_only_while_it_is() {
+    let place = place(RESTING_STAND_IN);
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    let says = |s: &Session, status: &str| {
+        let text = json!({ "pid": s.pid, "sessionId": s.session_id, "cwd": s.cwd, "status": status }).to_string();
+        fs::write(place.base.join(format!("config/sessions/{}.json", s.pid.unwrap())), text).unwrap();
+    };
+    let close = |s: &Session, force: bool| call(&window, "stop", json!({ "key": s.key, "remove": false, "force": force, "window": false, "since": s.since }));
+    let runs = |s: &Session| !running(&[s.pid.unwrap()]).is_empty();
+    let listed = |id: u32| {
+        until("it has been idle for long", || {
+            hub.look_now(BOARD_LOOKS);
+            hub.session_in(id).filter(|s| auto::idle_long(s, now_ms()).is_some())
+        })
+    };
+    let changed = Err(json!("changed"));
+
+    let agents = ["begins", "rests"].map(|name| Agent::new(&window, &place, "claude", name, None));
+    // The slower setting: without being asked the board looks only every five seconds.
+    call(&window, "set_settings", json!({ "patch": { "refreshMs": 5000 } })).unwrap();
+    let [begins, rests] = agents.each_ref().map(|agent| listed(agent.id));
+    says(&begins, "busy");
+    assert_eq!(close(&begins, false), changed, "it works");
+    says(&begins, "idle");
+    assert_eq!(close(&begins, false), changed, "it has done something since then, and nobody has seen that yet");
+    assert!(runs(&begins) && runs(&rests));
+    assert_eq!(close(&rests, false), Ok(Value::Null));
+    until("this one has ended", || (!runs(&rests)).then_some(()));
+    until("its terminal too", || (lock(&hub.terminals).open.len() == 1).then_some(()));
+    assert_eq!((close(&rests, false), close(&rests, true)), (changed.clone(), Ok(Value::Null)), "it is gone: only the second yes has got what it was for");
+
+    // One in the user's own shell, which does not end when it is asked to. Minutes can go by before the second yes.
+    let folder = place.base.join("work/stays");
+    fs::create_dir_all(&folder).unwrap();
+    let shell = call(&window, "open_here", json!({ "what": { "shell": { "folder": folder } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap().as_u64().unwrap() as u32;
+    call(&window, "terminal_type", json!({ "id": shell, "text": format!("CLAUDE_CONFIG_DIR='{0}/config' '{0}/claude'\n", place.base.display()) })).unwrap();
+    let stays = listed(shell);
+    assert_eq!(close(&stays, false), Err(json!("stillRunning")));
+    says(&stays, "busy");
+    assert_eq!(close(&stays, true), changed, "it has got something to do in between");
+    assert!(runs(&stays));
+    says(&stays, "idle");
+    assert_eq!(close(&listed(shell), true), Ok(Value::Null));
+    assert!(!runs(&stays));
+    assert_eq!(lock(&hub.terminals).open.len(), 2, "the shell stays, and the one that has begun to work");
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
