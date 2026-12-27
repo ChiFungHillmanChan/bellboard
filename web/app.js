@@ -761,9 +761,11 @@ function renderNew() {
   $("outside-check").hidden = chosen === SHELL;
   put($("launch-hint"), t(chosen === SHELL ? "shellHint" : "launchHint"));
   $("phone-check").hidden = !can(chosen, "phone");
-  $("phone").disabled = $("outside").checked;
-  $("phone").checked = phone && !$("outside").checked; // there it starts without that
-  put($("phone-hint"), can(chosen, "phone") ? ($("phone").checked ? t(`confirm.phone.${chosen}`) : "") : chosen === "codex" ? t("phoneCodex") : "");
+  const outside = $("outside").checked;
+  $("phone").disabled = outside;
+  $("phone").checked = phone && !outside; // there it starts without that
+  const about = can(chosen, "phone") ? (outside ? "phoneHere" : phone ? `confirm.phone.${chosen}` : "") : chosen === "codex" ? "phoneCodex" : "";
+  put($("phone-hint"), about && t(about));
   const absent = state.tools.filter((tool) => !tool.installed).map((tool) => tool.name);
   put($("absent"), absent.length ? t("notInstalled", ...absent) : "");
   const folders = [...new Set([...recent, ...state.groups.map((g) => g.root)])].filter((f) => f && f !== state.home).slice(0, 6);
@@ -774,7 +776,16 @@ function renderNew() {
     button.addEventListener("click", () => { $("folder").value = shortPath(folder, state.home); put($("new-error"), ""); });
     return button;
   }, (button, folder) => put(button, shortPath(folder, state.home)));
+  markEdge();
 }
+
+/** Where the upper part of the dialog slides, a line says that it goes on behind the foot. */
+const markEdge = () => $("new-form").classList.toggle("slides", $("new-what").scrollHeight > $("new-what").clientHeight);
+new ResizeObserver(() => {
+  markEdge();
+  // It has less room now, or more. Whoever types there goes on seeing it.
+  if ($("new-what").contains(document.activeElement)) document.activeElement.scrollIntoView({ block: "nearest" });
+}).observe($("new-what"));
 
 function openNew(another = false) {
   if (!state || $("new").open) return;
@@ -794,6 +805,8 @@ $("account").addEventListener("change", () => { account = $("account").value; re
 $("account-name").addEventListener("input", renderNew);
 $("phone").addEventListener("change", () => { phone = $("phone").checked; renderNew(); });
 $("outside").addEventListener("change", renderNew);
+// The browser brings only the line with the cursor into sight.
+$("first").addEventListener("focus", () => $("first").scrollIntoView({ block: "nearest" }));
 
 $("new-cancel").addEventListener("click", () => $("new").close());
 $("new-form").addEventListener("submit", async (event) => {

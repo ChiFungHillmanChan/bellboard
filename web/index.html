@@ -86,32 +86,37 @@
 
 <dialog id="new" aria-labelledby="new-h">
   <form id="new-form">
-    <h2 id="new-h"></h2>
-    <fieldset>
-      <legend data-t="toolL"></legend>
-      <div class="tools" id="tools"></div>
-      <p class="small" id="absent"></p>
-    </fieldset>
-    <div id="account-row">
-      <label for="account" data-t="accountL"></label>
-      <div class="line"><select id="account"></select><input id="account-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="work" data-label="accounts.name"></div>
-      <p class="small" id="account-hint"></p>
+    <div id="new-what">
+      <h2 id="new-h"></h2>
+      <fieldset>
+        <legend data-t="toolL"></legend>
+        <div class="tools" id="tools"></div>
+        <p class="small" id="absent"></p>
+      </fieldset>
+      <div id="account-row">
+        <label for="account" data-t="accountL"></label>
+        <div class="line"><select id="account"></select><input id="account-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="work" data-label="accounts.name"></div>
+        <p class="small" id="account-hint"></p>
+      </div>
+      <label for="folder" data-t="folderL"></label>
+      <input id="folder" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="~/projects/shop">
+      <div class="chips" id="folders"></div>
+      <div id="first-row">
+        <label for="first" data-t="firstL"></label>
+        <textarea id="first" rows="2" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+      </div>
+      <label class="check" id="outside-check"><input type="checkbox" id="outside"><span data-t="outsideL"></span></label>
     </div>
-    <label for="folder" data-t="folderL"></label>
-    <input id="folder" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="~/projects/shop">
-    <div class="chips" id="folders"></div>
-    <div id="first-row">
-      <label for="first" data-t="firstL"></label>
-      <textarea id="first" rows="2" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
-    </div>
-    <label class="check" id="outside-check"><input type="checkbox" id="outside"><span data-t="outsideL"></span></label>
-    <label class="check" id="phone-check"><input type="checkbox" id="phone"><span data-t="phoneL"></span></label>
-    <p class="small" id="phone-hint"></p>
-    <p class="small" id="launch-hint"></p>
-    <p class="error" id="new-error" role="alert"></p>
-    <div class="actions">
-      <button type="button" class="btn" id="new-cancel" data-t="cancel"></button>
-      <button type="submit" class="btn go" id="new-start" data-t="start"></button>
+    <!-- Always in sight: whoever starts an agent has seen whether the conversation leaves the computer. -->
+    <div id="new-foot">
+      <label class="check" id="phone-check"><input type="checkbox" id="phone" aria-describedby="phone-hint"><span data-t="phoneL"></span></label>
+      <p class="small" id="phone-hint"></p>
+      <p class="small" id="launch-hint"></p>
+      <p class="error" id="new-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="btn" id="new-cancel" data-t="cancel"></button>
+        <button type="submit" class="btn go" id="new-start" data-t="start"></button>
+      </div>
     </div>
   </form>
 </dialog>

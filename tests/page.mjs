@@ -318,9 +318,14 @@ try {
     assert.deepEqual(await box(), [false, true, true, codex]);
     await pick(2);
     assert.deepEqual(await box(), [true, true, true, antigravity], "each maker has its own words");
+    /** Whether its words are as quiet as those under it. And what a screen reader says together with the box. */
+    const heard = () => run(`const [check, phone, hint] = ["#phone-check", "#phone", "#phone-hint"].map((what) => $$(what)[0]); return [getComputedStyle(check).color === getComputedStyle(hint).color, document.getElementById(phone.getAttribute("aria-describedby"))?.textContent]`);
+    assert.deepEqual(await heard(), [false, antigravity]);
     // In the user's own terminal app it starts without that.
     await click("#outside");
-    assert.deepEqual(await box(), [true, false, false, ""]);
+    const why = "Only for agents that open in this window.";
+    assert.deepEqual(await box(), [true, false, false, why]);
+    assert.deepEqual(await heard(), [true, why]);
     await click("#outside");
     assert.deepEqual(await box(), [true, true, true, antigravity]);
     await pick(0);
@@ -338,6 +343,66 @@ try {
     await starts(false, "Codex cannot, whatever the switch says");
     await run(`$$("#new-cancel")[0].click(); settings.phoneNew = false; push({ id: "a" }); $$("[data-new]")[0].click(); $$("#tools input")[0].click()`);
     assert.deepEqual(await box(), [true, false, true, ""]);
+  });
+
+  await scene("in every window the box for the phone, its words and Open are in sight when the dialog opens", async () => {
+    /** Whether all of it can be seen: nothing cuts it off, and nothing lies over it. */
+    const sees = `const sees = (node) => { const { left, right, top, bottom } = node.getBoundingClientRect(), [x, y] = [(left + right) / 2, (top + bottom) / 2];
+      return [[left + 1, y], [right - 1, y], [x, top + 1], [x, bottom - 1]].every(([x, y]) => node.contains(document.elementFromPoint(x, y))); };`;
+    for (const recent of [1, 6]) {
+      await run(`localStorage.setItem("folders", JSON.stringify(Array.from({ length: ${recent} }, (_, i) => "/w/some-project-" + i))); localStorage.setItem("tool", "claude"); window.old = true`);
+      await send("Page.reload");
+      await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`)));
+      await run(`madeAccounts = [{ id: "claude", tool: "claude", name: "", email: "me@example.com", plan: "", limits: [], chosen: true, signedIn: true, at: 1 }]`);
+      for (const more of [[], ["antigravity", "grok", "gemini", "copilot", "cursor", "opencode"]]) for (const lang of ["en", "zh"]) for (const [width, height] of [[560, 420], [1000, 600], [1280, 820]]) for (const on of [true, false]) {
+        const where = `${width}x${height} ${lang}, ${more.length + 2} tools, ${recent} folders, ${on}`;
+        await resize(width, height);
+        await run(`paths = Object.fromEntries(["claude", "codex", ...${JSON.stringify(more)}].map((id) => [id, "/h/bin/" + id])); settings.lang = "${lang}"; settings.phoneNew = ${on}; push({ id: "a" }); $$("[data-new]")[0].click()`);
+        const words = await run(`const { TEXT } = await import("/i18n.js"); return TEXT["${lang}"].confirm.phone.claude`);
+        const start = await run(`${sees} const parts = ["#phone-check", "#phone-hint", "#new-start", "#folder"].map((what) => $$(what)[0]); return [$$("#phone")[0].checked, parts[1].textContent, parts.filter((n) => n.textContent || n.value).map(sees), document.activeElement.id]`);
+        assert.deepEqual(start, on ? [true, words, [true, true, true, true], "folder"] : [false, "", [true, true, true], "folder"], where);
+        // The two parts look like one where nothing slides, and where it does, it goes on right behind the line.
+        const [slides, apart, between, line] = await run(`const box = (what) => $$(what)[0].getBoundingClientRect(), upper = $$("#new-what")[0];
+          return [upper.scrollHeight > upper.clientHeight, box("#phone-check").top - box("#outside-check").bottom, box("#outside-check").top - box("#first-row").bottom, [box("#new-foot").top - box("#new-what").bottom, parseFloat(getComputedStyle($$("#new-foot")[0]).borderTopWidth) > 0]]`);
+        if (slides) assert.deepEqual(line, [0, true], where);
+        else assert.deepEqual([Math.round(apart), line[1]], [Math.round(between), false], where);
+        if (height > 600) { await click("#new-cancel"); continue; }
+        // And what is above them can be reached, with the keyboard too. Behind Open it begins again.
+        const reached = [];
+        for (let i = 0; i < 40 && reached.at(-1)?.[0] !== "new-start"; i++) {
+          await strike("Tab", 9);
+          reached.push(await run(`${sees} const node = document.activeElement; return [node.id || node.value || node.title, sees(node)]`));
+        }
+        for (let i = 0; i < 40 && reached.at(-1)?.[0] !== "folder"; i++) {
+          await strike("Tab", 9);
+          reached.push(await run(`${sees} const node = document.activeElement; return [node.id || node.value || node.title || "none", node === document.body || sees(node)]`));
+        }
+        for (let i = 0; i <= more.length; i++) {
+          await run(`$$("#tools input:checked")[0].focus()`);
+          await strike("ArrowDown", 40);
+          reached.push(await run(`${sees} const node = document.activeElement; return [node.value, sees(node)]`));
+        }
+        const names = reached.map(([name]) => name);
+        for (const name of ["first", "outside", "phone", "new-cancel", "new-start", "claude", "account", "folder", "codex", ...more]) assert.ok(names.includes(name), `${where}: ${name} is reached, ${names}`);
+        assert.deepEqual(reached.filter(([, seen]) => !seen), [], `${where}: whatever has the focus is in sight`);
+        await run(`$$("#tools input")[0].click()`);
+        await click("#new-cancel");
+      }
+    }
+    // Also when the window gets smaller, or the foot higher, while it is open.
+    const inSight = (id, why) => until(async () => assert.deepEqual(await run(`${sees} return [document.activeElement.id, sees(document.activeElement)]`), [id, true], why));
+    await resize(1280, 820);
+    await run(`settings.phoneNew = false; push({ id: "a" }); $$("[data-new]")[0].click()`);
+    await inSight("folder");
+    await resize(560, 420);
+    await inSight("folder", "in a window that has become smaller");
+    await run(`const [upper, folder] = [$$("#new-what")[0], $$("#folder")[0]]; upper.scrollTop += folder.getBoundingClientRect().bottom + 8 - upper.getBoundingClientRect().bottom; await wait(50)`);
+    await inSight("folder", "at the lower edge");
+    await run(`$$("#phone")[0].click()`);
+    await inSight("folder", "with the words for the phone under it");
+    await click("#new-cancel");
+    await run(`localStorage.removeItem("folders"); localStorage.removeItem("tool")`);
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("whoever switches the phone on can read first what leaves the computer", async () => {
