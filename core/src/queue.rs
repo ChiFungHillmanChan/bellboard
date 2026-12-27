@@ -25,7 +25,7 @@ pub fn full(was: Option<Held>, load: Load) -> Option<Held> {
     if memory {
         Some(Held::Memory)
     } else {
-        is(Held::Cpu, load.cpu, CPU_HIGH, CPU_LOW).then_some(Held::Cpu)
+        load.cpu.filter(|cpu| is(Held::Cpu, *cpu, CPU_HIGH, CPU_LOW)).map(|_| Held::Cpu)
     }
 }
 
@@ -47,7 +47,7 @@ mod tests {
 
     #[test]
     fn the_computer_is_full_from_the_high_mark_until_below_the_low_one() {
-        let l = |cpu, mem| Load { cpu, mem, pressure: None };
+        let l = |cpu, mem| Load { cpu: Some(cpu), mem, pressure: None };
         assert_eq!(full(None, l(86.0, 50.0)), Some(Held::Cpu));
         assert_eq!(full(Some(Held::Cpu), l(75.0, 50.0)), Some(Held::Cpu)); // still over LOW
         assert_eq!(full(Some(Held::Cpu), l(69.0, 50.0)), None);
@@ -63,7 +63,7 @@ mod tests {
 
     #[test]
     fn what_the_computer_was_full_of_says_nothing_about_the_other() {
-        let l = |cpu, mem| Load { cpu, mem, pressure: None };
+        let l = |cpu, mem| Load { cpu: Some(cpu), mem, pressure: None };
         assert_eq!(full(Some(Held::Cpu), l(20.0, 87.0)), None, "memory has not been full");
         assert_eq!(full(Some(Held::Memory), l(75.0, 50.0)), None, "nor have the processors");
         assert_eq!(full(Some(Held::Memory), l(86.0, 50.0)), Some(Held::Cpu));
@@ -73,8 +73,16 @@ mod tests {
     }
 
     #[test]
+    fn processors_of_which_nothing_is_known_hold_nobody() {
+        for was in [None, Some(Held::Cpu)] {
+            assert_eq!(full(was, Load { cpu: None, mem: 50.0, pressure: None }), None);
+            assert_eq!(full(was, Load { cpu: None, mem: 95.0, pressure: None }), Some(Held::Memory), "the memory is known");
+        }
+    }
+
+    #[test]
     fn where_the_system_has_a_word_for_the_memory_no_percentage_counts() {
-        let l = |cpu, mem, level| Load { cpu, mem, pressure: Some(level) };
+        let l = |cpu, mem, level| Load { cpu: Some(cpu), mem, pressure: Some(level) };
         for mem in [0.0, 40.0, 87.0, 95.0, 100.0] {
             for was in [None, Some(Held::Memory), Some(Held::Cpu), Some(Held::Most)] {
                 assert_eq!(full(was, l(20.0, mem, 1)), None, "normal, and {mem} percent after {was:?}");

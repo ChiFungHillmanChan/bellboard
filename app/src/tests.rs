@@ -2070,7 +2070,7 @@ impl Lined {
     fn new(claude: &str) -> Self {
         let place = place(claude);
         fs::write(place.base.join("bin/codex"), claude).unwrap();
-        let load = Arc::new(Mutex::new(Load { cpu: 10.0, mem: 10.0, pressure: None }));
+        let load = Arc::new(Mutex::new(Load { cpu: Some(10.0), mem: 10.0, pressure: None }));
         let now = load.clone();
         let meter = move || {
             let now = now.clone();
@@ -2365,7 +2365,7 @@ fn where_the_system_has_a_word_for_the_memory_it_decides_who_is_held() {
     let lined = Lined::new(RESTING_STAND_IN);
     let (send, told) = channel();
     lined.app.listen_any("auto", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
-    let is = |mem: f32, level: u8| *lock(&lined.load) = Load { cpu: 10.0, mem, pressure: Some(level) };
+    let is = |mem: f32, level: u8| *lock(&lined.load) = Load { cpu: Some(10.0), mem, pressure: Some(level) };
     let shows = |what: &str, mem: u8, level: u8| {
         let shown = json!({ "cpu": 10.0, "mem": f32::from(mem), "pressure": level });
         until(what, || (lined.auto()["load"] == shown).then_some(()));
@@ -2400,17 +2400,19 @@ fn a_full_computer_holds_a_new_agent_only_when_the_user_wants_that() {
     let lined = Lined::new(RESTING_STAND_IN);
     let (send, told) = channel();
     lined.app.listen_any("auto", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
-    let is = |cpu: f32, mem: f32| *lock(&lined.load) = Load { cpu, mem, pressure: None };
+    let is = |cpu: f32, mem: f32| *lock(&lined.load) = Load { cpu: Some(cpu), mem, pressure: None };
     let shows = |what: &str, cpu: u8, mem: u8| {
         let shown = json!({ "cpu": f32::from(cpu), "mem": f32::from(mem) });
         until(what, || (lined.auto()["load"] == shown).then_some(()));
     };
-    is(20.4, 95.2);
+    *lock(&lined.load) = Load { cpu: None, mem: 95.2, pressure: None };
     lined.stays(); // for some looks at the board
     assert_eq!((&lined.auto()["load"], told.try_iter().count()), (&Value::Null, 0), "nobody has asked for it");
     assert!(lock(&lined.hub().meter).is_none());
 
     lined.set(json!({ "holdBusy": true }));
+    until("there is no number of the processors yet, and none is shown", || (lined.auto()["load"] == json!({ "mem": 95.0 })).then_some(()));
+    is(20.4, 95.2);
     shows("it is read, and shown in whole percents", 20, 95);
     let first = lined.ask("busy", json!({}), None).expect("the first agent always starts").as_u64().unwrap() as u32;
     until("it works", || lined.hub().session_in(first).filter(|s| s.lamp() == Lamp::Working));

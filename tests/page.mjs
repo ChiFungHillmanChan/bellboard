@@ -1899,6 +1899,9 @@ try {
       await said({ cpu: 23, mem: 61 }, [percent, numbers], "a percentage decides");
       for (const [i, pressure] of [1, 2, 4].entries()) await said({ cpu: 23, mem: 61, pressure }, [own, words[i]], `level ${pressure}`);
       await said({ cpu: 23, mem: 61, pressure: 0 }, [own, numbers], "there is a word, but it could not be read");
+      const alone = (words) => words.split(/[,，]/)[0];
+      await said({ mem: 61 }, [percent, alone(numbers)], "there is no number of the processors yet");
+      await said({ mem: 61, pressure: 1 }, [own, alone(words[0])], "nor on a Mac");
       for (const width of [560, 861, 1280]) {
         await resize(width);
         await shows(() => run(`const end = $$("#limit .rows")[0].getBoundingClientRect().right; return [document.documentElement.lang.slice(0, 2), $$("#settings-body")[0].scrollWidth > $$("#settings-body")[0].clientWidth, $$("#limit *").filter((n) => n.getBoundingClientRect().right > end).length]`), [lang, false, 0], `${width}`);

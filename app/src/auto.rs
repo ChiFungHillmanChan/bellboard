@@ -141,7 +141,7 @@ pub struct Line {
 
 impl Line {
     fn view(&self) -> Auto {
-        let whole = |load: Load| Load { cpu: load.cpu.round(), mem: load.mem.round(), ..load };
+        let whole = |load: Load| Load { cpu: load.cpu.map(f32::round), mem: load.mem.round(), ..load };
         let queue = self.waiting.iter().map(|one| one.view.clone()).collect();
         Auto { idle: self.idle.clone(), queue, load: self.load.map(whole), held: self.held, working: self.working }
     }

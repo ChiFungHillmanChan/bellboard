@@ -112,11 +112,12 @@ const LIMITS = [0, 1, 2, 3, 4, 6, 8];
 export const goesBy = (load) => (load ? (load.pressure === undefined ? "percent" : "pressure") : "unknown");
 
 /** How full the computer is now. A word that the Mac did not say, or that is not known here, is none: then it is the
- *  percentage, which is still true. */
+ *  percentage, which is still true. There is no number of the processors before the app has looked at them twice. */
 function loadWords(load, t) {
   if (!load) return t("starting");
-  const [level, cpu] = [`limit.level.${load.pressure}`, Math.round(load.cpu)];
-  return t(level) === level ? t("limit.load", Math.round(load.mem), cpu) : t("limit.pressure", t(level), cpu);
+  const level = `limit.level.${load.pressure}`;
+  const memory = t(level) === level ? t("limit.memory", Math.round(load.mem)) : t("limit.pressure", t(level));
+  return load.cpu === undefined ? memory : t("limit.load", memory, Math.round(load.cpu));
 }
 
 /** When the user is asked before one more agent starts. How full the computer is stands there only while they want to be
