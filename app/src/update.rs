@@ -111,7 +111,6 @@ pub async fn update_now<R: Runtime>(app: AppHandle<R>, end: bool) -> Result<(), 
     show(&app, Some(begins));
     let done = replace(&app, &agreed).await;
     // Still here, so it did not work. It can be tried again.
-    hub.leaving.store(false, Ordering::SeqCst);
     let newer = lock(&hub.newer).clone();
     show(&app, newer.map(|n| Newer { percent: None, ..n }));
     done
@@ -140,7 +139,8 @@ impl Agreed {
     }
 }
 
-/// From here on no agent can start in this window, or wait for that. Not when there are others than the user knows of.
+/// From here on no agent can start in this window, or wait for that. Not when there are others than the user knows of,
+/// nor when the user quits already: whoever hears `Ok` may take it back, and the line would go on.
 pub(crate) fn leave<R: Runtime>(app: &AppHandle<R>, agreed: &Agreed) -> Result<(), &'static str> {
     // A terminal that is being opened now looks at this before it is on the list, or is on it. So does who joins the line.
     let hub = app.state::<Hub>();
@@ -148,8 +148,7 @@ pub(crate) fn leave<R: Runtime>(app: &AppHandle<R>, agreed: &Agreed) -> Result<(
     if agreed.misses_one(&terminals, &line) {
         return Err("agentsRun"); // one was started in the meantime
     }
-    hub.leaving.store(true, Ordering::SeqCst);
-    Ok(())
+    if hub.leaving.swap(true, Ordering::SeqCst) { Err("updating") } else { Ok(()) }
 }
 
 async fn replace<R: Runtime>(app: &AppHandle<R>, agreed: &Agreed) -> Result<(), &'static str> {
@@ -175,14 +174,21 @@ async fn replace<R: Runtime>(app: &AppHandle<R>, agreed: &Agreed) -> Result<(), 
     leave(app, agreed)?;
     let handle = app.clone();
     let end_them = move || async_runtime::spawn_blocking(move || end_terminals(&handle));
-    if cfg!(windows) {
+    let installed = if cfg!(windows) {
         // The installer cannot replace a program that runs, so `install` ends the app itself.
         let _ = end_them().await;
-        update.install(bytes).map_err(|_| "updateFailed")?;
+        update.install(bytes)
     } else {
         // A Mac can. Agents end only when the new version is really there.
-        update.install(bytes).map_err(|_| "updateFailed")?;
-        let _ = end_them().await;
+        let installed = update.install(bytes);
+        if installed.is_ok() {
+            let _ = end_them().await;
+        }
+        installed
+    };
+    if installed.is_err() {
+        app.state::<Hub>().leaving.store(false, Ordering::SeqCst); // the app stays, and the line goes on
+        return Err("updateFailed");
     }
     app.restart()
 }

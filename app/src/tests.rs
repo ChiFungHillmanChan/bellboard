@@ -2426,6 +2426,31 @@ fn the_app_asks_before_it_ends_with_agents_in_the_line() {
     lined.end();
 }
 
+/// The user has read that those in the line will not start, and has said yes to that. The place that becomes free when
+/// the app closes its terminals is for nobody.
+#[test]
+fn none_of_the_line_starts_while_the_app_ends() {
+    let lined = Lined::new(TYPING_STAND_IN);
+    let hub = lined.hub();
+    let _works = lined.full();
+    for name in ["next", "after"] {
+        assert_eq!(lined.ask(name, json!({ "first": "go on" }), Some(true)), Err(json!("queued")));
+    }
+    end_terminals(lined.app.handle()); // as `quit` does
+    let opened = || {
+        let terminals = lock(&hub.terminals);
+        (terminals.last, terminals.open.len())
+    };
+    assert_eq!(opened(), (1, 0), "nobody would close one that opens now");
+    lined.stays();
+    assert_eq!((opened(), lined.waits().len(), lined.log("started")), ((1, 0), 2, vec![]));
+    assert_eq!(fs::read_to_string(lined.folder("next").join("keys")).unwrap_or_default(), "", "and nothing was typed");
+    // A new version that could not be put in place takes only back what it has said itself.
+    assert_eq!(update::leave(lined.app.handle(), &update::Agreed::to_all(&hub)), Err("updating"));
+    assert!(hub.leaving.load(Ordering::SeqCst));
+    lined.end();
+}
+
 /// Nobody was there to see why it has ended, for example that it wanted a sign-in.
 #[test]
 fn the_last_words_of_an_agent_that_nobody_has_seen_are_in_the_log() {

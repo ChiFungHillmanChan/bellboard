@@ -382,7 +382,7 @@ struct Hub {
     heard: AtomicU64,
     /// A newer version, once one is out.
     newer: Mutex<Option<update::Newer>>,
-    /// The new version is being put in place, and this one ends: no agent may start here now.
+    /// This app ends, because the user quits or a new version is being put in place: no agent may start here now.
     leaving: AtomicBool,
     /// What the icon's menu shows now.
     menu: Mutex<Option<tray::Shown>>,
@@ -1235,8 +1235,11 @@ fn bring_up<R: Runtime>(app: &AppHandle<R>, key: Option<&str>) {
     }
 }
 
+/// Closes all terminals because the app ends, and waits for that. From here on none can open: the next one of the line
+/// would take the first place that is free.
 fn end_terminals<R: Runtime>(app: &AppHandle<R>) {
     let hub = app.state::<Hub>();
+    hub.leaving.store(true, Ordering::SeqCst);
     lock(&hub.terminals).open.values().for_each(Open::close);
     for _ in 0..30 {
         if lock(&hub.terminals).open.is_empty() {
