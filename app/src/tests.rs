@@ -18,6 +18,7 @@ use tauri::{Listener as _, WebviewWindow};
 const CLAUDE_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in
 agents) echo '[{"id":"ab12cd34","sessionId":"old","kind":"background","state":"blocked","cwd":"/w/old","name":"old one"}]'; exit ;;
+--version) echo '2.1.317 (Claude Code)'; exit ;;
 auth) echo '{"loggedIn":true,"email":"me@example.com","subscriptionType":"max"}'; exit ;;
 stop | rm) echo "$2" > "$CLAUDE_CONFIG_DIR/$1"; exit ;;
 esac
@@ -47,7 +48,7 @@ sleep 60
 /// Counts to 200 and then says back what is typed. In a folder with the name "flood" it writes more
 /// than a terminal keeps, and then its size each time that changes, as a tool draws its screen again.
 const COUNTING_STAND_IN: &str = r#"#!/bin/sh
-case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; esac
+case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; esac
 stty -echo
 echo "{\"pid\":$$,\"sessionId\":\"s$$\",\"cwd\":\"$PWD\",\"status\":\"busy\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
 case "$PWD" in */flood)
@@ -66,7 +67,7 @@ while read -r word; do echo "<$word>"; done
 /// decides what else it does. In that folder it keeps every key that it reads, and every line that was
 /// sent to it, without a space at its end. While a list of its own is open, Enter sends nothing.
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
-case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
+case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 stty -icanon -echo -icrnl
 esc=$(printf '\033') enter=$(printf '\r') back=$(printf '\177') typed= line= above= below= polls= again= output= late= left=
 case "$PWD" in */stays/*) trap '' HUP TERM ;; esac # it does not end when it is asked to
@@ -175,7 +176,7 @@ done
 /// Writes what the test puts into the file "ask", in one piece, and keeps all that it reads. In a folder
 /// whose name begins with "last" it says something and ends.
 const ASKING_STAND_IN: &str = r#"#!/bin/sh
-case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; esac
+case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; esac
 case "$PWD" in */last*) printf 'last words of %s' "${PWD##*/}"; exit ;; esac
 stty -icanon -echo min 0 time 1
 while :; do
@@ -187,10 +188,11 @@ done
 /// Says at once what the name of its folder says, "busy" or "asks", or else that it is idle, and stays like that. It
 /// waits without another program, except in a folder with the name "command": there it runs one in a shell, and that
 /// one holds 64 MB. In one with the name "stays" it does not end when it is asked to, and in "sign-in" it ends at once.
-/// It ends too when "end" is typed. Its arguments are in its folder.
+/// It ends too when "end" is typed. Its arguments are in its folder, and so is the folder of its account.
 const RESTING_STAND_IN: &str = r#"#!/bin/sh
-case "$1" in agents) echo '[]'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
+case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
 echo "$*" > args
+case "$0" in *codex) echo "$CODEX_HOME" > account ;; *) echo "$CLAUDE_CONFIG_DIR" > account ;; esac
 case "$PWD" in */busy) status=busy ;; */asks) status=waiting ;; */sign-in) printf 'not signed in'; exit ;; *) status=idle ;; esac
 case "$0" in
 *codex) printf '\033]7501;state=%s:app=codex\033\\' "$status" ;;
@@ -283,7 +285,7 @@ fn uses(accounts: &[(&'static str, &str, bool, &[f64])]) -> Snapshot {
     let limit = |percent: &f64| Limit { models: String::new(), minutes: 300, percent: *percent, resets_at: None };
     let account = |(tool, name, chosen, limits): &(&'static str, &str, bool, &[f64])| {
         let usage = Usage { limits: limits.iter().map(limit).collect(), ..Usage::default() };
-        AccountInfo { id: format!("{tool}@{name}"), tool, name: name.to_string(), chosen: *chosen, usage }
+        AccountInfo { id: format!("{tool}@{name}"), tool, name: name.to_string(), chosen: *chosen, usage, ..AccountInfo::default() }
     };
     Snapshot {
         home: String::new(),
@@ -293,6 +295,7 @@ fn uses(accounts: &[(&'static str, &str, bool, &[f64])]) -> Snapshot {
         settings: Settings { bar_usage: true, ..Settings::default() },
         tools: vec![],
         accounts: accounts.iter().map(account).collect(),
+        rules: vec![],
         events: vec![],
         source: bellboard_core::types::Source::Files,
         last_error: None,
@@ -3795,6 +3798,211 @@ fn a_first_message_behind_another_one_is_sent_to_an_agent_that_works_by_then() {
     agent.key(Lamp::Working);
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+impl Lined {
+    /// Two more accounts of Claude Code and one of Codex, each with an empty folder.
+    fn with_accounts(&self) {
+        for (tool, name) in [("claude", "work"), ("claude", "home"), ("codex", "work")] {
+            assert_eq!(call(&self.window, "add_account", json!({ "tool": tool, "name": name })), Ok(json!(name)));
+        }
+    }
+    fn rule(&self, tool: &str, folder: impl serde::Serialize, name: &str) -> Result<Value, Value> {
+        call(&self.window, "rule_put", json!({ "tool": tool, "folder": folder, "name": name }))
+    }
+    /// The folder of the account that the agent in this folder was started with, as its program has seen it.
+    fn account_in(&self, folder: &Path) -> String {
+        let seen = until("it has written down its account", || fs::read_to_string(folder.join("account")).ok().filter(|text| text.ends_with('\n')));
+        Path::new(seen.trim_end()).strip_prefix(&self.place.base).unwrap().to_str().unwrap().to_string()
+    }
+    /// An agent of this account has just written down that it has used up its five hours.
+    fn fills(&self, id: &str) {
+        let notes = self.place.base.join("data/usage").join(format!("{}.json", id.replace('@', "-")));
+        fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        fs::write(notes, json!({ "at": now_ms(), "limits": { "five_hour": { "used_percentage": 99, "resets_at": now_ms() / 1000 + 3600 } } }).to_string()).unwrap();
+        until("the board shows that it is full", || self.account(id).filter(|a| a["full"] == true));
+    }
+    fn account(&self, id: &str) -> Option<Value> {
+        let state = call(&self.window, "get_state", json!({})).unwrap();
+        state[0]["accounts"].as_array().unwrap().iter().find(|a| a["id"] == id).cloned()
+    }
+}
+
+#[test]
+fn a_new_agent_gets_the_named_account_or_that_of_its_folder_or_the_chosen_one() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("ruled/plan", json!({})), ("ruled/plan-named", json!({ "account": "home" }))]);
+    let no = |code: &str| Err(json!(code));
+    lined.with_accounts();
+    let ruled = lined.folder("ruled");
+    assert_eq!(lined.rule("claude", "/nope", "work"), no("noFolder"), "it was typed wrong");
+    assert_eq!((lined.rule("claude", &ruled, "nobody"), lined.rule("antigravity", &ruled, "")), (no("noAccount"), no("oneAccount")));
+    for (tool, name) in [("claude", "work"), ("codex", "work")] {
+        assert_eq!(lined.rule(tool, &ruled, name), Ok(Value::Null));
+    }
+    let rules = || call(&lined.window, "get_state", json!({})).unwrap()[0]["rules"].clone();
+    until("the page has them with the board", || (rules() == json!([{ "tool": "claude", "folder": ruled, "name": "work" }, { "tool": "codex", "folder": ruled, "name": "work" }])).then_some(()));
+
+    let gets = |name: &str, more: Value| {
+        lined.ask(name, more, None).unwrap();
+        lined.account_in(&lined.folder(name))
+    };
+    assert_eq!(gets("ruled/one", json!({})), "home/.claude-work");
+    assert_eq!(gets("ruled/codex", json!({ "tool": "codex" })), "home/.codex-work", "each tool by its own rule");
+    assert_eq!(gets("ruled/named", json!({ "account": "home" })), "home/.claude-home", "the user has said another one");
+    assert_eq!(gets("ruled/usual", json!({ "account": "" })), "config", "or the usual one");
+    assert_eq!(gets("free", json!({})), "config");
+    call(&lined.window, "choose_account", json!({ "tool": "claude", "name": "home" })).unwrap();
+    assert_eq!((gets("free/chosen", json!({})), gets("ruled/two", json!({}))), ("home/.claude-home".into(), "home/.claude-work".into()));
+
+    // The page asks for the rule while the user types, and hears what counts at the start.
+    let says = |typed: &str| call(&lined.window, "rule_for", json!({ "tool": "claude", "folder": typed })).unwrap()["name"].clone();
+    fs::create_dir_all(lined.place.base.join("home/w/x")).unwrap();
+    assert_eq!(lined.rule("claude", "~/w/", "work"), Ok(Value::Null));
+    lined.ask("", json!({ "folder": "~/w/x" }), None).unwrap();
+    assert_eq!((says("~/w/x"), lined.account_in(&lined.place.base.join("home/w/x"))), (json!("work"), "home/.claude-work".into()));
+    let around = lined.folder("free/around").join("../../ruled/../free/around").display().to_string();
+    lined.ask("", json!({ "folder": around }), None).unwrap();
+    assert_eq!((says(&around), lined.account_in(&lined.folder("free/around"))), (Value::Null, "home/.claude-home".into()));
+    assert_eq!((says(&format!("{}/not/there", ruled.display())), says("w"), says("")), (json!("work"), Value::Null, Value::Null), "nobody looks whether it is there");
+
+    // Both are full and another one has room. The app says so, and changes nothing by itself: not for a click, and not
+    // for a schedule.
+    lined.fills("claude@home");
+    lined.fills("claude@work");
+    assert_eq!(until("it says who has room", || lined.account("claude@home").filter(|a| a["next"] == ""))["full"], true);
+    assert_eq!((gets("free/full", json!({})), gets("ruled/full", json!({}))), ("home/.claude-home".into(), "home/.claude-work".into()));
+    assert_eq!((lined.run(1), lined.run(2)), (Ok(Value::Null), Ok(Value::Null)));
+    assert_eq!((lined.account_in(&lined.folder("ruled/plan")), lined.account_in(&lined.folder("ruled/plan-named"))), ("home/.claude-work".into(), "home/.claude-home".into()));
+
+    assert_eq!(call(&lined.window, "rule_remove", json!({ "tool": "claude", "folder": ruled })), Ok(Value::Null));
+    assert_eq!(gets("ruled/after", json!({})), "home/.claude-home");
+    lined.end();
+}
+
+/// The user goes by what its row says. What is ruled, chosen or full while it waits changes nothing.
+#[test]
+fn whoever_waits_in_the_line_keeps_the_account_that_the_row_says() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("plan", json!({}))]);
+    lined.with_accounts();
+    let works = lined.full();
+    lined.rule("claude", lined.folder("ruled"), "work").unwrap();
+    for name in ["ruled", "free"] {
+        assert_eq!(lined.ask(name, json!({}), Some(true)), Err(json!("queued")));
+    }
+    assert_eq!(lined.run(1), Ok(Value::Null));
+    let accounts = || lined.auto()["queue"].as_array().unwrap().iter().map(|one| one["account"].clone()).collect::<Vec<_>>();
+    let given = [json!("work"), Value::Null, Value::Null];
+    assert_eq!(accounts(), given);
+
+    lined.rule("claude", lined.folder("ruled"), "home").unwrap();
+    for name in ["free", "plan"] {
+        lined.rule("claude", lined.folder(name), "work").unwrap();
+    }
+    call(&lined.window, "choose_account", json!({ "tool": "claude", "name": "home" })).unwrap();
+    lined.fills("claude@work");
+    assert_eq!(accounts(), given);
+    lined.set(json!({ "mostWorking": 0 }));
+    lined.rests(&works);
+    assert_eq!(["ruled", "free", "plan"].map(|name| lined.account_in(&lined.folder(name))), ["home/.claude-work", "config", "config"]);
+    lined.end();
+}
+
+/// Each question to it leaves a file of its own, or a line for its version.
+const ASKED_STAND_IN: &str = r#"#!/bin/sh
+case "$1" in
+agents) echo '[]' ;;
+--version) echo >> "$0-versions"; cat "$0-version" ;;
+auth) : > "$0-asked/$$"; echo '{"loggedIn":true,"email":"me@example.com"}' ;;
+esac
+"#;
+
+#[test]
+fn claude_code_is_asked_who_is_signed_in_once_in_a_pause_and_an_old_one_never() {
+    let place = place(ASKED_STAND_IN);
+    let file = |name: &str| place.base.join(format!("claude-{name}"));
+    fs::create_dir(file("asked")).unwrap();
+    fs::write(file("version"), "2.1.316 (Claude Code)\n").unwrap();
+    let (app, window) = started();
+    let versions = || fs::read_to_string(file("versions")).unwrap_or_default().len();
+    let asked = || {
+        let mut times: Vec<_> = fs::read_dir(file("asked")).unwrap().map(|one| one.unwrap().metadata().unwrap().modified().unwrap()).collect();
+        times.sort();
+        times
+    };
+    let usual = || lock(&app.state::<Hub>().latest).0.as_ref().and_then(|board| board.accounts.iter().find(|a| a.id == CLAUDE).cloned());
+    until("only its version is asked, and more than once", || (versions() >= 3).then_some(()));
+    let old = until("the page can say so", || usual().filter(|a| a.usage.too_old));
+    assert_eq!((old.usage.signed_in, asked().len()), (None, 0));
+    let before = versions();
+    assert_eq!(call(&window, "ask_accounts", json!({})), Ok(Value::Null));
+    assert!(versions() > before, "the user has wanted to know it now");
+    assert_eq!(asked().len(), 0, "and that is no reason to ask an old one either");
+
+    fs::write(file("version"), "2.1.317 (Claude Code)\n").unwrap();
+    let times = until("it is asked again and again", || Some(asked()).filter(|times| times.len() >= 3));
+    // The pause begins when it has answered, so however slow this computer is they are at least so far apart.
+    assert!(times.windows(2).all(|two| two[1].duration_since(two[0]).unwrap() >= Duration::from_secs(3)), "{times:?}");
+    until("the page shows who it is", || usual().filter(|a| a.usage.email == "me@example.com" && !a.usage.too_old));
+    let before = asked().len();
+    assert_eq!(call(&window, "ask_accounts", json!({})), Ok(Value::Null));
+    assert!(asked().len() > before, "at once when the user wants it");
+}
+
+/// A disk that does not answer until the sender is dropped, or for two minutes. The accounts and the conversations from
+/// before are looked for on it, and nobody waits for that but the one who looks.
+#[test]
+fn the_board_goes_on_while_a_disk_with_accounts_or_conversations_does_not_answer() {
+    let place = place(COUNTING_STAND_IN);
+    let record = place.base.join("config/projects/any/old-1.jsonl");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(&record, json!({ "type": "user", "cwd": place.base, "entrypoint": "cli", "message": { "content": "please" } }).to_string()).unwrap();
+    let (app, window) = started();
+    let hub: &Hub = &app.state::<Hub>();
+    until("the board has been drawn", || lock(&hub.latest).0.is_some().then_some(()));
+    let listed = |past: &[Past]| past.iter().any(|one| one.key == "past:claude:old-1");
+    assert!(listed(&past(app.state())));
+
+    let hangs = |look: &(dyn Fn(&dyn Fn()) + Sync), goes_on: &dyn Fn()| {
+        std::thread::scope(|scope| {
+            let (go, held) = channel::<()>();
+            let (begins, began) = channel();
+            scope.spawn(move || {
+                look(&|| {
+                    begins.send(()).unwrap();
+                    let _ = held.recv_timeout(Duration::from_secs(120));
+                })
+            });
+            began.recv_timeout(Duration::from_secs(20)).expect("it looks");
+            goes_on();
+            drop(go);
+        });
+    };
+    let accounts = |wait: &dyn Fn()| {
+        hub.find_accounts_with(|folders| {
+            wait();
+            folders.list()
+        });
+    };
+    hangs(&accounts, &|| {
+        assert!(hub.look_now(Duration::from_secs(20)), "the board goes on");
+        assert_eq!(call(&window, "choose_account", json!({ "tool": "claude", "name": "" })), Ok(Value::Null));
+    });
+    let conversations = |wait: &dyn Fn()| {
+        let list = past_with(hub, |history, accounts| {
+            wait();
+            history.list(accounts, &antigravity_dir(&hub.home))
+        });
+        assert!(listed(&list));
+    };
+    hangs(&conversations, &|| {
+        // In a thread of its own: if it has to wait, this says so and does not hang.
+        std::thread::scope(|scope| {
+            let (send, said) = channel();
+            scope.spawn(move || send.send(hub.session_or_past("past:claude:old-1").is_some()));
+            assert_eq!(said.recv_timeout(Duration::from_secs(20)), Ok(true), "one can still be read and gone on with");
+        });
+    });
+    assert!(hub.session_or_past("past:claude:old-1").is_some());
 }
 
 /// The user has said yes to the end of an agent that has nothing to do, and what the page shows can be old.

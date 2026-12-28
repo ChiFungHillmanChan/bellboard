@@ -46,6 +46,9 @@ pub struct Usage {
     pub limits: Vec<Limit>,
     /// When the limits were read, in milliseconds.
     pub at: Option<i64>,
+    /// A Claude Code that is not asked who is signed in: see `ask_claude`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub too_old: bool,
 }
 
 impl Usage {
@@ -118,10 +121,26 @@ fn command(program: &Path, programs: &Programs, home: &Path, account: Option<&Ac
     command
 }
 
-/// Who is signed in. The limits come from the status line.
+/// The first Claude Code that can be asked again and again who is signed in: an older one could sign the user out
+/// during such a command.
+const ASKED_SAFELY: [u64; 3] = [2, 1, 317];
+
+/// `said`: what `claude --version` prints, as "2.1.317 (Claude Code)". Without three plain numbers in front nobody
+/// knows, and then it counts as too old.
+fn is_new_enough(said: &str) -> bool {
+    let numbers = said.split_whitespace().next().unwrap_or_default().split('.').map(|part| part.parse().ok());
+    numbers.collect::<Option<Vec<u64>>>().is_some_and(|version| version.len() == 3 && version[..] >= ASKED_SAFELY[..])
+}
+
+/// Who is signed in. The limits come from the status line. It says its version first, each time: it can have been put
+/// back to an older one since. That question is for the program alone and not for an account of it.
 pub fn ask_claude(claude: &Path, programs: &Programs, home: &Path, account: &Account) -> Option<Usage> {
-    let (_, answer) = answer_within(command(claude, programs, home, Some(account), &["auth", "status"]), TIMEOUT).ok()?;
-    claude_account(&answer)
+    let ask = |words: &[&str]| answer_within(command(claude, programs, home, Some(account), words), TIMEOUT).ok();
+    let (good, said) = ask(&["--version"])?;
+    if !good || !is_new_enough(&said) {
+        return Some(Usage { too_old: true, ..Usage::default() });
+    }
+    claude_account(&ask(&["auth", "status"])?.1)
 }
 
 pub fn ask_antigravity(agy: &Path, programs: &Programs, home: &Path, now: i64) -> Option<Usage> {
@@ -189,6 +208,46 @@ mod tests {
     }
 
     #[test]
+    fn only_a_claude_that_is_new_enough_is_asked() {
+        for (said, may) in [("2.1.317 (Claude Code)\n", true), ("2.1.1000 (Claude Code)", true), ("2.2.0", true), ("10.0.0", true), ("2.1.316 (Claude Code)", false), ("2.0.999", false), ("1.9.999", false)] {
+            assert_eq!(is_new_enough(said), may, "{said}");
+        }
+        for unclear in ["", "\n", "Claude Code 2.1.400", "2.1", "2.1.400.1", "2.1.400-beta", "v2.1.400", "-2.1.400"] {
+            assert!(!is_new_enough(unclear), "{unclear}: a version that cannot be read is too old");
+        }
+    }
+
+    /// It writes down all that it is asked.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_claude_is_not_asked_who_is_signed_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        let programs = Programs::from_dirs(vec!["/usr/bin".into(), "/bin".into()]);
+        let account = Account { tool: crate::tools::CLAUDE, name: "work".into(), folder: dir.path().join(".claude-work"), told: false };
+        let script = r#"#!/bin/sh
+echo "$*, ${CLAUDE_CONFIG_DIR##*/}" >> asked
+case "$1" in --version) . ./version ;; auth) echo '{"loggedIn":true,"email":"me@example.com"}' ;; esac
+"#;
+        std::fs::write(&claude, script).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ask = |version: &str| {
+            std::fs::write(dir.path().join("version"), version).unwrap();
+            let _ = std::fs::remove_file(dir.path().join("asked"));
+            let usage = ask_claude(&claude, &programs, dir.path(), &account);
+            (usage, std::fs::read_to_string(dir.path().join("asked")).unwrap())
+        };
+        let old = Usage { too_old: true, ..Usage::default() };
+        for version in ["echo '2.1.316 (Claude Code)'", "echo hello", "echo '2.1.400 (Claude Code)'; exit 1", "exit 0"] {
+            assert_eq!(ask(version), (Some(old.clone()), "--version, .claude-work\n".into()), "{version}");
+        }
+        let (usage, asked) = ask("echo '2.1.317 (Claude Code)'");
+        assert_eq!((usage.unwrap().signed_in, asked.as_str()), (Some(true), "--version, .claude-work\nauth status, .claude-work\n"));
+        assert_eq!(ask_claude(&dir.path().join("gone"), &programs, dir.path(), &account), None, "it said nothing, so what is known stands");
+    }
+
+    #[test]
     fn limits_of_claude_may_each_be_missing() {
         let both = json!({ "five_hour": { "used_percentage": 23.5, "resets_at": 1_800_000_000 }, "seven_day": { "used_percentage": 41, "resets_at": 1_800_400_000 } });
         assert_eq!(claude_limits(&both), [limit("", 300, 23.5, Some(1_800_000_000)), limit("", 10_080, 41.0, Some(1_800_400_000))]);
@@ -241,7 +300,7 @@ sleep 60
         let account = Account { tool: crate::tools::CODEX, name: "lab".into(), folder: dir.path().join(".codex-lab"), told: false };
         let started = Instant::now();
         let usage = ask_codex(&codex, &programs, dir.path(), &account, 77).unwrap();
-        assert_eq!(usage, Usage { signed_in: Some(true), plan: "pro".into(), email: ".codex-lab".into(), limits: vec![limit("", 300, 7.0, Some(9))], at: Some(77) });
+        assert_eq!(usage, Usage { signed_in: Some(true), plan: "pro".into(), email: ".codex-lab".into(), limits: vec![limit("", 300, 7.0, Some(9))], at: Some(77), too_old: false });
         assert!(started.elapsed() < Duration::from_secs(10), "it does not wait for the program to end");
     }
 }

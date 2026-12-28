@@ -1,5 +1,5 @@
 //! Prints what the board would show, as JSON: `cargo run -p bellboard-core --example snapshot`
-use bellboard_core::{accounts::Accounts, claude::ClaudeAccounts, cli::*, monitor::Monitor, others::OtherTools, procs::*, tools::*, types::*, usage::Usage};
+use bellboard_core::{accounts::Accounts, claude::ClaudeAccounts, cli::*, monitor::Monitor, others::OtherTools, procs::*, tools::*, types::*};
 use std::{env, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::*};
 
 fn main() {
@@ -24,7 +24,7 @@ fn main() {
         }
     }));
     accounts.iter().filter(|a| a.tool == CLAUDE).for_each(|a| clis.of(a).refresh());
-    let info = accounts.iter().map(|a| AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: a.name.is_empty(), usage: Usage::default() }).collect::<Vec<_>>();
+    let info = accounts.iter().map(|a| AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: a.name.is_empty(), ..AccountInfo::default() }).collect::<Vec<_>>();
     let accounts = Arc::new(Mutex::new(accounts));
     let mut scanner = AgentScanner::default();
     let others = OtherTools::new(Box::new(move || scanner.scan(false)), accounts.clone(), &home.join(".gemini/antigravity-cli"));

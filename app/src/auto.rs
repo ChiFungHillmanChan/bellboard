@@ -134,9 +134,9 @@ impl New {
             message(text)?;
         }
         hub.program(&self.tool).ok_or("notInstalled")?;
-        let folder = hub.folder(&self.folder)?.to_string_lossy().into_owned();
-        let account = Some(hub.account_for(&self.tool, self.account.as_deref())?.name);
-        Ok(New { phone: self.phone && HAS_PHONE.contains(&self.tool.as_str()), folder, account, ..self })
+        let folder = hub.folder(&self.folder)?;
+        let account = Some(hub.account_for(&self.tool, self.account.as_deref(), &folder)?.name);
+        Ok(New { phone: self.phone && HAS_PHONE.contains(&self.tool.as_str()), folder: folder.to_string_lossy().into_owned(), account, ..self })
     }
 }
 

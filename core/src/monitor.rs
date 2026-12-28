@@ -1,5 +1,6 @@
 //! Puts every source together into one snapshot for the window.
 
+use crate::accounts::{see_limits, Rule};
 use crate::procs::{ancestors, Vitals};
 use crate::project::{find_project_root, project_name};
 use crate::signals::{Listener, Says};
@@ -144,6 +145,8 @@ pub struct Monitor {
     home: PathBuf,
     /// Where Claude Code of the usual account keeps its files, for a board without any agents.
     pub folder: String,
+    /// Which account new agents use in which folder.
+    pub rules: Vec<Rule>,
     roots: HashMap<String, (String, i64)>,
     /// The terminal that a process runs in, and how far below it. Looked up once.
     owners: HashMap<u32, Option<(u32, usize)>>,
@@ -160,7 +163,7 @@ pub struct Monitor {
 impl Monitor {
     pub fn new(adapters: Vec<Box<dyn AgentAdapter>>, home: PathBuf, folder: &Path) -> Self {
         let folder = folder.to_string_lossy().into_owned();
-        Monitor { adapters, home, folder, roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], opened: HashMap::new(), vitals: Vitals::default(), attention: Attention::default(), news: vec![], snapshot: None }
+        Monitor { adapters, home, folder, rules: vec![], roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], opened: HashMap::new(), vitals: Vitals::default(), attention: Attention::default(), news: vec![], snapshot: None }
     }
 
     fn find_terminals(&mut self, now: i64, sessions: &mut [Session], terminals: &[Terminal]) {
@@ -248,6 +251,7 @@ impl Monitor {
             settings,
             tools: tools.to_vec(),
             accounts: self.newest_limits(accounts, now),
+            rules: self.rules.clone(),
             events: self.attention.events().cloned().collect(),
             source: worst.as_ref().map_or(Source::None, |h| h.source),
             last_error: worst.and_then(|h| h.last_error),
@@ -269,6 +273,7 @@ impl Monitor {
         for account in &mut accounts {
             account.usage = std::mem::take(&mut account.usage).at_this_moment(now);
         }
+        see_limits(&mut accounts, now);
         accounts
     }
 
@@ -344,6 +349,33 @@ mod tests {
         list.lock().unwrap()[0].status = Status::Busy;
         assert_eq!(m.refresh(3, settings, &[], vec![], &[]).unwrap().counts.working, 1);
         assert!(m.refresh(4, Settings { refresh_ms: 5000, ..settings }, &[], vec![], &[]).is_some(), "a settings change is visible");
+    }
+
+    /// What an adapter has read later than the tool was asked decides too, and the time does.
+    #[test]
+    fn an_account_is_full_by_the_newest_that_is_known() {
+        struct Notes;
+        impl AgentAdapter for Notes {
+            fn list_sessions(&mut self, _now: i64) -> Vec<Session> {
+                vec![]
+            }
+            fn health(&self) -> Health {
+                Health { source: Source::Files, last_error: None }
+            }
+            fn limits(&self) -> Vec<(String, i64, Vec<Limit>)> {
+                vec![("codex".into(), 20_000, vec![Limit { models: String::new(), minutes: 300, percent: 99.0, resets_at: Some(60) }])]
+            }
+        }
+        let infos = || ["", "work"].map(|name| AccountInfo { id: crate::accounts::id("codex", name), tool: "codex", name: name.into(), ..AccountInfo::default() }).to_vec();
+        let mut m = Monitor::new(vec![Box::new(Notes)], "/h".into(), Path::new("/h/.claude"));
+        m.rules = vec![Rule { tool: "codex".into(), folder: "/w".into(), name: "work".into() }];
+        let mut look = |now| m.refresh(now, Settings::default(), &[], infos(), &[]);
+        let board = look(30_000).unwrap();
+        let seen = |board: &Snapshot| board.accounts.iter().map(|a| (a.full, a.until, a.next.clone())).collect::<Vec<_>>();
+        assert_eq!(seen(&board), [(true, Some(60), Some("work".into())), (false, None, None)]);
+        assert_eq!(board.rules.len(), 1, "the page has the rules with it");
+        assert_eq!(look(31_000), None);
+        assert_eq!(seen(&look(60_000).unwrap()), [(false, None, Some("work".into())), (false, None, Some("".into()))], "it is free again");
     }
 
     #[cfg(unix)]

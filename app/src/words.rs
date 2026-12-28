@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn what_a_line_about_an_account_says() {
         let limit = |minutes, percent| Limit { models: String::new(), minutes, percent, resets_at: None };
-        let mut a = AccountInfo { id: "claude@work".into(), tool: "claude", name: "work".into(), chosen: true, usage: Default::default() };
+        let mut a = AccountInfo { id: "claude@work".into(), tool: "claude", name: "work".into(), chosen: true, ..Default::default() };
         (a.usage.email, a.usage.limits) = ("me@example.com".into(), vec![limit(300, 42.6), limit(10_080, 20.0)]);
         assert_eq!(Words { zh: false }.account(&a), "Claude Code · work   5 h 43%, 7 d 20%");
         assert_eq!(Words { zh: true }.account(&a), "Claude Code · work   5 小時 43%，7 日 20%");

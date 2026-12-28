@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use bellboard_core::accounts::{Accounts, Shared};
+use bellboard_core::accounts::{Account, Accounts, Shared};
 use bellboard_core::activity::{Activities, Kind};
 use bellboard_core::attention::{Event, EventKind};
 use bellboard_core::claude::{asks_now, waits_now, ClaudeAccounts};
@@ -11,6 +11,7 @@ use bellboard_core::launch::open_in_terminal;
 use bellboard_core::monitor::{Monitor, Terminal};
 use bellboard_core::others::{stamp, OtherTools, Stamp};
 use bellboard_core::procs::{as_reported, running, AgentScanner};
+use bellboard_core::project::typed_folder;
 use bellboard_core::pty::{Pty, Start};
 use bellboard_core::queries::{self, Queries};
 use bellboard_core::screen::{self, Screen};
@@ -399,6 +400,8 @@ struct Hub {
     shared: Shared,
     /// What the tools have said about their accounts, by the id of the account.
     usages: Mutex<HashMap<String, Usage>>,
+    /// The user wants them asked now.
+    again: accounts::Again,
     clis: Arc<Clis>,
     /// Conversations from before, as they were last listed.
     past: Mutex<(History, Vec<Past>)>,
@@ -557,11 +560,7 @@ impl Hub {
 
     /// What the user typed as a folder. `~` is their home.
     fn folder(&self, typed: &str) -> Result<PathBuf, &'static str> {
-        let typed = typed.trim();
-        let folder = match typed.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => self.home.join(rest.trim_start_matches(['/', '\\'])),
-            _ => PathBuf::from(typed),
-        };
+        let folder = typed_folder(&self.home, typed);
         if folder.is_absolute() && (self.around.is_dir)(&folder) { Ok(folder) } else { Err("noFolder") }
     }
 }
@@ -593,7 +592,7 @@ fn set_settings(hub: State<Hub>, patch: Value) -> Result<Settings, String> {
 fn launch(hub: State<Hub>, tool: &str, folder: &str, account: Option<&str>) -> Result<(), &'static str> {
     let folder = hub.folder(folder)?;
     let program = hub.program(tool).ok_or("notInstalled")?;
-    let account = hub.account_for(tool, account)?;
+    let account = hub.account_for(tool, account, &folder)?;
     let programs = hub.programs();
     open_in_terminal(&program, &programs, &folder, &account, &hub.scratch).map_err(|_| "failed")?;
     hub.refresh_now();
@@ -606,7 +605,7 @@ enum What {
     New {
         tool: String,
         folder: String,
-        /// The name of the account. Without one it is the account that the user has chosen.
+        /// The name of the account. Without one it is that of the folder's rule, or the one that the user has chosen.
         account: Option<String>,
         /// Also on the maker's own phone app. When nothing is said the setting decides.
         phone: Option<bool>,
@@ -663,7 +662,8 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             first = text.filter(|text| !text.trim().is_empty()).map(|text| message(&text)).transpose()?;
             let phone = phone.unwrap_or_else(|| lock(&hub.settings).get().phone_new);
             let args = if phone && HAS_PHONE.contains(&tool.as_str()) { vec!["--remote-control".to_string()] } else { vec![] };
-            let (program, folder, account) = (find(&tool)?, hub.folder(&folder)?, hub.account_for(&tool, account.as_deref())?);
+            let (program, folder) = (find(&tool)?, hub.folder(&folder)?);
+            let account = hub.account_for(&tool, account.as_deref(), &folder)?;
             let ours = tool == CLAUDE;
             (tool, program, folder, args, None, None, ours, Some(account))
         }
@@ -1022,16 +1022,26 @@ fn talk(hub: State<Hub>, key: &str, seen: Option<Stamp>, sub: Option<&str>) -> O
 /// The conversations from before, newest first.
 #[tauri::command(async)]
 fn past(hub: State<Hub>) -> Vec<Past> {
+    past_with(&hub, |history, accounts| history.list(accounts, &antigravity_dir(&hub.home)))
+}
+
+/// `look` is `History::list`, except in a test: that has one that it can hold, as a disk does that does not answer. Nothing
+/// is locked meanwhile, and the conversations of the last look can still be read. One who looks at the same time begins
+/// without what this one remembers of the files, and reads them all once more.
+fn past_with(hub: &Hub, look: impl FnOnce(&mut History, &[Account]) -> Vec<Past>) -> Vec<Past> {
     let accounts = lock(&hub.shared).clone();
-    let mut past = lock(&hub.past);
-    past.1 = past.0.list(&accounts, &antigravity_dir(&hub.home));
-    let known = lock(&hub.accounts);
-    for one in &mut past.1 {
-        if let Some(account) = known.moved_to(&accounts, one.tool, &one.session_id) {
-            one.account.clone_from(&account.name);
+    let mut history = std::mem::take(&mut lock(&hub.past).0);
+    let mut list = look(&mut history, &accounts);
+    {
+        let known = lock(&hub.accounts);
+        for one in &mut list {
+            if let Some(account) = known.moved_to(&accounts, one.tool, &one.session_id) {
+                one.account.clone_from(&account.name);
+            }
         }
     }
-    past.1.clone()
+    *lock(&hub.past) = (history, list.clone());
+    list
 }
 
 #[derive(Deserialize)]
@@ -1621,6 +1631,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
             let mut terminals: Vec<Terminal> = lock(&hub.terminals).open.values().map(|open| open.terminal.clone()).collect();
             terminals.sort_by_key(|t| t.id);
             monitor.folder = hub.account(CLAUDE, "").map(|a| a.folder.to_string_lossy().into_owned()).unwrap_or_default();
+            monitor.rules = hub.rules();
             monitor.refresh(now_ms(), settings, &tools, hub.account_info(), &terminals)
         };
         let window = app.get_webview_window("main");
@@ -1765,6 +1776,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         accounts: Mutex::new(accounts),
         shared,
         usages: Mutex::default(),
+        again: Default::default(),
         clis,
         past: Mutex::default(),
         wake: Mutex::new(wake),
@@ -1822,6 +1834,10 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             quit,
             accounts::choose_account,
             accounts::add_account,
+            accounts::ask_accounts,
+            accounts::rule_put,
+            accounts::rule_remove,
+            accounts::rule_for,
             auto::activity,
             auto::get_auto,
             auto::queue_start,

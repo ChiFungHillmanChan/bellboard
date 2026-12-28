@@ -1,3 +1,4 @@
+use crate::accounts::Rule;
 use crate::attention::Event;
 use crate::signals::Says;
 use crate::status::State;
@@ -130,17 +131,23 @@ pub struct Meter {
 }
 
 /// An account of a tool, for the window and the icon's menu.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountInfo {
     pub id: String,
     pub tool: &'static str,
     /// Empty for the usual one.
     pub name: String,
-    /// New agents of this tool use it.
+    /// New agents of this tool use it, where no rule says something else.
     pub chosen: bool,
     #[serde(flatten)]
     pub usage: Usage,
+    /// It is at one of its limits. This and the two below are filled in by `accounts::see_limits`.
+    pub full: bool,
+    /// When it is free again, in seconds, if that is known.
+    pub until: Option<i64>,
+    /// The name of the other account of this tool that has the most room. The usual one has an empty name.
+    pub next: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -318,6 +325,8 @@ pub struct Snapshot {
     pub settings: Settings,
     pub tools: Vec<ToolInfo>,
     pub accounts: Vec<AccountInfo>,
+    /// Which account new agents use in a folder, and below it.
+    pub rules: Vec<Rule>,
     /// What happened lately, oldest first.
     pub events: Vec<Event>,
     pub source: Source,

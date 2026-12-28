@@ -2,16 +2,21 @@
 //! account has a folder of its own, and the tool signs in to it by itself, on its own screen.
 //! This app only knows which folder is which. It never reads, copies or moves a sign-in, and it
 //! never changes to another account by itself.
+//!
+//! A new agent gets the account that the user names for it, else the one of the rule for its folder,
+//! else the one that they have chosen for the tool. That one of them is at its limit changes nothing
+//! of this: the window says so, and says which other one has room.
 
 use crate::file;
+use crate::project::typed_folder;
 use crate::tools::{CLAUDE, CODEX};
 use crate::types::AccountInfo;
-use crate::usage::Usage;
+use crate::usage::{Limit, Usage};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -28,13 +33,14 @@ struct Way {
     variable: &'static str,
     /// The usual folder; another account has "-" and its name behind it.
     folder: &'static str,
-    /// What the tool itself puts there. Other programs have folders with such names too.
+    /// What the tool itself puts there. Other programs have folders with such names too. Never the file of a sign-in:
+    /// that one is not looked for either.
     signs: &'static [&'static str],
 }
 
 const WAYS: &[Way] = &[
     Way { tool: CLAUDE, variable: "CLAUDE_CONFIG_DIR", folder: ".claude", signs: &[".claude.json"] },
-    Way { tool: CODEX, variable: "CODEX_HOME", folder: ".codex", signs: &["auth.json", "sessions"] },
+    Way { tool: CODEX, variable: "CODEX_HOME", folder: ".codex", signs: &["sessions", "config.toml"] },
 ];
 
 fn way(tool: &str) -> Option<&'static Way> {
@@ -92,6 +98,56 @@ fn good(name: &str) -> bool {
     !name.is_empty() && name.len() <= LONGEST_NAME && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && !name.starts_with('-')
 }
 
+/// In this folder and below, new agents of this tool use this account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rule {
+    pub tool: String,
+    /// The whole path, as the user has written it.
+    pub folder: String,
+    /// Empty for the usual account.
+    pub name: String,
+}
+
+/// How a system tells the names of folders apart.
+#[derive(Clone, Copy, Debug)]
+struct Names {
+    /// "Work" and "work" are one folder. A Mac can have a disk where they are two. That is rare, and then a rule for the
+    /// one counts for the other.
+    any_case: bool,
+    /// A path can have `\` between its parts, and not only `/`.
+    backslash: bool,
+}
+
+impl Names {
+    const HERE: Names = Names { any_case: cfg!(any(windows, target_os = "macos")), backslash: cfg!(windows) };
+
+    fn parts(self, folder: &str) -> Vec<String> {
+        let folder = if self.any_case { folder.to_lowercase() } else { folder.into() };
+        folder.split(|c| c == '/' || self.backslash && c == '\\').filter(|part| !part.is_empty()).map(String::from).collect()
+    }
+
+    /// Whether the second folder is the first one, or below it. By whole names: `/a/bc` is not below `/a/b`.
+    fn holds(self, above: &str, folder: &str) -> bool {
+        self.parts(folder).starts_with(&self.parts(above))
+    }
+}
+
+/// The whole path of a folder that was typed: with the user's home for `~`, and without `..`. Only the words count and
+/// not what is on the disk, so a link is a folder of its own, and the answer is the same for a folder that is not there.
+fn whole(home: &Path, typed: &str) -> Option<PathBuf> {
+    let folder = typed_folder(home, typed);
+    let mut whole = PathBuf::new();
+    for part in folder.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => drop(whole.pop()),
+            part => whole.push(part),
+        }
+    }
+    folder.is_absolute().then_some(whole)
+}
+
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Saved {
@@ -102,9 +158,12 @@ struct Saved {
     /// Conversations that the user has moved to another account than the one whose folder they
     /// are in, by their id. The newest last.
     moved: Vec<(String, String)>,
+    /// One for a folder at most, by the tool and then by the folder. A file from before 0.4 has none.
+    rules: Vec<Rule>,
 }
 
-/// Which accounts there are, and which one a new agent gets.
+/// Which accounts there are, and which one a new agent gets. Whoever asks for that waits for no disk: `Folders`
+/// looks at it, on its own.
 pub struct Accounts {
     file: PathBuf,
     home: PathBuf,
@@ -113,6 +172,14 @@ pub struct Accounts {
     saved: Saved,
 }
 
+/// Where the folders of the accounts are looked for: a copy, for the one who looks. Their disk can take its time.
+pub struct Folders {
+    home: PathBuf,
+    told: HashMap<&'static str, Told>,
+    added: Vec<String>,
+}
+
+#[derive(Clone)]
 enum Told {
     /// The usual account is in this folder.
     Folder(PathBuf),
@@ -138,32 +205,13 @@ impl Accounts {
         self.told.entry(way.tool).or_insert(told);
     }
 
-    /// The usual account of each tool first, then the others by name.
-    pub fn list(&self) -> Vec<Account> {
-        let mut names: Vec<String> = fs::read_dir(&self.home).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-        names.sort();
-        let mut list = vec![];
-        for way in WAYS {
-            let tool = way.tool;
-            let told = self.told.get(tool).and_then(|told| if let Told::Folder(folder) = told { Some(folder.clone()) } else { None });
-            let usual = Account { tool, name: String::new(), told: told.is_some(), folder: told.unwrap_or_else(|| self.home.join(way.folder)) };
-            // Two names for one folder are one account.
-            let mut there = vec![real(&usual.folder)];
-            list.push(usual);
-            for name in names.iter().filter_map(|n| n.strip_prefix(way.folder)?.strip_prefix('-')).filter(|n| good(n)) {
-                let folder = self.folder(way, name);
-                let used = self.saved.added.contains(&id(tool, name)) || way.signs.iter().any(|sign| folder.join(sign).exists());
-                if used && folder.is_dir() && !there.contains(&real(&folder)) {
-                    there.push(real(&folder));
-                    list.push(Account { tool, name: name.into(), folder, told: false });
-                }
-            }
-        }
-        list
+    pub fn folders(&self) -> Folders {
+        Folders { home: self.home.clone(), told: self.told.clone(), added: self.saved.added.clone() }
     }
 
-    fn folder(&self, way: &Way, name: &str) -> PathBuf {
-        self.home.join(format!("{}-{name}", way.folder))
+    /// What `Folders` finds, for someone who has this alone.
+    pub fn list(&self) -> Vec<Account> {
+        self.folders().list()
     }
 
     /// The one of these that new agents of this tool use. Without a choice it is the one that the
@@ -180,37 +228,67 @@ impl Accounts {
     pub fn info(&self, list: &[Account], usages: &HashMap<String, Usage>, asks: bool) -> Vec<AccountInfo> {
         let info = list.iter().map(|a| {
             let usage = usages.get(&a.id()).cloned().unwrap_or_default();
-            AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: self.chosen(list, a.tool) == Some(a), usage }
+            AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: self.chosen(list, a.tool) == Some(a), usage, ..AccountInfo::default() }
         });
         // A folder that something else has left behind, without anyone signed in, is no account.
         let used = |i: &AccountInfo| i.usage.signed_in != Some(false) && (usages.contains_key(&i.id) || !asks);
-        info.filter(|i| i.name.is_empty() || i.chosen || self.saved.added.contains(&i.id) || used(i)).collect()
+        let ruled = |i: &AccountInfo| self.saved.rules.iter().any(|rule| rule.is_for(i.tool, &i.name));
+        info.filter(|i| i.name.is_empty() || i.chosen || self.saved.added.contains(&i.id) || ruled(i) || used(i)).collect()
     }
 
-    pub fn choose(&mut self, tool: &str, name: &str) -> Result<(), &'static str> {
-        let account = self.list().into_iter().find(|a| a.tool == tool && a.name == name).ok_or("noAccount")?;
-        self.saved.chosen.insert(account.tool.into(), account.name);
+    /// `list`: the accounts that there are.
+    pub fn choose(&mut self, list: &[Account], tool: &str, name: &str) -> Result<(), &'static str> {
+        let account = list.iter().find(|a| a.tool == tool && a.name == name).ok_or("noAccount")?;
+        self.saved.chosen.insert(account.tool.into(), account.name.clone());
         self.save().map_err(|_| "failed")
     }
 
-    /// Makes an empty folder for another account. The tool fills it when it is first opened, and
-    /// asks the user to sign in then.
-    pub fn add(&mut self, tool: &str, name: &str) -> Result<Account, &'static str> {
-        let way = way(tool).ok_or("oneAccount")?;
-        let name = name.trim();
-        if !good(name) {
-            return Err("accountName");
+    /// This one was made with `Folders::make`. It is a new one, so what was said about an account of its name before
+    /// does not count for it.
+    pub fn added(&mut self, account: &Account) -> Result<(), &'static str> {
+        self.saved.added.retain(|id| *id != account.id());
+        self.saved.added.push(account.id());
+        self.saved.rules.retain(|rule| !rule.is_for(account.tool, &account.name));
+        self.save().map_err(|_| "failed")
+    }
+
+    /// All of them, also one whose folder or whose account is not there now.
+    pub fn rules(&self) -> Vec<Rule> {
+        self.saved.rules.clone()
+    }
+
+    /// New agents of this tool use this account in this folder and below, or no certain one any more. A folder has one
+    /// rule at most. Whether the account is there is not looked at: without it the rule does nothing.
+    pub fn rule(&mut self, tool: &str, folder: &str, name: Option<&str>) -> Result<(), &'static str> {
+        let tool = way(tool).ok_or("oneAccount")?.tool;
+        let folder = whole(&self.home, folder).ok_or("noFolder")?.to_string_lossy().into_owned();
+        if name.is_some_and(|name| !name.is_empty() && !good(name)) {
+            return Err("noAccount");
         }
-        // Not every disk sees a difference between "Work" and "work".
-        if self.list().iter().any(|a| a.tool == tool && a.name.eq_ignore_ascii_case(name)) {
-            return Err("accountThere");
+        let (rules, parts) = (&mut self.saved.rules, Names::HERE.parts(&folder));
+        let before = rules.len();
+        rules.retain(|rule| rule.tool != tool || Names::HERE.parts(&rule.folder) != parts);
+        if let Some(name) = name {
+            rules.push(Rule { tool: tool.into(), folder, name: name.into() });
+            rules.sort_by(|a, b| (&a.tool, &a.folder).cmp(&(&b.tool, &b.folder)));
+        } else if rules.len() == before {
+            return Ok(());
         }
-        let folder = self.folder(way, name);
-        // Something else has a folder of that name. It is not ours to use.
-        fs::create_dir(&folder).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { "accountThere" } else { "failed" })?;
-        self.saved.added.push(id(tool, name));
-        self.save().map_err(|_| "failed")?;
-        Ok(Account { tool: way.tool, name: name.into(), folder, told: false })
+        self.save().map_err(|_| "failed")
+    }
+
+    /// The rule that counts in this folder: the longest one that holds it. One whose account is not among these does not
+    /// count. The folder can be written as the user types it.
+    pub fn rule_for(&self, list: &[Account], tool: &str, folder: &Path) -> Option<&Rule> {
+        let folder = whole(&self.home, &folder.to_string_lossy())?.to_string_lossy().into_owned();
+        let holds = |rule: &&Rule| rule.tool == tool && Names::HERE.holds(&rule.folder, &folder) && list.iter().any(|a| rule.is_for(a.tool, &a.name));
+        self.saved.rules.iter().filter(holds).max_by_key(|rule| Names::HERE.parts(&rule.folder).len())
+    }
+
+    /// The account of that rule.
+    pub fn for_folder<'a>(&self, list: &'a [Account], tool: &str, folder: &Path) -> Option<&'a Account> {
+        let rule = self.rule_for(list, tool, folder)?;
+        list.iter().find(|a| rule.is_for(a.tool, &a.name))
     }
 
     /// The user went on with a conversation. `account`: another one than where it is kept, or
@@ -239,9 +317,112 @@ impl Accounts {
     }
 }
 
+impl Rule {
+    pub fn is_for(&self, tool: &str, name: &str) -> bool {
+        self.tool == tool && self.name == name
+    }
+}
+
+impl Folders {
+    /// The usual account of each tool first, then the others by name.
+    pub fn list(&self) -> Vec<Account> {
+        let mut names: Vec<String> = fs::read_dir(&self.home).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        names.sort();
+        let mut list = vec![];
+        for way in WAYS {
+            let tool = way.tool;
+            let told = self.told.get(tool).and_then(|told| if let Told::Folder(folder) = told { Some(folder.clone()) } else { None });
+            let usual = Account { tool, name: String::new(), told: told.is_some(), folder: told.unwrap_or_else(|| self.home.join(way.folder)) };
+            // Two names for one folder are one account.
+            let mut there = vec![real(&usual.folder)];
+            list.push(usual);
+            for name in names.iter().filter_map(|n| n.strip_prefix(way.folder)?.strip_prefix('-')).filter(|n| good(n)) {
+                let folder = self.folder(way, name);
+                let used = self.added.contains(&id(tool, name)) || way.signs.iter().any(|sign| folder.join(sign).exists());
+                if used && folder.is_dir() && !there.contains(&real(&folder)) {
+                    there.push(real(&folder));
+                    list.push(Account { tool, name: name.into(), folder, told: false });
+                }
+            }
+        }
+        list
+    }
+
+    fn folder(&self, way: &Way, name: &str) -> PathBuf {
+        self.home.join(format!("{}-{name}", way.folder))
+    }
+
+    /// Makes an empty folder for another account. The tool fills it when it is first opened, and
+    /// asks the user to sign in then. Goes on with `Accounts::added`.
+    pub fn make(&self, tool: &str, name: &str) -> Result<Account, &'static str> {
+        let way = way(tool).ok_or("oneAccount")?;
+        let name = name.trim();
+        if !good(name) {
+            return Err("accountName");
+        }
+        // Not every disk sees a difference between "Work" and "work".
+        if self.list().iter().any(|a| a.tool == tool && a.name.eq_ignore_ascii_case(name)) {
+            return Err("accountThere");
+        }
+        let folder = self.folder(way, name);
+        // Something else has a folder of that name. It is not ours to use.
+        fs::create_dir(&folder).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { "accountThere" } else { "failed" })?;
+        Ok(Account { tool: way.tool, name: name.into(), folder, told: false })
+    }
+}
+
+/// From so much of a limit on there is nothing left to work with, in percent.
+const FULL: f64 = 98.0;
+/// For so long a reading counts that does not say when its limit starts again, in milliseconds.
+const READING_HOLDS: i64 = 30 * 60_000;
+
+/// Whether the limit starts again later than now, as far as it says so.
+fn is_ahead(limit: &Limit, now: i64) -> Option<bool> {
+    limit.resets_at.map(|at| at * 1000 > now)
+}
+
+/// Nothing while there is room. Otherwise when the account is free again, in seconds, if that is known. `now` is in
+/// milliseconds. One limit that is full is enough. But some plans have limits of their own for some models, and such an
+/// account is full when no kind of model has room.
+pub fn full_until(usage: &Usage, now: i64) -> Option<Option<i64>> {
+    let holds = usage.at.is_some_and(|at| now - at <= READING_HOLDS);
+    // When this kind has room again. The largest number: nobody knows.
+    let until = |models: &str| {
+        let full = usage.limits.iter().filter(|l| l.models == models && l.percent >= FULL && is_ahead(l, now).unwrap_or(holds));
+        full.map(|l| l.resets_at.unwrap_or(i64::MAX)).max()
+    };
+    let kinds: BTreeSet<&str> = usage.limits.iter().map(|l| l.models.as_str()).collect();
+    let first = kinds.into_iter().map(until).collect::<Option<Vec<_>>>()?.into_iter().min()?;
+    Some((first != i64::MAX).then_some(first))
+}
+
+/// The other account of this tool that has the most room, by the fullest limit of each. What is not known counts as
+/// nothing. The first one of the list when several are the same.
+pub fn roomiest<'a>(infos: &'a [AccountInfo], tool: &str, not: &str, now: i64) -> Option<&'a AccountInfo> {
+    let fullest = |i: &AccountInfo| i.usage.limits.iter().filter(|l| is_ahead(l, now) == Some(true)).map(|l| l.percent).fold(0.0, f64::max);
+    let others = infos.iter().filter(|i| i.tool == tool && i.name != not && i.usage.signed_in != Some(false) && full_until(&i.usage, now).is_none());
+    others.min_by(|a, b| fullest(a).total_cmp(&fullest(b)))
+}
+
+/// Says of each of them whether it is full, and which other one the user could go on with. Once their limits are the
+/// newest that are known.
+pub fn see_limits(infos: &mut [AccountInfo], now: i64) {
+    let next: Vec<_> = infos.iter().map(|i| roomiest(infos, i.tool, &i.name, now).map(|other| other.name.clone())).collect();
+    for (info, next) in infos.iter_mut().zip(next) {
+        let until = full_until(&info.usage, now);
+        (info.full, info.until, info.next) = (until.is_some(), until.flatten(), next);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::Limit;
+
+    fn add(accounts: &mut Accounts, tool: &str, name: &str) -> Result<Account, &'static str> {
+        let account = accounts.folders().make(tool, name)?;
+        accounts.added(&account).map(|()| account)
+    }
 
     fn there(dir: &tempfile::TempDir) -> Accounts {
         let home = dir.path();
@@ -256,14 +437,14 @@ mod tests {
     fn finds_the_folders_that_a_tool_has_used() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(ids(&there(&dir)), ["claude", "codex"], "the usual ones are always there");
-        for file in [".claude-work/.claude.json", ".claude-mem/settings.json", ".codex-lab/auth.json", ".claude-a b/.claude.json"] {
+        for file in [".claude-work/.claude.json", ".claude-mem/settings.json", ".codex-lab/sessions/a", ".codex-new/config.toml", ".codex-out/auth.json", ".claude-a b/.claude.json"] {
             let path = dir.path().join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "{}").unwrap();
         }
         fs::write(dir.path().join(".claude-file"), "").unwrap();
         let accounts = there(&dir);
-        assert_eq!(ids(&accounts), ["claude", "claude@work", "codex", "codex@lab"], "a folder of some other program is not an account");
+        assert_eq!(ids(&accounts), ["claude", "claude@work", "codex", "codex@lab", "codex@new"], "a folder of some other program is not an account, and nobody looks for a sign-in");
         let all = accounts.list();
         assert_eq!(all[0].variable(), Some(("CLAUDE_CONFIG_DIR", None)), "a start-up file of the shell must not lead to another account");
         assert_eq!(all[1].variable(), Some(("CLAUDE_CONFIG_DIR", Some(dir.path().join(".claude-work").as_path()))));
@@ -284,7 +465,7 @@ mod tests {
         let list = accounts.list();
         assert_eq!(ids(&accounts), ["claude", "claude@work", "codex"]);
         assert_eq!((list[0].variable(), accounts.chosen(&list, CLAUDE)), (Some(("CLAUDE_CONFIG_DIR", None)), Some(&list[1])));
-        accounts.choose(CLAUDE, "").unwrap();
+        accounts.choose(&accounts.list(), CLAUDE, "").unwrap();
         assert_eq!(accounts.chosen(&list, CLAUDE), Some(&list[0]), "unless the user has chosen");
         // Any other folder is where the usual account lives. What was heard first stays.
         let mut accounts = there(&dir);
@@ -311,13 +492,13 @@ mod tests {
         let mut accounts = there(&dir);
         let chosen = |accounts: &Accounts, tool: &str| accounts.chosen(&accounts.list(), tool).unwrap().id();
         assert_eq!(chosen(&accounts, CLAUDE), "claude");
-        let added = accounts.add(CLAUDE, " work ").unwrap();
+        let added = add(&mut accounts, CLAUDE, " work ").unwrap();
         assert_eq!((added.id().as_str(), added.folder.is_dir()), ("claude@work", true));
         assert_eq!(fs::read_dir(&added.folder).unwrap().count(), 0, "the tool itself fills it");
-        accounts.choose(CLAUDE, "work").unwrap();
+        accounts.choose(&accounts.list(), CLAUDE, "work").unwrap();
         assert_eq!(chosen(&there(&dir), CLAUDE), "claude@work", "also after a new start");
         assert_eq!(chosen(&there(&dir), CODEX), "codex");
-        assert_eq!(accounts.choose(CLAUDE, "nobody"), Err("noAccount"));
+        assert_eq!(accounts.choose(&accounts.list(), CLAUDE, "nobody"), Err("noAccount"));
         fs::remove_dir(&added.folder).unwrap();
         assert_eq!(chosen(&there(&dir), CLAUDE), "claude", "its folder is gone");
     }
@@ -326,7 +507,7 @@ mod tests {
     fn a_conversation_that_was_moved_stays_with_its_new_account() {
         let dir = tempfile::tempdir().unwrap();
         let mut accounts = there(&dir);
-        accounts.add(CLAUDE, "work").unwrap();
+        add(&mut accounts, CLAUDE, "work").unwrap();
         let list = accounts.list();
         let to = |accounts: &Accounts, id: &str| accounts.moved_to(&list, CLAUDE, id).map(|a| a.name.clone());
         accounts.moved("a", Some("work"));
@@ -348,7 +529,7 @@ mod tests {
             fs::write(folder.join(".claude.json"), "{}").unwrap();
         }
         let mut accounts = there(&dir);
-        accounts.add(CLAUDE, "new").unwrap();
+        add(&mut accounts, CLAUDE, "new").unwrap();
         let out = || Usage { signed_in: Some(false), ..Usage::default() };
         let usages = HashMap::from(["claude", "claude@old", "claude@new"].map(|id| (id.to_string(), out())));
         let shown = |a: &Accounts| a.info(&a.list(), &usages, false).into_iter().map(|i| (i.id, i.chosen)).collect::<Vec<_>>();
@@ -356,8 +537,189 @@ mod tests {
         assert_eq!(shown(&accounts), [row("claude", true), row("claude@new", false), row("claude@work", false), row("codex", true)]);
         let asked = accounts.info(&accounts.list(), &usages, true);
         assert!(!asked.iter().any(|i| i.name == "work"), "not before it is certain");
-        accounts.choose(CLAUDE, "old").unwrap();
+        accounts.rule(CLAUDE, "~/w", Some("old")).unwrap();
+        assert!(shown(&accounts).contains(&row("claude@old", false)), "unless a rule names it");
+        accounts.rule(CLAUDE, "~/w", None).unwrap();
+        accounts.choose(&accounts.list(), CLAUDE, "old").unwrap();
         assert!(shown(&accounts).contains(&row("claude@old", true)), "unless the user has chosen it");
+    }
+
+    /// "work" and "home", and the usual one, of both tools. The folders of the rules are made up.
+    fn with_two(dir: &tempfile::TempDir) -> Accounts {
+        let mut accounts = there(dir);
+        for (tool, name) in [(CLAUDE, "work"), (CLAUDE, "home"), (CODEX, "work")] {
+            add(&mut accounts, tool, name).unwrap();
+        }
+        accounts
+    }
+
+    fn rule(tool: &str, folder: &Path, name: &str) -> Rule {
+        Rule { tool: tool.into(), folder: folder.to_str().unwrap().into(), name: name.into() }
+    }
+
+    #[test]
+    fn a_rule_counts_for_its_folder_and_all_below_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut accounts, made_up) = (with_two(&dir), dir.path().join("a"));
+        let at = |folder: &str| made_up.join(folder).to_str().unwrap().to_string();
+        accounts.rule(CLAUDE, &at("b"), Some("work")).unwrap();
+        accounts.rule(CLAUDE, &at("b/c/d"), Some("home")).unwrap();
+        accounts.rule(CLAUDE, &at("b/c/d/usual"), Some("")).unwrap();
+        accounts.rule(CODEX, &at("e"), Some("work")).unwrap();
+        let list = accounts.list();
+        let gets = |accounts: &Accounts, tool: &str, folder: &str| accounts.for_folder(&list, tool, Path::new(folder)).map(Account::id);
+        for (folder, id) in [("b", Some("claude@work")), ("b/", Some("claude@work")), ("b/c", Some("claude@work")), ("b/c/d", Some("claude@home")), ("b/c/d/x/y", Some("claude@home")), ("b/c/d/usual", Some("claude")), ("bc", None), ("b c", None), ("", None), ("e", None)] {
+            assert_eq!(gets(&accounts, CLAUDE, &at(folder)).as_deref(), id, "{folder}");
+        }
+        assert_eq!((gets(&accounts, CODEX, &at("e/f")).as_deref(), gets(&accounts, CODEX, &at("b"))), (Some("codex@work"), None), "each tool has its own");
+        assert_eq!(gets(&accounts, "grok", &at("b")), None);
+        // As it was typed, also when that leads back up.
+        assert_eq!((gets(&accounts, CLAUDE, &at("b/../bc")), gets(&accounts, CLAUDE, &at("x/../b/./c")).as_deref()), (None, Some("claude@work")));
+        assert_eq!((gets(&accounts, CLAUDE, "~/a/b").as_deref(), gets(&accounts, CLAUDE, "a/b")), (Some("claude@work"), None), "home is made whole, and nothing else is guessed");
+        assert_eq!(accounts.rule_for(&list, CLAUDE, Path::new(&at("b/c"))).map(|rule| rule.folder.clone()), Some(at("b")), "the page can say which one it is");
+        // The rule goes with its account, and then the next longest one counts.
+        fs::remove_dir(dir.path().join(".claude-home")).unwrap();
+        assert_eq!(accounts.for_folder(&accounts.list(), CLAUDE, Path::new(&at("b/c/d"))).map(Account::id).as_deref(), Some("claude@work"));
+    }
+
+    /// What `for_folder` does on each system, with folders that are nowhere.
+    #[test]
+    fn folders_are_compared_as_the_system_does_it() {
+        let (windows, mac, linux) = (Names { any_case: true, backslash: true }, Names { any_case: true, backslash: false }, Names { any_case: false, backslash: false });
+        for (names, rule, folder, holds) in [
+            (windows, r"C:\Work\Shop", r"c:/work\SHOP/api", true),
+            (windows, r"C:\Work\Shop", r"C:\Work\Shopping", false),
+            (windows, r"C:\Work", r"D:\Work", false),
+            (windows, r"C:\", r"C:\Work", true),
+            (windows, r"\\server\share\x", r"\\SERVER\share\x\y", true),
+            (mac, "/w/Work", "/w/work/api", true),
+            (mac, "/w/ÉTÉ", "/w/été", true),
+            (mac, r"/w/a\b", r"/w/a", false),
+            (mac, r"/w/a", r"/w/a\b", false),
+            (linux, "/w/Work", "/w/work", false),
+            (linux, "/w/Work", "/w/Work/api", true),
+            (linux, "/", "/w", true),
+        ] {
+            assert_eq!(names.holds(rule, folder), holds, "{names:?}: {rule} and {folder}");
+        }
+        assert_eq!((Names::HERE.any_case, Names::HERE.backslash), (!cfg!(target_os = "linux"), cfg!(windows)));
+    }
+
+    #[test]
+    fn a_folder_has_one_rule_and_all_of_them_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut accounts = with_two(&dir);
+        let at = |folder: &str| folder.split('/').fold(dir.path().to_path_buf(), |path, part| path.join(part));
+        accounts.rule(CLAUDE, " ~/w/shop/ ", Some("work")).unwrap();
+        accounts.rule(CLAUDE, at("w/x/../api").to_str().unwrap(), Some("")).unwrap();
+        accounts.rule(CODEX, "~/w/shop", Some("work")).unwrap();
+        let all = [rule(CLAUDE, &at("w/api"), ""), rule(CLAUDE, &at("w/shop"), "work"), rule(CODEX, &at("w/shop"), "work")];
+        assert_eq!(accounts.rules(), all, "whole, and in an order that stays");
+        assert_eq!(there(&dir).rules(), all, "also after a new start");
+
+        accounts.rule(CLAUDE, "~/w/x/../shop", Some("home")).unwrap();
+        let all = [all[0].clone(), rule(CLAUDE, &at("w/shop"), "home"), all[2].clone()];
+        assert_eq!(there(&dir).rules(), all, "the second one takes the place of the first");
+        if Names::HERE.any_case {
+            accounts.rule(CLAUDE, "~/W/Shop", Some("home")).unwrap();
+            assert_eq!(accounts.rules().len(), 3, "that is the same folder");
+        }
+
+        accounts.rule(CLAUDE, "~/w/shop/", None).unwrap();
+        accounts.rule(CLAUDE, "~/w", None).unwrap();
+        assert_eq!(there(&dir).rules(), [all[0].clone(), all[2].clone()], "and one without a rule is no mistake");
+
+        assert_eq!(accounts.rule("grok", "~/w", Some("work")), Err("oneAccount"));
+        assert_eq!(accounts.rule(CLAUDE, "~/w", Some("../x")), Err("noAccount"));
+        for bad in ["", "  ", "w/shop", "~other/w"] {
+            assert_eq!(accounts.rule(CLAUDE, bad, Some("work")), Err("noFolder"), "{bad}");
+        }
+        assert_eq!(accounts.rules().len(), 2);
+
+        // An account that is made anew has nothing of the one that had its name.
+        fs::remove_dir(dir.path().join(".codex-work")).unwrap();
+        add(&mut accounts, CODEX, "work").unwrap();
+        assert_eq!(there(&dir).rules(), [all[0].clone()]);
+    }
+
+    #[test]
+    fn the_file_of_0_3_has_no_rules_and_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["work", "home"] {
+            fs::create_dir(dir.path().join(format!(".claude-{name}"))).unwrap();
+        }
+        let file = dir.path().join("data/accounts.json");
+        let before = r#"{"added":["claude@work","claude@home"],"chosen":{"claude":"work"},"moved":[["a","home"]]}"#;
+        fs::create_dir(file.parent().unwrap()).unwrap();
+        fs::write(&file, before).unwrap();
+        let mut accounts = there(&dir);
+        let list = accounts.list();
+        assert_eq!(ids(&accounts), ["claude", "claude@home", "claude@work", "codex"]);
+        assert_eq!(accounts.chosen(&list, CLAUDE).map(Account::id).as_deref(), Some("claude@work"));
+        assert_eq!(accounts.moved_to(&list, CLAUDE, "a").map(Account::id).as_deref(), Some("claude@home"));
+        assert_eq!((accounts.rules(), accounts.for_folder(&list, CLAUDE, dir.path())), (vec![], None));
+        assert_eq!(fs::read_to_string(&file).unwrap(), before, "and it is not written until something changes");
+        accounts.rule(CLAUDE, "~/w", Some("home")).unwrap();
+        let after = there(&dir);
+        assert_eq!((after.rules().len(), ids(&after), after.chosen(&list, CLAUDE).map(Account::id).as_deref()), (1, ids(&accounts), Some("claude@work")));
+        assert_eq!(after.moved_to(&list, CLAUDE, "a").map(Account::id).as_deref(), Some("claude@home"));
+    }
+
+    const NOW: i64 = 1_800_000_000_000;
+    /// In seconds, as the tools say it.
+    const LATER: i64 = NOW / 1000 + 3600;
+    const BEFORE: i64 = NOW / 1000 - 60;
+
+    fn limit(models: &str, percent: f64, resets_at: Option<i64>) -> Limit {
+        Limit { models: models.into(), minutes: 300, percent, resets_at }
+    }
+
+    /// Read so many minutes ago.
+    fn read(minutes: i64, limits: &[Limit]) -> Usage {
+        Usage { signed_in: Some(true), limits: limits.to_vec(), at: Some(NOW - minutes * 60_000), ..Usage::default() }
+    }
+
+    #[test]
+    fn an_account_is_full_until_its_limit_starts_again() {
+        let full = |minutes: i64, limits: &[Limit]| full_until(&read(minutes, limits), NOW);
+        assert_eq!(full(600, &[limit("", 98.0, Some(LATER))]), Some(Some(LATER)), "however long ago that was read");
+        assert_eq!(full(0, &[limit("", 98.0, Some(BEFORE))]), None, "it has started again");
+        assert_eq!((full(30, &[limit("", 98.0, None)]), full(31, &[limit("", 98.0, None)])), (Some(None), None), "nobody knows how long that holds");
+        assert_eq!(full_until(&Usage { at: None, ..read(0, &[limit("", 99.0, None)]) }, NOW), None, "nor when it was read");
+        assert_eq!((full(0, &[limit("", 50.0, Some(LATER))]), full(0, &[limit("", 97.9, None)]), full(0, &[])), (None, None, None));
+        // One of its limits is enough, and it is free again when none of them is full.
+        assert_eq!(full(0, &[limit("", 100.0, Some(LATER)), limit("", 5.0, Some(LATER + 9))]), Some(Some(LATER)));
+        assert_eq!(full(0, &[limit("", 100.0, Some(LATER)), limit("", 98.0, Some(LATER + 9))]), Some(Some(LATER + 9)));
+        assert_eq!(full(0, &[limit("", 100.0, Some(LATER)), limit("", 98.0, None)]), Some(None));
+        // A plan with limits of their own for some models goes on with the others.
+        assert_eq!(full(0, &[limit("a", 100.0, Some(LATER)), limit("b", 5.0, Some(LATER))]), None);
+        assert_eq!(full(0, &[limit("a", 100.0, Some(LATER)), limit("b", 100.0, Some(LATER + 9))]), Some(Some(LATER)), "until there is room for one of them");
+    }
+
+    #[test]
+    fn the_roomiest_of_the_other_accounts() {
+        let info = |tool: &'static str, name: &str, usage: Usage| AccountInfo { id: id(tool, name), tool, name: name.into(), usage, ..AccountInfo::default() };
+        let used = |percent: f64| read(0, &[limit("", 1.0, Some(LATER)), limit("", percent, Some(LATER))]);
+        let out = Usage { signed_in: Some(false), ..Usage::default() };
+        let mut infos = vec![info(CLAUDE, "", used(99.0)), info(CLAUDE, "a", used(60.0)), info(CLAUDE, "b", used(40.0)), info(CLAUDE, "c", used(40.0)), info(CLAUDE, "full", used(98.0)), info(CLAUDE, "out", out.clone()), info(CODEX, "", used(98.0))];
+        let next = |infos: &[AccountInfo], tool: &str, not: &str| roomiest(infos, tool, not, NOW).map(|i| i.name.clone());
+        assert_eq!(next(&infos, CLAUDE, "").as_deref(), Some("b"), "the first of two that are the same");
+        assert_eq!(next(&infos, CLAUDE, "b").as_deref(), Some("c"), "never the one that it is for");
+        assert_eq!((next(&infos, CODEX, ""), next(&infos, "grok", "")), (None, None), "there is no other one");
+        // What is not known, or does not say when it starts again, counts as nothing.
+        infos.push(info(CLAUDE, "old", read(0, &[limit("", 90.0, None), limit("", 97.0, Some(BEFORE))])));
+        infos.push(info(CLAUDE, "new", Usage::default()));
+        assert_eq!(next(&infos, CLAUDE, "").as_deref(), Some("old"));
+        assert_eq!(next(&infos, CLAUDE, "old").as_deref(), Some("new"));
+
+        see_limits(&mut infos, NOW);
+        let seen = |name: &str| infos.iter().find(|i| i.tool == CLAUDE && i.name == name).map(|i| (i.full, i.until, i.next.as_deref())).unwrap();
+        assert_eq!((seen(""), seen("a"), seen("old")), ((true, Some(LATER), Some("old")), (false, None, Some("old")), (false, None, Some("new"))));
+        assert_eq!((infos[6].full, &infos[6].next), (true, &None));
+        // The usual account has no name, and can be the next one too.
+        let mut two = vec![info(CODEX, "", Usage::default()), info(CODEX, "work", used(98.0))];
+        see_limits(&mut two, NOW);
+        assert_eq!((two[1].next.as_deref(), &two[0].next), (Some(""), &None));
     }
 
     #[test]
@@ -366,11 +728,11 @@ mod tests {
         fs::create_dir(dir.path().join(".claude-mem")).unwrap();
         let mut accounts = there(&dir);
         for bad in ["", "  ", "../x", "a/b", r"a\b", "a b", "-x", "é", "a.b", &"x".repeat(25)] {
-            assert_eq!(accounts.add(CLAUDE, bad), Err("accountName"), "{bad}");
+            assert_eq!(add(&mut accounts, CLAUDE, bad), Err("accountName"), "{bad}");
         }
-        assert_eq!(accounts.add(CLAUDE, "mem"), Err("accountThere"), "it belongs to some other program");
-        accounts.add(CLAUDE, "work").unwrap();
-        assert_eq!(accounts.add(CLAUDE, "Work"), Err("accountThere"));
-        assert_eq!(accounts.add("grok", "work"), Err("oneAccount"));
+        assert_eq!(add(&mut accounts, CLAUDE, "mem"), Err("accountThere"), "it belongs to some other program");
+        add(&mut accounts, CLAUDE, "work").unwrap();
+        assert_eq!(add(&mut accounts, CLAUDE, "Work"), Err("accountThere"));
+        assert_eq!(add(&mut accounts, "grok", "work"), Err("oneAccount"));
     }
 }

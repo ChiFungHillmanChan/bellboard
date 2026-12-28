@@ -1,4 +1,13 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// What the user typed as a folder. `~` is their home.
+pub fn typed_folder(home: &Path, typed: &str) -> PathBuf {
+    let typed = typed.trim();
+    match typed.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => home.join(rest.trim_start_matches(['/', '\\'])),
+        _ => typed.into(),
+    }
+}
 
 /// The nearest folder above `cwd` that is a git repository (or worktree), otherwise `cwd` itself.
 /// The home folder never counts as the project of something inside it.
