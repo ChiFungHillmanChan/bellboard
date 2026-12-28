@@ -808,7 +808,7 @@ function render() {
   drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason);
   $("say-text").title = withKeys($("say-text").placeholder, "say");
   renderNew();
-  if (state) drawEditor({ state, tools: state.tools, t, accountsOf, accountWords, chosenName, foldersBefore, inFull, scheduleReason, keepSchedule });
+  if (state) drawEditor({ state, tools: state.tools, t, accountsOf, accountWords, chosenName, foldersBefore, inFull, scheduleReason, scheduleFailed, keepSchedule });
   renderSettings();
   fitNew();
   // Whatever else has moved them, such as rows of the board that are gone. While this runs nobody can have scrolled.

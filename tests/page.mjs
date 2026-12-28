@@ -2601,6 +2601,77 @@ try {
     assert.deepEqual(await saved(), []);
   });
 
+  await scene("Escape again and again, or held down, never throws away what was typed for a schedule", async () => {
+    await run(`${planned} push(); ${automation}; plans(plan({ tried: true })); await till(() => at("nightly"))`);
+    const text = "say what fails and mend it";
+    const now = () => run(`return [$$("#plan")[0].open, $$("#confirm")[0].open, $$("#plan-first")[0].value]`);
+    const words = () => run(`return $$('#confirm button[value=""] span').filter((n) => n.checkVisibility() && n.textContent).map((n) => n.textContent)`);
+    for (const [title, open] of [["New schedule", `$$("#schedule-add")[0].click()`], ["Edit schedule", `press("nightly", "Edit")`]]) {
+      await run(open);
+      await editorOpen(title);
+      await fill({ first: text });
+      // Each second one closes the question again, and that is no yes. There is no click and no other key between them.
+      for (let i = 1; i <= 12; i++) {
+        await strike("Escape", 27);
+        await shows(now, [true, i % 2 === 1, text], `${title}, Escape number ${i}`);
+      }
+      const held = (more) => send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27, ...more });
+      await held({});
+      for (let i = 0; i < 12; i++) await held({ autoRepeat: true });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      assert.deepEqual([await now(), await words()], [[true, true, text], ["Keep editing"]], `${title}, held down it is one`);
+      await decide(false);
+      assert.deepEqual(await now(), [true, false, text]);
+      await strike("Escape", 27);
+      await throwsAway();
+    }
+    // Every other question still says Cancel.
+    await run(`press("nightly", "Delete")`);
+    await question('Delete "nightly"?');
+    assert.deepEqual(await words(), ["Cancel"]);
+    await decide(false);
+  });
+
+  await scene("a schedule that is refused after Escape is still there as it was typed", async () => {
+    await run(`${planned} push(); ${automation}; await till(() => $$("#schedule-add")[0]?.checkVisibility()); window.puts = [];
+      replies.schedule_put = () => new Promise((done, fails) => { puts.push({ done, fails }); }); $$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    await fill({ name: "nightly", first: "say what fails", folder: "/w/shop" });
+    const now = () => run(`return [$$("#plan")[0].open, $$("#confirm")[0].open, $$("#plan-first")[0].value, $$("#plan .error").filter((n) => n.checkVisibility()).map((n) => n.textContent)]`);
+    const asked = (count) => shows(() => run(`return puts.length`), count);
+    await saves();
+    await asked(1);
+    await strike("Escape", 27);
+    assert.deepEqual(await now(), [true, false, "say what fails", []], "it waits for the answer");
+    await run(`puts[0].fails("badFolder")`);
+    await shows(now, [true, false, "say what fails", ["Say in which folder it works."]]);
+    await strike("Escape", 27);
+    await question("Close without saving?");
+    await decide(false);
+    // When the app has saved it, it closes as the user wanted, and nothing is asked.
+    await fill({ folder: "/w/other" });
+    await saves();
+    await asked(2);
+    await run(`$$("#plan-cancel")[0].click()`);
+    assert.deepEqual(await now(), [true, false, "say what fails", []]);
+    await run(`puts[1].done({ id: 1 })`);
+    await editorGone();
+    // Whoever does not wait for the answer hears of it all the same.
+    const notice = () => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`);
+    for (const [name, says] of [["tests", "tests: Say in which folder it works."], ["", "New schedule: Say in which folder it works."]]) {
+      await run(`puts.length = 0; $$("#schedule-add")[0].click()`);
+      await editorOpen("New schedule");
+      await fill({ name, first: "say what fails", folder: "/w/shop" });
+      await saves();
+      await asked(1);
+      for (let i = 0; i < 2; i++) await strike("Escape", 27);
+      await editorGone();
+      assert.equal(await notice(), false);
+      await run(`puts[0].fails("badFolder")`);
+      await shows(notice, says);
+    }
+  });
+
   await scene("Save and Run now show that the app has not answered yet, and hold up no other schedule", async () => {
     await run(`${planned} push(); ${automation}; plans(plan({ tried: true }), plan({ name: "other", tried: true }))`);
     await shows(planNames, ["nightly", "other"]);
@@ -2625,7 +2696,7 @@ try {
     await shows(save, true);
     await run(`$$("#plan-form")[0].requestSubmit()`);
     assert.equal((await saved()).length, 1, "also with Enter there is only one");
-    await strike("Escape", 27);
+    for (let i = 0; i < 2; i++) await strike("Escape", 27); // the first one waits for the answer
     await editorGone();
     await run(`$$("#schedule-add")[0].click()`);
     await editorOpen("New schedule");

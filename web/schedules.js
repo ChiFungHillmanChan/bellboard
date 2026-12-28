@@ -21,6 +21,7 @@ let now = {}; // what is chosen: { tool, account, kind, days, phone }. The rest 
 let bad = null; // what the app has said of it last: { field, words }
 let openings = 0; // how often the dialog was opened: an answer that comes late may be about another one
 let saving = 0; // which of these the app has been asked to save, and has not answered yet
+let leaves = false; // the user wants it closed, and has said so while it was being saved
 let begun = ""; // what `filled` gave when the dialog opened
 
 const markEdge = slides($("plan-form"));
@@ -67,7 +68,11 @@ export function openEditor(schedule = null) {
 /** Closes the dialog. What was typed there is lost then, and a first message can be long, so that needs a yes. */
 async function leave() {
   const { t } = ctx;
-  if (saving !== openings && filled() !== begun && !(await confirmed({ title: t("plan.leaveH"), text: t("plan.leave"), yes: t("plan.leaveYes") }))) return;
+  if (saving === openings) {
+    // It closes by itself as soon as it is saved. The app can still refuse that, and then all that was typed is there.
+    // Whoever does not wait for the answer says it once more: see `save`.
+    if (!leaves) return void (leaves = true);
+  } else if (filled() !== begun && !(await confirmed({ title: t("plan.leaveH"), text: t("plan.leave"), yes: t("plan.leaveYes"), no: t("plan.leaveNo") }))) return;
   $("plan").close();
 }
 
@@ -127,10 +132,15 @@ $("plan-cancel").addEventListener("click", leave);
 // On the document, because nothing in the dialog has the focus after a click beside its fields.
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return; // that one belongs to the input method
-  if (!$("plan").open || document.querySelectorAll("dialog[open]").length > 1) return; // it is for the question over it
+  if (!$("plan").open) return;
   event.preventDefault();
   event.stopPropagation(); // it closes one thing, and not what is behind the dialog too
-  if (!event.repeat) leave();
+  if (event.repeat) return;
+  // A question over it is closed here too, which is no yes. When Chrome closes one by itself after another, without a click
+  // between, it closes in the end what is under it as well, and the page cannot say no to that.
+  const over = [...document.querySelectorAll("dialog[open]")].find((dialog) => dialog !== $("plan"));
+  if (over) over.close();
+  else leave();
 }, true);
 // For whatever else means the same. It is not enough: Chrome lets a page say no to this only once without a click between.
 $("plan").addEventListener("cancel", (event) => {
@@ -156,11 +166,15 @@ async function save() {
   const same = !isOther() && old ? old.account : account(); // as it was written down, also if that says nothing
   const schedule = { id: old?.id ?? 0, name: $("plan-name").value.trim(), tool: now.tool ?? "", folder: folder(), account: same, first: $("plan-first").value, phone: now.phone && can("phone"), when: says, on: Boolean(old?.on) && !isOther() };
   saving = mine;
+  leaves = false;
   drawEditor(ctx);
   const code = await ctx.keepSchedule(schedule).then(() => null, String);
   if (saving === mine) saving = 0;
-  // Whoever has closed the dialog in the meantime does not want it any more.
-  if (mine !== openings || !$("plan").open) return;
+  if (mine !== openings || !$("plan").open) {
+    // Whoever has not waited for the answer hears all the same that nothing was saved.
+    if (code !== null) ctx.scheduleFailed({ name: schedule.name || ctx.t(schedule.id ? "plan.edit" : "plan.add") }, code);
+    return;
+  }
   if (code === null) return $("plan").close();
   bad = fieldOf(code, says);
   drawEditor(ctx);

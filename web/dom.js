@@ -55,13 +55,16 @@ export function askWith(dialog, read) {
   return new Promise((done) => asking.set(dialog, () => done(read(dialog.returnValue))));
 }
 
-/** Asks before something that cannot be taken back. Answers null, or whether the box is ticked. */
-export function confirmed({ title, text, yes, check, calm = false }) {
+/** Asks before something that cannot be taken back. Answers null, or whether the box is ticked. `no`: other words for
+ *  Cancel, where those could mean two things. */
+export function confirmed({ title, text, yes, no = "", check, calm = false }) {
   const dialog = $("confirm");
   if (!settleLast(dialog)) return Promise.resolve(null);
   put($("confirm-h"), title);
   put($("confirm-text"), text);
   put($("confirm-yes"), yes);
+  put($("confirm-no"), no);
+  $("confirm-no").previousElementSibling.hidden = Boolean(no);
   $("confirm-yes").classList.toggle("danger", !calm);
   $("confirm-yes").classList.toggle("go", calm);
   $("confirm-check").hidden = !check;

@@ -183,6 +183,7 @@ export const TEXT = {
       leaveH: "不儲存便關閉？",
       leave: "你在這裏輸入和選擇的內容便會失去。",
       leaveYes: "不儲存",
+      leaveNo: "繼續編輯",
       error: {
         badName: "請輸入名稱，最多 60 個字元。",
         badTool: "請選擇 Claude Code、Codex 或 Antigravity。",
@@ -576,6 +577,7 @@ export const TEXT = {
       leaveH: "Close without saving?",
       leave: "What you have typed and chosen here is lost then.",
       leaveYes: "Don't save",
+      leaveNo: "Keep editing",
       error: {
         badName: "Give it a name of at most 60 characters.",
         badTool: "Choose a tool. It has to be Claude Code, Codex or Antigravity.",
