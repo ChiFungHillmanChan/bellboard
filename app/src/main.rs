@@ -831,7 +831,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         let _ = handle.emit("terminal-ended", id);
         hub.refresh_now();
         if let Some((_, by, tool, folder, account)) = unsent {
-            auto::unsent(&hub, by, "ended");
+            auto::unsent(&handle, by, "ended");
             auto::note(&handle, Kind::Unsent, String::new(), tool, folder.to_string_lossy().into_owned(), account, "ended");
         }
         if let Some((written, tool, folder, account)) = alone {
@@ -1389,7 +1389,7 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
                 }
             }
             let (key, name) = hub.session_in(id).map(|s| (s.key, s.name)).unzip();
-            auto::unsent(&hub, by, why);
+            auto::unsent(&app, by, why);
             auto::note(&app, Kind::Unsent, name.unwrap_or_default(), tool, folder, account, why);
             let _ = app.emit("first-unsent", Unsent { key, id, why, text: first.text });
         });
@@ -1527,11 +1527,16 @@ fn close_asked<R: Runtime>(app: &AppHandle<R>) -> bool {
     }
 }
 
+/// Whether the window is in front, so that the user sees there what is new.
+fn is_in_front<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false))
+}
+
 /// News that nobody has seen becomes a notification.
 fn tell<R: Runtime>(app: &AppHandle<R>, news: &[Event], snapshot: &Snapshot, settings: Settings) {
     let hub = app.state::<Hub>();
     let lamp = |key: &str| snapshot.groups.iter().flat_map(|g| &g.sessions).find(|s| s.key == key).map(Session::lamp);
-    let looking = app.get_webview_window("main").is_some_and(|w| w.is_focused().unwrap_or(false));
+    let looking = is_in_front(app);
     for event in news {
         let wanted = match event.kind {
             EventKind::Waiting => settings.notify != Notify::Off && lamp(&event.key) == Some(Lamp::Waiting),

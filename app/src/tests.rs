@@ -2384,6 +2384,8 @@ struct Lined {
     answers: Arc<Mutex<usize>>,
     /// So many threads of the app wait for an answer of it.
     asks: Arc<AtomicUsize>,
+    /// The notifications that the app has shown: the id and the title of each, the oldest first.
+    told: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 /// The time of a day that no calendar has: see `Lined::with`.
@@ -2440,9 +2442,12 @@ impl Lined {
         let steady = Arc::new(AtomicI64::new(0));
         let goes_on = steady.clone();
         let steady_now = Box::new(move || goes_on.load(Ordering::SeqCst));
-        start_with(&mut app, installed, auto::Around { working, meter: Box::new(meter), clock: clock_now, steady: steady_now, local, is_dir: Box::new(is_dir) }).unwrap();
+        let told = Arc::new(Mutex::new(vec![]));
+        let tells = told.clone();
+        let notify = move |id: &str, title: &str, _: &str| lock(&tells).push((id.to_string(), title.to_string()));
+        start_with(&mut app, installed, auto::Around { working, meter: Box::new(meter), clock: clock_now, steady: steady_now, local, is_dir: Box::new(is_dir), notify: Box::new(notify) }).unwrap();
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
-        Lined { place, app, window, load, clock, steady, answers, asks }
+        Lined { place, app, window, load, clock, steady, answers, asks, told }
     }
     /// The slow disk answers so many more questions, and then no more.
     fn disk(&self, answers: usize) {
@@ -3599,6 +3604,41 @@ fn a_run_whose_tool_ends_at_once_has_failed() {
     until("it is closed", || (lined.schedule(3)["open"] == false).then_some(()));
     lined.stays();
     assert_eq!((lined.ran(3), lined.log("unsent").len()), ("started".into(), 2));
+}
+
+/// A schedule is for the time when nobody looks, and the log is in Settings.
+#[test]
+fn a_run_that_did_not_happen_becomes_a_notification() {
+    let every_day = |minute: u16| json!({ "when": { "kind": "daily", "at": minute } });
+    let lined = Lined::with(TYPING_STAND_IN, &[("busy", every_day(540)), ("gone", every_day(540)), ("slow/other", every_day(545))]);
+    let told = |what: &[(u64, &str)]| until("the user is told", || (*lock(&lined.told) == what.iter().map(|(id, title)| entry(&format!("schedule:{id}"), title)).collect::<Vec<_>>()).then_some(()));
+    fs::remove_dir(lined.folder("gone")).unwrap();
+    lined.goes_on_until(at(9, 0));
+    let failed = (2, "My gone did not run");
+    told(&[failed]);
+    // Its agent works all the time, so its first message never goes out. As if it had waited for long enough.
+    until("it runs", || (lined.ran(1) == "started").then_some(()));
+    lock(&lined.hub().terminals).open.get_mut(&1).unwrap().first.as_mut().unwrap().since = Instant::now().checked_sub(FIRST_WAITS).unwrap();
+    let unsent = (1, "The first message of My busy was not sent");
+    told(&[failed, unsent]);
+
+    // What the user does themselves is no news for them.
+    lined.disk(0);
+    lined.goes_on_until(at(9, 5));
+    lined.asks(1);
+    lined.change(3, json!({ "on": false })).unwrap();
+    lined.goes_on_until(at(9, 6));
+    until("that is written down", || (lined.ran(3) == "skipped off").then_some(()));
+    lined.disk_is_back();
+    // The computer sleeps until the next day, and nobody is told once they have said that they want to hear nothing.
+    lined.end();
+    lined.set(json!({ "notify": "off" }));
+    lined.sleeps_until(at(24 + 9, 30));
+    until("both are in the log", || (lined.log("missed").len() == 2).then_some(()));
+    assert_eq!(lock(&lined.told).len(), 2);
+    lined.set(json!({ "notify": "waiting" }));
+    lined.sleeps_until(at(48 + 9, 30));
+    told(&[failed, unsent, (1, "My busy did not run"), (2, "My gone did not run")]);
 }
 
 /// Being on the phone sends the conversation to the maker of the tool. The switch is about agents that the user starts.

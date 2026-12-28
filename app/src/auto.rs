@@ -7,7 +7,7 @@
 //! And the schedules: agents that the user wants started at certain times. Each run is a new agent in a terminal here,
 //! like any other, and has to wait in the line like any other.
 
-use crate::{lock, message, now_ms, open, Hub, Terminals, What};
+use crate::{is_in_front, lock, message, now_ms, open, system, Hub, Terminals, What};
 use bellboard_core::activity::{Activity, Kind};
 use bellboard_core::clock::{self, Local};
 use bellboard_core::load::{smooth, Load, LoadMeter};
@@ -16,7 +16,7 @@ use bellboard_core::queue::{full, may_start, Held};
 use bellboard_core::schedule::{next_after, Call, How, Ran, Schedule, Schedules, Watch, FAR, GAP};
 use bellboard_core::screen;
 use bellboard_core::tools::HAS_PHONE;
-use bellboard_core::types::{Lamp, Session, Snapshot};
+use bellboard_core::types::{Lamp, Notify, Session, Snapshot};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -235,6 +235,8 @@ pub struct Around {
     pub local: fn(i64) -> Local,
     /// Whether a folder is there. It can be on a disk that takes its time, or that never answers.
     pub is_dir: Box<dyn Fn(&Path) -> bool + Send + Sync>,
+    /// Shows a notification of the system: its id, its title and its text.
+    pub notify: Box<dyn Fn(&str, &str, &str) + Send + Sync>,
 }
 
 impl Default for Around {
@@ -245,7 +247,15 @@ impl Default for Around {
         };
         let began = Instant::now();
         let steady = move || began.elapsed().as_secs() as i64;
-        Around { working: |board| board.counts.working, meter: Box::new(meter), clock: Box::new(|| now_ms() / 1000), steady: Box::new(steady), local: clock::local, is_dir: Box::new(Path::is_dir) }
+        Around {
+            working: |board| board.counts.working,
+            meter: Box::new(meter),
+            clock: Box::new(|| now_ms() / 1000),
+            steady: Box::new(steady),
+            local: clock::local,
+            is_dir: Box::new(Path::is_dir),
+            notify: Box::new(system::notify),
+        }
     }
 }
 
@@ -658,6 +668,10 @@ impl Lost {
             if there.is_none() {
                 return;
             }
+            // Whoever has switched it off or changed it knows that.
+            if why != "off" {
+                tell(app, id, &name, false);
+            }
         }
         note(app, kind, name, tool, folder, account, why);
     }
@@ -982,8 +996,22 @@ fn has_run(hub: &Hub, id: u64, new: &New, began: i64) {
 
 /// The first message of an agent was not sent. A schedule that has opened it has not done what the user wanted then,
 /// though its terminal may be there.
-pub fn unsent(hub: &Hub, by: By, why: &str) {
-    if let By::Schedule(id) = by {
-        hub.planned.ran(id, How::Failed, why);
+pub fn unsent<R: Runtime>(app: &AppHandle<R>, by: By, why: &str) {
+    let By::Schedule(id) = by else { return };
+    let hub = app.state::<Hub>();
+    hub.planned.ran(id, How::Failed, why);
+    if let Some(s) = hub.planned.get(id) {
+        tell(app, id, &s.name, true);
+    }
+}
+
+/// A run that has come to nothing becomes a notification: it was for the time when nobody looks. `name`: that of its
+/// schedule. `unsent`: its agent was opened, and did not get its first message.
+fn tell<R: Runtime>(app: &AppHandle<R>, id: u64, name: &str, unsent: bool) {
+    let hub = app.state::<Hub>();
+    let wanted = lock(&hub.settings).get().notify != Notify::Off;
+    if wanted && !is_in_front(app) {
+        let (title, text) = hub.words().not_run(name, unsent);
+        (hub.around.notify)(&format!("schedule:{id}"), &title, &text);
     }
 }

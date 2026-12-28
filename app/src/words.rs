@@ -88,6 +88,16 @@ impl Words {
         let text = if event.text.is_empty() { tool.to_string() } else { format!("{tool}: {}", event.text) };
         (title, text)
     }
+
+    /// The same for a schedule of this name that did not run, or whose agent did not get its first message (`unsent`).
+    pub fn not_run(self, name: &str, unsent: bool) -> (String, String) {
+        let title = if unsent {
+            self.pick(format!("「{name}」的第一則訊息沒有送出"), format!("The first message of {name} was not sent"))
+        } else {
+            self.pick(format!("「{name}」沒有執行"), format!("{name} did not run"))
+        };
+        (title, self.pick("原因在「設定」的「自動化」一頁。", "The reason is in Settings, under Automation."))
+    }
 }
 
 #[cfg(test)]
@@ -111,5 +121,15 @@ mod tests {
         assert_eq!(Words { zh: false }.news(&event), ("shop is waiting for you".into(), "Codex: Run rm -rf dist?".into()));
         let done = Event { kind: EventKind::Finished, name: "修正登入".into(), text: String::new(), ..event };
         assert_eq!(Words { zh: true }.news(&done), ("「修正登入」完成了".into(), "Codex".into()));
+    }
+
+    #[test]
+    fn what_a_notification_says_of_a_schedule() {
+        let text = "The reason is in Settings, under Automation.";
+        assert_eq!(Words { zh: false }.not_run("nightly", false), ("nightly did not run".into(), text.into()));
+        assert_eq!(Words { zh: false }.not_run("nightly", true), ("The first message of nightly was not sent".into(), text.into()));
+        let text = "原因在「設定」的「自動化」一頁。";
+        assert_eq!(Words { zh: true }.not_run("整理筆記", false), ("「整理筆記」沒有執行".into(), text.into()));
+        assert_eq!(Words { zh: true }.not_run("整理筆記", true), ("「整理筆記」的第一則訊息沒有送出".into(), text.into()));
     }
 }
