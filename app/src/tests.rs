@@ -2814,10 +2814,15 @@ fn a_run_waits_in_the_line_like_everyone_else() {
     lined.run(2).unwrap();
     lined.change(2, json!({ "on": false })).unwrap();
     assert_eq!((lined.ran(2), lined.waits()), ("skipped off".into(), vec![]));
+    // Nor does it start as it was before: on the phone, which sends the conversation away, or with other words.
+    for (what, value) in [("phone", json!(true)), ("phone", json!(false)), ("first", json!("go")), ("folder", json!(lined.folder("other")))] {
+        lined.run(3).unwrap();
+        lined.change(3, json!({ what: value })).unwrap();
+        assert_eq!((lined.ran(3), lined.waits()), ("skipped off".into(), vec![]), "{what}");
+    }
     lined.run(3).unwrap();
-    lined.change(3, json!({ "folder": lined.folder("other") })).unwrap();
-    assert_eq!((lined.ran(3), lined.waits()), ("skipped off".into(), vec![]));
-    lined.run(3).unwrap();
+    lined.change(3, json!({ "name": "Other" })).unwrap();
+    assert_eq!((lined.ran(3), lined.waits()), ("queued".into(), vec!["other".to_string()]), "that is still the same agent");
     call(&lined.window, "schedule_remove", json!({ "id": 3 })).unwrap();
     assert_eq!((lined.schedule(3), lined.waits()), (Value::Null, vec![]));
 

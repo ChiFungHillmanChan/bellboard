@@ -555,7 +555,7 @@ pub fn schedules(hub: State<Hub>) -> Vec<ScheduleView> {
 }
 
 /// Keeps a new schedule, or another version of one. What waits in the line for one that the user has switched off, or that
-/// is another agent now, must not start any more.
+/// would start something else now, must not start any more: the user goes by what the list says.
 #[tauri::command(async)]
 pub fn schedule_put<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, schedule: Schedule) -> Result<Schedule, &'static str> {
     if schedule.on {
@@ -565,8 +565,8 @@ pub fn schedule_put<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, schedule: Sc
     }
     let old = hub.planned.get(schedule.id);
     let new = hub.planned.with(|kept| kept.put(schedule))?;
-    let other = |old: Schedule| (old.on && !new.on) || (old.tool, old.folder, old.account) != (new.tool.clone(), new.folder.clone(), new.account.clone());
-    if old.is_some_and(other) && take_out(&app, |one| one.by == By::Schedule(new.id)).is_some() {
+    let starts = |s: &Schedule| (s.tool.clone(), s.folder.clone(), s.account.clone(), s.first.clone(), s.phone);
+    if old.is_some_and(|old| (old.on && !new.on) || starts(&old) != starts(&new)) && take_out(&app, |one| one.by == By::Schedule(new.id)).is_some() {
         hub.planned.ran(new.id, How::Skipped, "off");
     }
     Ok(new)
