@@ -660,7 +660,7 @@ impl Lost {
             let there = app.state::<Hub>().planned.with(|kept| {
                 let s = at(kept, id)?;
                 // The one that is in the way can still wait in the line, and the list goes on saying so.
-                if why != "open" || s.last.is_none_or(|ran| ran.how != How::Queued) {
+                if !matches!(why, "open" | "coming") || s.last.is_none_or(|ran| ran.how != How::Queued) {
                     kept.ran(id, Ran { at: when, how, why: why.into() });
                 }
                 Some(())

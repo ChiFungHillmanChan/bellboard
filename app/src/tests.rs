@@ -3554,6 +3554,32 @@ fn a_run_waits_in_the_line_like_everyone_else() {
     lined.end();
 }
 
+/// It is still on its way when its minute comes once more, and has its place in the line before that is written down.
+#[test]
+fn the_list_goes_on_saying_that_a_run_waits_when_its_next_minute_comes() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("busy", json!({})), ("slow/two", json!({}))]);
+    let hub = lined.hub();
+    lined.set(json!({ "mostWorking": 1 }));
+    lined.run(1).unwrap();
+    until("it works", || hub.session_in(1).filter(|s| s.lamp() == Lamp::Working));
+    lined.disk(0);
+    let clicked = lined.runs(2);
+    lined.asks(1);
+    // What becomes of the two at nine is written down one after the other. Nobody can write into the log now, so the
+    // second one has to wait.
+    let log = lock(&hub.activities);
+    lined.goes_on_until(at(9, 0));
+    until("that of the first one is written down", || (lined.ran(1) == "skipped open").then_some(()));
+    lined.disk(usize::MAX);
+    until("the other one waits in the line", || (lined.ran(2) == "queued").then_some(()));
+    drop(log);
+    assert_eq!(clicked.join().unwrap(), Ok(()));
+    until("the log has both", || (lined.log("skipped") == [entry("busy", "open"), entry("two", "coming")]).then_some(()));
+    assert_eq!((lined.ran(2), lined.waits()), ("queued".into(), vec!["two".to_string()]));
+    lined.empties_line();
+    lined.end();
+}
+
 #[test]
 fn a_run_that_does_not_do_what_the_user_wanted_has_failed() {
     let lined = Lined::with(TYPING_STAND_IN, &[("gone", json!({})), ("busy", json!({}))]);
