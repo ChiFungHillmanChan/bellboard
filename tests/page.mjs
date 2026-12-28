@@ -102,8 +102,8 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 const $$ = (what) => [...document.querySelectorAll(what)];
 let made = 0;
 replies.open_here = async () => ++made;
-/** Waits until something holds, as long as the page takes for that here. */
-const till = async (check) => { for (const end = Date.now() + ${patience}; !check(); await wait(10)) if (Date.now() > end) throw new Error("it never held: " + check); };
+/** Waits until something holds, as long as the page takes for that here. If it never does, \`now\` says how things stand. */
+const till = async (check, now = () => "") => { for (const end = Date.now() + ${patience}; !check(); await wait(10)) if (Date.now() > end) throw new Error("it never held: " + check + " " + now()); };
 /** Until two frames have gone by, and with them what the page does because of what has just happened. */
 const framed = async () => { for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); };
 /** Until the page has asked the Rust side for this, so many times. */
@@ -3870,35 +3870,75 @@ try {
     }
   });
 
+  const long = "a-long-name-of-24-letters";
+
+  await scene("what comes and goes above the terminal takes no row from it, also beside an account with a long name", async () => {
+    await run(`${accounts} madeAccounts.push({ ...madeAccounts[1], id: "claude@${long}", name: "${long}" }); openedByApp(1); window.board = (more) => push({ id: "A", terminal: 1, ...more }); board(); $$(".row .name")[0].click()`);
+    await terminalHasKeys();
+    for (const width of [560, 861, 900, 1280]) for (const lang of ["en", "zh"]) {
+      await resize(width, 420);
+      const [there, tops, over, menu, whole] = await run(`settings.lang = "${lang}"; const [line, menu] = [".side-actions", "#side-account"].map((what) => $$(what)[0]), wide = () => menu.getBoundingClientRect().width;
+        const seen = [{ status: "busy" }, { status: "idle" }, { status: "idle", meter: { used: 84000, window: 200000 } }].map((more) => {
+          board(more);
+          const all = [...line.children].filter((n) => n.checkVisibility());
+          return [all.map((n) => n.id), $$("#terms")[0].getBoundingClientRect().top, Math.max(...all.map((n) => n.getBoundingClientRect().right)) - line.getBoundingClientRect().right];
+        });
+        const now = wide(); menu.style.flex = "none"; const whole = wide(); menu.style.flex = "";
+        return [...[0, 1, 2].map((i) => seen.map((one) => one[i])), now, whole]`);
+      const what = `${width}, ${lang}`;
+      assert.deepEqual(there, [["side-account", "side-stop"], ["side-account", "side-phone", "side-stop"], ["side-meter", "side-account", "side-phone", "side-stop"]], what);
+      assert.deepEqual(tops, tops.map(() => tops[0]), `${what}: the terminal begins where it did`);
+      assert.ok(Math.max(...over) <= 0, `${what}: all have room, ${over}`);
+      assert.ok(menu >= 100, `${what}: the menu still says something, ${menu}`);
+      if (width === 1280) assert.equal(menu, whole, `${what}: where there is room it says all`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  /** In the page. `rows()` and `box()`: where the rows of the terminal are, and the place that they have. `settled(helped)`:
+   *  until there are as many as have room. With room for fewer than five it keeps five, and the last is cut: how high the place
+   *  is depends on the fonts of the computer, as what stands above it can need a second line. */
+  const itsRows = `const rows = () => [...$$(".term .xterm-rows")[0].children].map((n) => n.getBoundingClientRect()), box = () => $$("#terms")[0].getBoundingClientRect();
+    const settled = (helped) => till(() => {
+      const last = rows().at(-1).bottom;
+      return $$("#side-subs")[0].checkVisibility() === helped && last + rows()[0].height + 8 > box().bottom && (rows().length === 5 || last <= box().bottom);
+    }, () => {
+      const high = (what) => $$(what)[0].getBoundingClientRect().height;
+      return JSON.stringify({ window: innerWidth + "x" + innerHeight, lang: settings.lang, helped, line: $$("#side-subs")[0].checkVisibility(), rows: rows().length, row: rows()[0].height, first: rows()[0].top, last: rows().at(-1).bottom, top: box().top, bottom: box().bottom, head: high(".side-head"), buttons: high(".side-actions") });
+    });`;
+
   await scene("in every window the card of a full account leaves the terminal all its rows, and is in sight itself", async () => {
-    const long = "a-long-name-of-24-letters";
     await run(`${limits} madeAccounts.push({ ...madeAccounts[1], id: "claude@${long}", name: "${long}" }); openedByApp(1);
       window.board = (helped, account = "", more) => push({ id: "A", key: "claude:A", account, terminal: 1, ...more, ...(helped && { subagentTotal: 1, subagentRunning: 1, subagents: [{ id: "s", type: "Explore", description: "Find it", state: "running", lastAt: Date.now() }] }) });
       board(); $$(".row .name")[0].click()`);
     for (const [width, height] of [[560, 420], [861, 420], [900, 420], [1280, 420], [560, 480], [1280, 820]]) {
       await resize(width, height);
       for (const lang of ["en", "zh"]) for (const helped of [false, true]) {
-        const [rows, cards] = await run(`${sees} const rows = () => [...$$(".term .xterm-rows")[0].children].map((n) => n.getBoundingClientRect()), box = () => $$("#terms")[0].getBoundingClientRect();
-          const inside = () => rows().every(({ bottom }) => bottom <= box().bottom);
-          /** Where all stands that the user can aim at, and how much there is of the terminal. */
-          const places = () => ["#side-tabs", "#side-stop", "#terms", "#say-text", "#say-send"].map((what) => { const { top, bottom } = $$(what)[0].getBoundingClientRect(); return top + " " + bottom; }).join();
-          settings.lang = "${lang}"; [0, 1, 3].forEach(isFree); board(${helped});
-          await till(() => $$("#side-subs")[0].checkVisibility() === ${helped} && inside() && rows().at(-1).bottom + rows()[0].height + 8 > box().bottom);
-          const [before, many, cards] = [places(), rows().length, []];
+        const [after, cards] = await run(`${sees} ${itsRows}
+          /** Where all stands that the user can aim at, and what can be seen of every row: the box and the card can cut it. */
+          const places = () => {
+            const card = $$("#side-full")[0], end = Math.min(box().bottom, card.checkVisibility() ? card.getBoundingClientRect().top : Infinity);
+            return [...["#side-tabs", "#side-stop", "#terms", "#say-text", "#say-send"].map((what) => [what, $$(what)[0].getBoundingClientRect()]).map(([what, { top, bottom }]) => what + " " + top + "-" + bottom),
+              ...rows().map(({ top, bottom }, i) => "row " + (i + 1) + " " + top + "-" + Math.min(bottom, end))];
+          };
+          settings.lang = "${lang}"; [0, 1, 3].forEach(isFree); board(${helped}); await settled(${helped});
+          const [before, cards] = [places(), []];
+          /** What is not as it was before the card. */
+          const moved = () => { const now = places(); return [...Array(Math.max(before.length, now.length)).keys()].filter((i) => before[i] !== now[i]).map((i) => before[i] + " -> " + now[i]); };
           for (const [i, until, next] of [[0, at(0, 23, 59), null], [0, at(0, 23, 59), "work"], [0, at(1, 9), "${long}"], [3, at(3, 9), "${long}"], [3, null, ""], [3, at(9, 9), null]]) {
             [0, 1, 3].forEach(isFree); isFull(i, until, next); board(${helped}, madeAccounts[i].name);
             const [card, words] = ["#side-full", "#side-full-text"].map((what) => $$(what)[0]), buttons = [...card.querySelectorAll("button")].filter((n) => n.checkVisibility());
-            const { left, right } = words.parentElement.getBoundingClientRect(), now = [card.checkVisibility(), places() === before, inside(), buttons.length, buttons.every(sees), right - left > 140, card.scrollWidth <= card.clientWidth];
+            const { left, right } = words.parentElement.getBoundingClientRect(), now = [card.checkVisibility(), moved(), buttons.length, buttons.every(sees), right - left > 140, card.scrollWidth <= card.clientWidth];
             // While the agent asks something the card says that too, and it is never cut: its own sentence gives way.
             board(${helped}, madeAccounts[i].name, asks("t", "Bash", "npm test"));
             const said = $$("#side-full-said")[0], [top, bottom] = [said.getBoundingClientRect(), card.getBoundingClientRect()].reduce((a, b) => [a.top - b.top, b.bottom - a.bottom]);
             cards.push([...now, said.checkVisibility() && said.scrollHeight <= said.clientHeight && top >= 0 && bottom >= 0]);
           }
           board(${helped}); await framed(); await framed();
-          return [[many >= 5, rows().length === many, inside()], cards]`);
+          return [moved(), cards]`);
         const what = `${width}x${height}, ${lang}${helped ? ", with the line of the subagents" : ""}`;
-        assert.deepEqual(cards, [1, 2, 2, 2, 2, 1].map((n) => [true, true, true, n, true, true, true, true]), what);
-        assert.deepEqual(rows, [true, true, true], what);
+        assert.deepEqual(cards, [1, 2, 2, 2, 2, 1].map((n) => [true, [], n, true, true, true, true]), what);
+        assert.deepEqual(after, [], what);
       }
     }
     await send("Emulation.clearDeviceMetricsOverride");
@@ -3910,8 +3950,7 @@ try {
     for (const width of [861, 900, 1280]) for (const helped of [false, true]) for (const next of [`"work"`, "null"]) {
       await resize(width, 420);
       const asking = `asks("t${++number}", "Bash", "npm run migrate -- --everything ${number}")`;
-      await run(`isFree(0); board(${helped}); const rows = () => [...$$(".term .xterm-rows")[0].children].map((n) => n.getBoundingClientRect()), box = () => $$("#terms")[0].getBoundingClientRect().bottom;
-        await till(() => $$("#side-subs")[0].checkVisibility() === ${helped} && rows().at(-1).bottom <= box() && rows().at(-1).bottom + rows()[0].height + 8 > box());
+      await run(`${itsRows} isFree(0); board(${helped}); await settled(${helped});
         const { ask } = ${asking};
         show(0, "\\x1b[2J\\x1b[3J\\x1b[H" + [ask.text, ...Array(rows().length - 4).fill("  one more line"), "Do you want to proceed?", "❯ 1. Yes", "  2. No"].join("\\n"));
         isFull(0, at(0, 23, 59), ${next}); board(${helped}, ${asking}); await framed(); ${calm}`);
