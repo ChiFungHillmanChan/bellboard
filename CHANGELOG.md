@@ -30,7 +30,7 @@ This version also brings everything of 0.3.0, which was never published. If you 
 
 **What goes out**
 
-- Until now Bellboard made no network requests at all. It now asks GitHub about a new version, when it starts and once a day. It also asks the tools' own programs who is signed in and how much is used: Codex and Antigravity every five minutes, Claude Code at most every 30 minutes for each account, and sooner when you add an account, sign in or press "Look again". You can turn off both in Settings.
+- Until now Bellboard made no network requests at all. It now asks GitHub about a new version, when it starts and once a day. It also asks the tools' own programs who is signed in and how much is used: Codex and Antigravity every five minutes, Claude Code at most every 30 minutes for each account, and sooner when you add an account, sign in or press "Look again". You can turn off both in Settings. What Bellboard runs without a switch is listed there too, such as `claude agents --json` every 30 seconds, which finds agents that run in the background, as before.
 
 **Quieter and lighter**
 
