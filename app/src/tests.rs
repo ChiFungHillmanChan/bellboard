@@ -2058,6 +2058,25 @@ fn a_first_message_is_typed_once_more_when_the_tool_has_drawn_something_in_betwe
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
+/// A dozen points are an ordinary first message, and a tool can show all of their rows.
+#[test]
+fn a_first_message_of_many_rows_is_sent_and_taken_back_like_a_short_one() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let text = (1..=18).map(|n| format!("- point {n} of the task")).collect::<Vec<_>>().join("\n");
+    let agents = [("claude", "box"), ("codex", "box"), ("claude", "adds"), ("codex", "adds")].map(|(tool, name)| Agent::new(&window, &place, tool, name, Some(&text)));
+    for agent in &agents {
+        until("it is sent", || {
+            assert_eq!(call(&window, "activity", json!({})), Ok(json!([])), "and it showed {:#?}", shows(&hub, agent.id));
+            (agent.file("sent") == format!("{text}\n")).then_some(())
+        });
+        let again = if agent.folder.ends_with("adds") { taken_back(&text) + &typed(&text) } else { String::new() };
+        assert_eq!(agent.keys(), typed(&text) + &again + "\r");
+    }
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
 /// The text stands there unsent, and the user presses Enter, or goes on writing. Until the tool has drawn that, its screen
 /// shows the text as before. What would take the text back comes to an empty line then, and the message is sent twice.
 #[test]

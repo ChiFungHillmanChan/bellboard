@@ -8,8 +8,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// More characters than anyone types. A longer text belongs in a file.
 pub const LONGEST: usize = 20_000;
-/// The input line is this near to the last row that is not empty.
-const NEAR: usize = 14;
+/// So many rows stand below the input at most, down to the last one that is not empty.
+const NEAR: usize = 8;
 /// A tool may show a longer text than this, or one of several lines, as a short note.
 const FOLDED: usize = 200;
 /// What the tools draw before the place to type.
@@ -238,6 +238,8 @@ struct Input<'a> {
     /// The row of the screen where it begins. The border of its box is not part of it.
     start: usize,
     boxed: bool,
+    /// The first row of the screen below everything that it shows.
+    last: usize,
 }
 
 /// The input line is the first row in the lowest box, or without a box the lowest row with a mark. What
@@ -257,7 +259,7 @@ fn input(rows: &[String]) -> Option<Input<'_>> {
         return None;
     }
     own[0] = marked(own[0])?;
-    (end - start <= NEAR).then_some(Input { rows: own, start, boxed: bottom.is_some() })
+    Some(Input { rows: own, start, boxed: bottom.is_some(), last: end })
 }
 
 impl Input<'_> {
@@ -286,11 +288,12 @@ impl Input<'_> {
         self.start + self.height(empty) + usize::from(self.boxed)
     }
 
-    /// What stands in the input. Nothing when there is another mark below: that is a list which has opened
-    /// there, and it gets the keys.
+    /// What stands in the input, however high that is. Nothing when there is another mark below: that is a list
+    /// which has opened there, and it gets the keys. Nor when it is not near the end of the screen.
     fn shown(&self, empty: usize) -> Option<String> {
         let (own, below) = self.rows.split_at(self.height(empty));
-        below.iter().all(|row| marked(inside(row)).is_none()).then(|| own.join(" "))
+        let near = self.last <= self.end(empty) + NEAR;
+        (near && below.iter().all(|row| marked(inside(row)).is_none())).then(|| own.join(" "))
     }
 }
 
@@ -805,8 +808,26 @@ mod tests {
         assert!(!is(&["> hello", "", "● Hi.", "", ">"], "hello"), "it was sent already");
         assert!(!is(&["hello"], "hello") && !is(&[], "hello"), "there is no input line");
         assert!(!is(&["❯hello"], "hello") && is(&["❯\u{a0}hello"], "hello"), "a space follows the mark");
-        let far: Vec<&str> = std::iter::once("> hello").chain(["", "x"].into_iter().cycle().take(14)).collect();
-        assert!(!is(&far, "hello") && is(&far[..13], "hello"), "the input line is near the end");
+        let far: Vec<&str> = std::iter::once("> hello").chain(["", "x"].into_iter().cycle().take(10)).collect();
+        assert!(!is(&far, "hello") && is(&far[..9], "hello"), "the input line is near the end");
+    }
+
+    /// Up to some length a tool shows a text in full. Only what stands below it says how near to the end the input line is.
+    #[test]
+    fn a_text_of_many_rows_is_sent_too() {
+        for height in [12, 20, 25] {
+            for empty in [None, Some(5)] {
+                let lines: Vec<String> = (0..height).map(|n| if Some(n) == empty { String::new() } else { format!("- point {n} of the task") }).collect();
+                let (lines, text): (Vec<&str>, _) = (lines.iter().map(String::as_str).collect(), lines.join("\n"));
+                for (before, shown) in drawn(&[""]).iter().zip(drawn(&lines)) {
+                    assert_eq!(refuses(before, &text), None, "{before:#?}");
+                    assert!(typed_alone(&shown, &text) && enter_sends(before, &shown, &text), "{height} rows: {shown:#?}");
+                    assert_eq!(refuses(&shown, &text), Some("unsent"));
+                    // One row less, and one that has come below it.
+                    assert!(!typed_alone(&shown, &lines[..height - 1].join("\n")) && !enter_sends(before, &[&shown[..], &["  notes.txt".to_string()]].concat(), &text));
+                }
+            }
+        }
     }
 
     /// Each text as it is drawn by a tool with a rule above and below, by one with a whole box, and by one
