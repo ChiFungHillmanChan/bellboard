@@ -1,0 +1,50 @@
+// What the two dialogs share in which the user says what starts: the one for a new agent (app.js) and the one for a
+// schedule (schedules.js).
+import { el, put } from "./dom.js";
+import { shortPath } from "./format.js";
+import { sync } from "./sync.js";
+
+/** One of a few, as cards. `name`: of the group. `cards`: for each its value and its words. */
+export function drawCards(box, name, cards, chosen, onPick) {
+  sync(box, cards, ([value]) => value, ([value]) => {
+    const input = Object.assign(el("input"), { type: "radio", name, value });
+    input.addEventListener("change", () => onPick(value));
+    const node = el("label", "tool", input, el("span"));
+    input.addEventListener("focus", () => node.classList.toggle("focus", input.matches(":focus-visible")));
+    input.addEventListener("blur", () => node.classList.remove("focus"));
+    return node;
+  }, (node, [value, words]) => {
+    const [input, label] = node.children;
+    input.checked = value === chosen;
+    node.classList.toggle("chosen", input.checked);
+    put(label, words);
+  });
+}
+
+/** What there is to choose from in a menu: for each its value and its words. */
+export function drawOptions(select, options, chosen) {
+  sync(select, options, ([value]) => String(value), ([value]) => Object.assign(el("option"), { value }), (node, [, words]) => put(node, words));
+  select.value = String(chosen);
+}
+
+/** Folders from before. A click puts one into the field. */
+export function drawFolders(box, folders, home, onPick) {
+  sync(box, folders, (folder) => folder, (folder) => {
+    const node = Object.assign(el("button"), { type: "button", title: folder });
+    node.addEventListener("click", () => onPick(folder));
+    return node;
+  }, (node, folder) => put(node, shortPath(folder, home)));
+}
+
+/** The upper part of such a dialog slides where the window is low. A line says then that it goes on behind the foot. The
+ *  answer draws that line: it has to be right as soon as the dialog has been drawn. */
+export function slides(form) {
+  const upper = form.firstElementChild;
+  const mark = () => form.classList.toggle("slides", upper.scrollHeight > upper.clientHeight);
+  new ResizeObserver(() => {
+    mark();
+    // It has less room now, or more. Whoever types there goes on seeing it.
+    if (upper.contains(document.activeElement)) document.activeElement.scrollIntoView({ block: "nearest" });
+  }).observe(upper);
+  return mark;
+}

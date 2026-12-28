@@ -30,6 +30,21 @@ export function clock(ms) {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
+/** Minutes after midnight, as a time of day. */
+export const timeOfDay = (minutes) => [Math.floor(minutes / 60), minutes % 60].map((n) => String(n).padStart(2, "0")).join(":");
+
+/** The same the other way round, or null when it is none, as in a field that is not filled in. */
+export function minutesOf(text) {
+  const found = /^(\d\d):(\d\d)/.exec(text);
+  return found && Number(found[1]) * 60 + Number(found[2]);
+}
+
+/** The beginning of a text, on one line. The same rule as `beginning` in app/src/auto.rs. */
+export function beginning(text) {
+  const all = [...text.trim().replace(/\s+/g, " ")];
+  return all.length > 120 ? `${all.slice(0, 119).join("")}…` : all.join("");
+}
+
 const inside = (path, folder) => folder !== "" && (path.startsWith(`${folder}/`) || path.startsWith(`${folder}\\`));
 
 export function shortPath(path, home) {

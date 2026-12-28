@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clock, daysAgo, duration, freshness, lampOf, matches, memory, menuOf, promptHas, recapOf, screenHas, shortPath, withoutFolder } from "../../web/format.js";
+import { beginning, clock, daysAgo, duration, freshness, lampOf, matches, memory, menuOf, minutesOf, promptHas, recapOf, screenHas, shortPath, timeOfDay, withoutFolder } from "../../web/format.js";
 
 test("lampOf follows the same rule as the counts in core/src/monitor.rs", () => {
   const l = (status, pid = 1) => lampOf({ status, pid });
@@ -125,6 +125,17 @@ test("a recap has the last word of each agent, without those that wait", () => {
   const events = [e(1, "a", "finished"), e(5, "a", "finished"), e(6, "b", "waiting"), e(7, "c", "finished"), e(8, "a", "ended"), e(9, "c", "waiting")];
   assert.deepEqual(recapOf(events, 5), [e(8, "a", "ended")]);
   assert.deepEqual(recapOf(events, 100), []);
+});
+
+test("a time of day is minutes after midnight, and back", () => {
+  for (const [minutes, text] of [[0, "00:00"], [540, "09:00"], [545, "09:05"], [1439, "23:59"]]) assert.deepEqual([timeOfDay(minutes), minutesOf(text)], [text, minutes]);
+  assert.deepEqual(["", "9", "09:00:30"].map(minutesOf), [null, null, 540], "a field that is not filled in has none, and a browser can give the seconds too");
+});
+
+test("a long text is known by how it begins", () => {
+  assert.equal(beginning("  go on\n\n with   the tests "), "go on with the tests");
+  assert.equal(beginning("字".repeat(120)), "字".repeat(120));
+  assert.equal(beginning("👍".repeat(121)), `${"👍".repeat(119)}…`, "no character is cut in two");
 });
 
 test("days are counted by the calendar, not by 24 hours", () => {

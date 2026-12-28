@@ -3,6 +3,7 @@ import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
 import { $, askWith, button, confirmed, createMeter, el, put, putMeter, settleLast } from "./dom.js";
 import { daysAgo, duration, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
+import { drawCards, drawFolders, drawOptions, slides } from "./form.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { keysOf, shortcut } from "./keys.js";
 import { closeSettings, drawSettings, openSettings, settingsOpen } from "./settings.js";
@@ -886,15 +887,12 @@ try {
   recent = JSON.parse(localStorage.getItem("folders")) ?? [];
 } catch {}
 
-function createTool(tool) {
-  const input = el("input");
-  Object.assign(input, { type: "radio", name: "tool", value: tool.id });
-  input.addEventListener("change", () => { chosen = tool.id; account = chosenName(chosen); put($("new-error"), ""); renderNew(); });
-  const node = el("label", "tool", input, el("span"));
-  input.addEventListener("focus", () => node.classList.toggle("focus", input.matches(":focus-visible")));
-  input.addEventListener("blur", () => node.classList.remove("focus"));
-  return node;
-}
+/** Of an account in a menu: its name, and whose it is. */
+const accountWords = (a) => (a.email ? `${accountName(a)} (${a.email})` : accountName(a));
+/** Where agents have worked before, without the home folder: that is nobody's project. */
+const foldersBefore = () => [...new Set([...recent, ...state.groups.map((g) => g.root)])].filter((f) => f && f !== state.home).slice(0, 6);
+/** The folder that somebody has typed, in full. */
+const inFull = (typed) => (typed.startsWith("~") ? state.home + typed.slice(1) : typed);
 
 /** Only a terminal of this window can be typed to, and only once its tool says that it waits. */
 const hasFirst = () => can(chosen, "full") && !$("outside").checked;
@@ -904,16 +902,10 @@ const goesOutside = () => $("outside").checked && chosen !== SHELL;
 function renderNew() {
   if (!$("new").open || !state) return;
   put($("new-h"), t(chosen === SHELL ? "newTerminal" : "newAgent"));
-  sync($("tools"), state.tools.filter((tool) => tool.installed), (tool) => tool.id, createTool, (node, tool) => {
-    const [input, name] = node.children;
-    input.checked = tool.id === chosen;
-    node.classList.toggle("chosen", input.checked);
-    put(name, toolName(tool.id));
-  });
+  drawCards($("tools"), "tool", state.tools.filter((tool) => tool.installed).map(({ id }) => [id, toolName(id)]), chosen, (id) => { chosen = id; account = chosenName(chosen); put($("new-error"), ""); renderNew(); });
   const accounts = accountsOf(chosen);
   $("account-row").hidden = !can(chosen, "accounts") || !accounts.length;
-  sync($("account"), [...accounts, { id: ANOTHER, name: ANOTHER }], (a) => a.id, (a) => { const o = el("option"); o.value = a.name; return o; }, (o, a) => put(o, a.name === ANOTHER ? t("accounts.add") : a.email ? `${accountName(a)} (${a.email})` : accountName(a)));
-  $("account").value = account;
+  drawOptions($("account"), [...accounts.map((a) => [a.name, accountWords(a)]), [ANOTHER, t("accounts.add")]], account);
   $("account-name").hidden = account !== ANOTHER;
   put($("account-hint"), account === ANOTHER ? t("accounts.addHint", `~/.${chosen}-${$("account-name").value.trim() || "work"}`) : "");
   $("first-row").hidden = !hasFirst();
@@ -932,24 +924,10 @@ function renderNew() {
   for (const id of ["held-why", "held-anyway", "held-wait"]) $(id).hidden = held === null;
   put($("held-why"), held ? heldWords(held) : "");
   $("launch-hint").hidden = held !== null; // the question has its place
-  const folders = [...new Set([...recent, ...state.groups.map((g) => g.root)])].filter((f) => f && f !== state.home).slice(0, 6);
-  sync($("folders"), folders, (folder) => folder, (folder) => {
-    const button = el("button");
-    button.type = "button";
-    button.title = folder;
-    button.addEventListener("click", () => { $("folder").value = shortPath(folder, state.home); put($("new-error"), ""); unhold(); });
-    return button;
-  }, (button, folder) => put(button, shortPath(folder, state.home)));
+  drawFolders($("folders"), foldersBefore(), state.home, (folder) => { $("folder").value = shortPath(folder, state.home); put($("new-error"), ""); unhold(); });
   markEdge();
 }
-
-/** Where the upper part of the dialog slides, a line says that it goes on behind the foot. */
-const markEdge = () => $("new-form").classList.toggle("slides", $("new-what").scrollHeight > $("new-what").clientHeight);
-new ResizeObserver(() => {
-  markEdge();
-  // It has less room now, or more. Whoever types there goes on seeing it.
-  if ($("new-what").contains(document.activeElement)) document.activeElement.scrollIntoView({ block: "nearest" });
-}).observe($("new-what"));
+const markEdge = slides($("new-form"));
 
 let hadKeys = document.body; // what had the keys last behind the dialogs, also when it has gone since, as an answered card has
 document.addEventListener("focusin", ({ target }) => { if (!target.closest("dialog")) hadKeys = target; });
@@ -1036,7 +1014,7 @@ async function start(line = null) {
   $("new-start").disabled = true;
   let undo = () => {};
   try {
-    const folder = typed.startsWith("~") ? state.home + typed.slice(1) : typed;
+    const folder = inFull(typed);
     const own = can(chosen, "accounts");
     // From now on it is there, also if the rest fails: the tool asks the user to sign in to it.
     if (own && account === ANOTHER) account = await invoke("add_account", { tool: chosen, name: $("account-name").value });
