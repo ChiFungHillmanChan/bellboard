@@ -103,7 +103,10 @@ function drawRules(node, used) {
   put(more.firstChild, t("accounts.addRule"));
   more.hidden = !used.some(several);
   rows.hidden = !rules.length;
-  keepPlace(rows, () => (more.hidden ? Object.assign(title, { tabIndex: -1 }) : more.firstChild), () => sync(rows, rules, ({ tool, folder }) => `${tool}:${folder}`, (rule) => row({ control: inList("btn", (event) => { if (event.detail < 2 && ctx.isMeant()) ctx.removeRule(rule); }) }), (line, rule) => {
+  const keyOf = ({ tool, folder }) => `${tool}:${folder}`;
+  // Another account can have taken the place of the first one since the line was made.
+  const now = (rule) => ctx.state.rules.find((one) => keyOf(one) === keyOf(rule)) ?? rule;
+  keepPlace(rows, () => (more.hidden ? Object.assign(title, { tabIndex: -1 }) : more.firstChild), () => sync(rows, rules, keyOf, (rule) => row({ control: inList("btn", (event) => { if (event.detail < 2 && ctx.isMeant()) ctx.removeRule(now(rule)); }) }), (line, rule) => {
     const folder = shortPath(rule.folder, home);
     line.update({ label: folder, facts: t("accounts.rule", whole(rule)) });
     put(line.control, t("remove"));

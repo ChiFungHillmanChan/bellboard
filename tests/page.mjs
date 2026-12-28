@@ -3444,6 +3444,19 @@ try {
     await shows(async () => [(await part()).length, await run(`return $$("#rule-add")[0].checkVisibility()`)], [2, false]);
   });
 
+  await scene("the question before a rule is removed names the account that the rule has by now", async () => {
+    await run(`${limits} madeRules = [rule("/w/shop", "work")]; push({ id: "A" }); ${inAccounts}`);
+    const says = () => run(`return $$("#account-rules .pref .small").map((n) => n.textContent)`);
+    await shows(says, ["In this folder and below, new agents use Claude Code · work."]);
+    // Another one takes its place. The line in the list stays the same one.
+    await run(`madeRules = [rule("/w/shop", "")]; push({ id: "A" })`);
+    await shows(says, ["In this folder and below, new agents use Claude Code · usual account."]);
+    await run(`$$("#account-rules .pref button")[0].click()`);
+    const [text] = await question("Remove the rule for /w/shop?");
+    assert.match(text, /^New agents there use Claude Code · usual account now\./);
+    await decide(false);
+  });
+
   /** What the app says of a folder: the rules here are for /h/shop and all below it. `~` and `..` are for the app to read. */
   const ruled = `${limits} window.under = ["~/shop", "~/shop/web", "~/x/../shop", "/h/shop"]; madeRules = [rule("/h/shop", "work")];
     replies.rule_for = async ({ tool, folder }) => (tool === "claude" && under.includes(folder) ? madeRules[0] : null);`;
