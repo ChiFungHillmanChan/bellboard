@@ -40,7 +40,9 @@ const toolName = (id) => (id === SHELL ? t("terminal") : state?.tools.find((tool
 const sessions = () => state?.groups.flatMap((g) => g.sessions) ?? [];
 /** The tool, and the account. The usual one is named only where there is another. `null`: it is not decided yet, as for a
  *  schedule without one, or there is none. */
-const toolOf = (one) => toolName(one.tool) + accountOf(one);
+const toolOf = (one) => programOf(one) + accountOf(one);
+/** Beside a terminal a row has no room for a tag more, so what can only be read here says so in the name of its tool. */
+const programOf = (one) => (isInApp(one) ? t("inApp") : toolName(one.tool));
 const accountOf = ({ tool, account = "" }, usual = "accounts.usual") => (account || (account === "" && accountsOf(tool).length > 1) ? ` · ${account || t(usual)}` : "");
 /** Where there is little room beside the name of an account. */
 const shortTool = (id) => toolName(id).replace("Claude Code", "Claude");
@@ -48,7 +50,7 @@ const shortTool = (id) => toolName(id).replace("Claude Code", "Claude");
  *  word there, and the tool gives way before the account. */
 function putTool({ tag, tool, account }, one) {
   const its = accountOf(one, "accounts.usualShort");
-  put(tool, its ? shortTool(one.tool) : toolName(one.tool));
+  put(tool, its && !isInApp(one) ? shortTool(one.tool) : programOf(one));
   put(account, its);
   if (tag.title !== toolOf(one)) tag.title = toolOf(one);
 }
@@ -502,8 +504,8 @@ function updateRow(row, s) {
   put(p.name, nameOf(s));
   p.name.title = s.cwd;
   putTool(p.tool, s);
-  p.kind.hidden = s.kind !== "background" && !isInApp(s);
-  put(p.kind, t(isInApp(s) ? "inApp" : "background"));
+  p.kind.hidden = s.kind !== "background";
+  put(p.kind, t("background"));
   const state = t(`state.${s.status === "shell" ? "shell" : lamp}`);
   put(p.status, s.since && ["waiting", "working", "idle"].includes(lamp) ? `${state} · ${span(now - s.since)}` : state);
   put(p.age, s.startedAt ? t(lamp === "stalled" ? "startedAgo" : "openFor", span(now - s.startedAt)) : "");
