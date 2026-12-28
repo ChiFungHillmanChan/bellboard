@@ -14,7 +14,7 @@ const NEAR: usize = 8;
 const FOLDED: usize = 200;
 /// What the tools draw before the place to type.
 const MARKS: [char; 5] = ['>', '❯', '›', '»', '▌'];
-/// The sides of a box around it, and what the borders of a box with sides begin with.
+/// The sides of a box around it, and what the borders of a box with sides begin with: always the top, and then its bottom.
 const SIDES: [char; 4] = ['│', '┃', '║', '|'];
 const CORNERS: [char; 8] = ['╭', '╰', '┌', '└', '┏', '┗', '╔', '╚'];
 /// How the tools begin the note that stands for a longer text.
@@ -164,6 +164,13 @@ impl Screen {
         let ((row, col), (rows, cols)) = (screen.cursor_position(), screen.size());
         ((row + 1).min(rows.get()), (col + 1).min(cols.get()))
     }
+
+    /// Whether the place to type is certain, for a tool that does not say when it asks something. While it asks, the lowest
+    /// row with a mark can be a message that was sent before. So only a box counts, or the row in which the cursor is seen.
+    pub fn has_certain_line(&self) -> bool {
+        let seen = !self.lost && !self.terminal.screen().hide_cursor();
+        is_certain(&self.rows(), seen.then(|| usize::from(self.cursor().0 - 1)))
+    }
 }
 
 /// No smaller than a terminal gets from `Pty::resize`. In a single column a wide character stops `vt100`.
@@ -200,6 +207,24 @@ pub fn enter_sends(before: &[String], rows: &[String], text: &str) -> bool {
     let outside = rows[..above].iter().chain(rows.iter().skip(below)).map(|row| plain(row));
     // Tools take a hint away when something is typed, and the rest of its row stays.
     outside.filter(|row| !row.is_empty()).all(|row| before.iter().any(|old| old.starts_with(&row) || old.ends_with(&row)))
+}
+
+/// See `Screen::has_certain_line`. `cursor`: the row in which it is seen, counted from 0. A box has its own top and
+/// bottom, and is the last one on the screen: a question can have a box too. Two rules can also stand around something
+/// that was said before, but then an empty row follows it.
+fn is_certain(rows: &[String], cursor: Option<usize>) -> bool {
+    let Some(input) = input(rows) else { return false };
+    let bottom = input.start + input.rows.len();
+    let corner = |row: usize| CORNERS.iter().position(|corner| rows[row].starts_with(*corner));
+    let is_box = || {
+        let whole = match (corner(input.start - 1), corner(bottom)) {
+            (None, None) => !input.rows[1..].iter().any(|row| is_empty(row)),
+            (Some(top), Some(bottom)) => top % 2 == 0 && bottom == top + 1,
+            _ => false,
+        };
+        whole && !rows[bottom + 1..].iter().any(|row| is_border(row))
+    };
+    cursor == Some(input.start) || input.boxed && input.start > 0 && is_box()
 }
 
 /// Why nothing may be typed on this screen, if so. `unsent`: the text stands there already, from an
@@ -828,6 +853,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Of most tools the app cannot know whether they ask something now. A message that was sent before has the same mark as
+    /// the input line, and is the lowest row with one when the question has none.
+    #[test]
+    fn an_input_line_is_certain_in_a_box_or_where_the_cursor_is() {
+        let certain = |shown: &[&str], cursor| is_certain(&screen(shown), cursor);
+        let list = ["> fix it", "", "I will run this:", "  rm -r build", "", "Allow?", "  1. Yes", "  2. No"];
+        let below = ["> fix it", "", "Edited a.ts", "", "Run the tests? (y/n)"];
+        let boxed = [" > fix it", "", "╭────────────────╮", "│ Allow?         │", "│ ● 1. Yes       │", "│   2. No        │", "╰────────────────╯"];
+        let after_a_box = [&["╭───────╮", "│ Hello │", "╰───────╯"][..], &boxed].concat();
+        let after_a_rule = [&["────"][..], &below[..4], &["────", "Run the tests? (y/n)"]].concat();
+        let own_box = ["╭──────────╮", "│ > fix it │", "╰──────────╯", "╭──────────╮", "│ Allow?   │", "╰──────────╯"];
+        for question in [&below[..], &list, &boxed, &after_a_box[..], &after_a_rule[..], &own_box, CLAUDE_TRUST, ANTIGRAVITY_TRUST] {
+            assert_ne!(refuses(&screen(question), "hello"), Some("asking"), "nothing on it says that it is a question: {question:#?}");
+            for cursor in [None, Some(question.len() - 1), Some(29)] {
+                assert!(!certain(question, cursor), "{cursor:?}: {question:#?}");
+            }
+        }
+        for shown in drawn(&["a draft"]).iter().zip([true, true, false]) {
+            assert_eq!(is_certain(shown.0, None), shown.1, "a box is enough: {:#?}", shown.0);
+        }
+        for (shown, at) in [(CODEX_EMPTY, 26), (CODEX_TYPED, 26), (&["> hello", "", "● Hi.", "", ">", "", "  ? for help"], 4)] {
+            assert_eq!([None, Some(at), Some(at + 1), Some(0)].map(|cursor| certain(shown, cursor)), [false, true, false, false], "{shown:#?}");
+        }
+        for shown in [CLAUDE_EMPTY, ANTIGRAVITY_EMPTY, ANTIGRAVITY_TYPED, &["────", ">", "────"]] {
+            assert!(certain(shown, None), "{shown:#?}");
+        }
+        assert!(!certain(&["  Settings", "", "  Theme   dark"], Some(2)) && !certain(&[], Some(0)), "there is no input line");
+    }
+
+    #[test]
+    fn a_cursor_that_nobody_sees_makes_no_line_certain() {
+        let mut screen = Screen::new(40, 6);
+        let mut certain_after = |written: &str| {
+            screen.feed(written.as_bytes());
+            screen.has_certain_line()
+        };
+        assert!(certain_after("> before\r\n\r\n> "), "it stands in the input line");
+        assert!(!certain_after("\x1b[?25l"), "it is hidden");
+        assert!(certain_after("\x1b[?25h"));
+        assert!(!certain_after("\r\n\r\nRun the tests? "), "it stands somewhere else");
+        assert!(certain_after("\x1b[3;3H"));
+        screen.lose();
+        assert!(!screen.has_certain_line(), "nobody knows what is there");
     }
 
     /// Each text as it is drawn by a tool with a rule above and below, by one with a whole box, and by one

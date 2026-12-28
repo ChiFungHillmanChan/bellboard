@@ -1282,12 +1282,21 @@ fn say_to(hub: &Hub, id: u32, text: &str, first: Option<&mut u8>) -> Result<(), 
         if by_itself && hub.ends(open) {
             return Err("ending");
         }
-        let works = works || lock(&open.terminal.listening).says().is_some_and(|says| says.state == Said::Working);
-        let (look, before) = (Instant::now(), open.shows());
+        let says = lock(&open.terminal.listening).says();
+        let works = works || says.as_ref().is_some_and(|says| says.state == Said::Working);
+        let look = Instant::now();
+        let (before, certain) = {
+            let written = lock(&open.written);
+            (written.screen.rows(), written.screen.has_certain_line())
+        };
         // Also when the same text stands there. Typed once more it would be there twice, and until the
         // tool has drawn that, its screen would look right.
         if let Some(why) = screen::refuses(&before, &text) {
             return Err(why);
+        }
+        // Whether this tool asks something, nobody has said: see `asks`. Claude Code writes it into a file.
+        if says.is_none() && open.tool != CLAUDE && !certain {
+            return Err("noLine");
         }
         let keys = screen::keys(&text, lock(&open.terminal.listening).pastes())?;
         open.pty.write(&keys).map_err(|_| "gone")?;

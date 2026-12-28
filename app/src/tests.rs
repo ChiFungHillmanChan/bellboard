@@ -63,7 +63,7 @@ while read -r word; do echo "<$word>"; done
 "#;
 
 /// Draws an input line and says back what is typed after its mark, as Claude Code or as Codex: only the
-/// first has a box around it, and each says in its own way what it is doing. The name of its folder
+/// first has a box around it, and each says in its own way what it is doing. As Crush it says nothing. The name of its folder
 /// decides what else it does. In that folder it keeps every key that it reads, and every line that was
 /// sent to it, without a space at its end. While a list of its own is open, Enter sends nothing.
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
@@ -74,6 +74,7 @@ case "$PWD" in */stays/*) trap '' HUP TERM ;; esac # it does not end when it is 
 says() {
 	case "$0" in
 	*codex) printf '\033]7501;state=%s:app=codex\033\\' "$1" ;;
+	*crush) ;;
 	*) case "$1" in working) status=busy ;; blocked) status=waiting ;; *) status=idle ;; esac
 		echo "{\"pid\":$$,\"sessionId\":\"s$$\",\"cwd\":\"$PWD\",\"status\":\"$status\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json" ;;
 	esac
@@ -89,11 +90,12 @@ draw() {
 	[ -n "$late" ] && printf '  a word from a plugin\r\n\r\n'
 	[ -n "$above" ] && printf '  %s\r\n\r\n' "$above"
 	case "$0" in
-	*codex) printf '\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line" ;;
+	*codex | *crush) printf '\033[1m> \033[0m%s\r\n\r\n  ? for help' "$line" ;;
 	*) printf '────────\r\n\033[1m> \033[0m%s\r\n────────\r\n  ? for help' "$line" ;;
 	esac
 	[ "$late" = 1 ] && printf '\r\n  a line of its status'
 	[ -n "$below" ] && printf '\r\n  %s' "$below"
+	case "$PWD" in */cursor) printf '\033[3;%sH' $((3 + ${#line})) ;; esac # it stands behind the text
 }
 greet() { draw; says idle; sleep 0.3; late=1; draw; } # two rows come by themselves after the first prompt
 redraw() { # never in the trap itself: the shell can run that inside of $(...), and then the text has the drawing in it
@@ -119,6 +121,7 @@ case "$PWD" in
 	[ -n "$line" ] && printf '\033[%s;1H\033[2m>\033[0m' "$row"
 	printf '\033[%s;%sH' "$row" $((3 + ${#line})); says idle ;;
 */asks) ask; says blocked ;;
+*/question) printf '\033[2J\033[H> before\r\n\r\nRun the tests? (y/n) '; says idle ;;
 */greets) printf '\033[?2004h'; greet ;;
 */trusts) printf '\033[?2004h'; draw; says idle; sleep 0.3; ask; says blocked; file go; greet ;;
 */spins) polls=1; stty min 0 time 1; printf '\033[?2004h'; draw; says idle ;; # it never stops writing: see below
@@ -2073,6 +2076,29 @@ fn a_first_message_of_many_rows_is_sent_and_taken_back_like_a_short_one() {
         let again = if agent.folder.ends_with("adds") { taken_back(&text) + &typed(&text) } else { String::new() };
         assert_eq!(agent.keys(), typed(&text) + &again + "\r");
     }
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// Of most tools the app hears nothing, and such a one can ask something while it shows no input line. The lowest row with a
+/// mark is a message from before then, and without a paste in one piece every character of a text is a key.
+#[test]
+fn a_tool_that_says_nothing_gets_a_text_only_where_its_input_line_is_certain() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    fs::copy(place.base.join("bin/codex"), place.base.join("bin/crush")).unwrap();
+    let [cursor, elsewhere, question] = ["cursor", "box", "question"].map(|name| Agent::new(&window, &place, "crush", name, None));
+    let keys = [&cursor, &elsewhere, &question].map(|agent| agent.key(Lamp::Open));
+    until("they are drawn", || [&cursor, &elsewhere, &question].iter().all(|agent| shows(&hub, agent.id)[0] == "> before").then_some(()));
+    assert_eq!(cursor.say(&keys[0], "hello"), Ok(Value::Null));
+    until("it is sent", || (cursor.file("sent") == "hello\n").then_some(()));
+    for (agent, key) in [(&elsewhere, &keys[1]), (&question, &keys[2])] {
+        assert_eq!(agent.say(key, "yes"), Err(json!("noLine")));
+        assert_eq!(agent.keys(), "", "{:?}: no key reaches it", agent.folder);
+    }
+    // One that says what it does is asked by its own word, as before: see the other tests.
+    let says = Agent::new(&window, &place, "codex", "box", None);
+    assert_eq!(says.say(&says.key(Lamp::Idle), "hello"), Ok(Value::Null));
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
