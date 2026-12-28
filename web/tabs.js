@@ -50,7 +50,8 @@ export function drawTabs(root, sessions, chosen, { onPick, onClose, t }) {
     close.hidden = state !== "ended";
     close.title = t("tabs.close", name);
     close.setAttribute("aria-label", close.title);
-    close.onclick = (event) => onClose(id, event.detail === 0);
+    // The next one can be under the pointer by the second half of a double click.
+    close.onclick = (event) => { if (event.detail < 2) onClose(id, event.detail === 0); };
   });
   rove(root);
   if (root.dataset.chosen !== String(chosen)) reveal(root);

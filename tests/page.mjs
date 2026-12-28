@@ -5818,6 +5818,23 @@ try {
     assert.deepEqual((await called("terminal_close")).map((c) => c.id), [4, 5, 2]);
   });
 
+  await scene("a double click on the cross of a terminal that has ended closes that one, and not the next one too", async () => {
+    await run(`for (const id of [1, 2, 3]) openedByApp(id); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }, { id: "C", terminal: 3 })`);
+    await choose(0);
+    await run(`for (const id of [1, 2, 3]) on["terminal-ended"]({ payload: id }); push()`);
+    await isTabs([["A", "ended", true], ["B", "ended", false], ["C", "ended", false]]);
+    const cross = "#side-tabs [role=tab] + button";
+    const at = await middle(cross);
+    await clickAt(at);
+    await isTabs([["B", "ended", true], ["C", "ended", false]]);
+    await until(async () => assert.ok(await run(`return document.elementFromPoint(${at}) === $$("${cross}")[0]`), "the next cross is under the pointer"));
+    await clickAt(at, 2);
+    await isTabs([["B", "ended", true], ["C", "ended", false]]);
+    assert.deepEqual(await called("terminal_close"), [{ id: 1 }], "its last words are still there");
+    await clickAt(at);
+    await isTabs([["C", "ended", true]]);
+  });
+
   await scene("many terminals are one line that slides, and the one on the screen is in sight", async () => {
     await run(`openedByApp(1); window.many = (n, waits) => push(...Array.from({ length: n }, (_, i) => ({ id: "agent number " + (i + 1), terminal: i + 1, status: i + 1 === waits ? "waiting" : "idle" }))); many(1)`);
     await choose(0);
