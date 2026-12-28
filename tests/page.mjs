@@ -3438,7 +3438,36 @@ try {
     await shows(said, ["未能讀取帳戶和規則的記錄。在可以讀取之前，這裏不會作任何改變，規則也不會生效。"]);
     // A choice in the icon's menu is refused too. That has no room for a reason, so the app asks for this section and says it.
     await run(`settings.lang = "en"; push({ id: "A" }); $$("#settings-done")[0].click(); ${inAccounts}; on.refused({ payload: "accountsUnread" })`);
-    await shows(async () => [await run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), (await said()).length], [refused, 1]);
+    const notice = () => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`);
+    await shows(async () => [await notice(), (await said()).length], [refused, 1]);
+    // Once they can be read, nothing says any more that they could not, whether it was refused in the menu or here.
+    const known = `unread = false; push({ id: "A" }); await framed()`;
+    await run(known);
+    assert.deepEqual([await notice(), await said()], [false, []]);
+    await run(`unread = true; push({ id: "A" }); $$(".account input")[1].click()`);
+    await shows(notice, refused);
+    await run(known);
+    assert.equal(await notice(), false);
+  });
+
+  await scene("why a choice in the icon's menu was refused is said until it is over, and never on the board", async () => {
+    await run(`${limits} push({ id: "A" })`);
+    const notice = () => run(`await framed(); return [$$("#notice")[0].checkVisibility() ? $$("#notice")[0].textContent : "", $$("#settings")[0].checkVisibility()]`);
+    for (const [why, words] of [
+      ["accountsUnread", "The accounts and the rules for folders could not be read, so nothing was done. Please try again in a moment."],
+      ["noAccount", "The folder of this account was not found."],
+      ["failed", "That did not work. Please try again."],
+    ]) for (const [then, does, inSettings] of [
+      ["a choice there has worked", `on.refused({ payload: null })`, true],
+      ["the user does something else in Settings", `$$(".account input")[1].click()`, true],
+      ["the user goes back to the board", `$$("#settings-done")[0].click()`, false],
+    ]) {
+      // As the app does it: the accounts come up, and then the reason.
+      await run(`${inAccounts}; on.refused({ payload: "${why}" }); push({ id: "A" }); push({ id: "A" })`);
+      assert.deepEqual(await notice(), [words, true], why);
+      await run(does);
+      await shows(notice, ["", inSettings], `${why}: ${then}`);
+    }
   });
 
   await scene("a conversation from before goes on only once it is known with which account, and the page says why not", async () => {
@@ -3448,9 +3477,15 @@ try {
     const seen = () => run(`return [$$("#side-name")[0].textContent, $$("#side-tool")[0].textContent, $$("#side-error")[0].textContent, $$("#side-here")[0].checkVisibility()]`);
     const why = "The accounts and the rules for folders could not be read, so nothing was done. Please try again in a moment.";
     await shows(seen, ["an old one", "Claude Code · usual account", why, true], "where the user has clicked, and they can try it again");
-    // The list was made while nobody knew more. Once that is known it is made again, without a click.
-    await run(`its = { account: "work" }; unread = false; push()`);
-    await shows(async () => (await seen())[1], "Claude Code · work");
+    // The list was made while nobody knew more. Once that is known it is made again, without a click. A hidden page draws
+    // nothing of that before it is seen again.
+    const before = (await called("past")).length;
+    await run(`window.changes = 0; new MutationObserver((all) => { changes += all.length; }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+      look = { visible: false, front: false }; beat(); for (let i = 0; i < 50 && (!i || changes); i++) { changes = 0; await framed(); }
+      its = { account: "work" }; unread = false; push(); await asked("past", ${before + 1}); await wait(300)`);
+    assert.equal(await run(`return changes`), 0, "nobody looks");
+    await run(`look = {}; beat()`);
+    await shows(seen, ["an old one", "Claude Code · work", "", true], "and nothing asks the user to wait any more");
     const times = (await called("past")).length;
     await run(`push(); push()`);
     assert.equal((await called("past")).length, times, "and only then");
@@ -3680,32 +3715,48 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
-  await scene("a key that was meant for the card of a full account does nothing to what has the keys after it", async () => {
+  /** An agent whose account is full, in its terminal, which has the keys, and what a user does there without a mouse. */
+  const besideCard = async () => {
     await run(`${limits} window.board = (more) => push({ id: "A", terminal: 1, ...more }); window.anew = () => { isFree(0); board(); isFull(0, at(0, 23, 59), "work"); board(); }; openedByApp(1); anew(); $$(".row .name")[0].click()`);
     await terminalHasKeys();
     /** A finger that is a little slow: the key repeats before it goes up. */
     const strikes = async (key, windowsVirtualKeyCode, text) => { for (const what of [{ type: "keyDown", text }, { type: "keyDown", text, autoRepeat: true }, { type: "keyUp" }]) await send("Input.dispatchKeyEvent", { key, code: key.trim() || "Space", windowsVirtualKeyCode, ...what }); };
-    const enter = () => strikes("Enter", 13, "\r"), space = () => strikes(" ", 32, " ");
-    const fill = (text) => run(`const box = $$("#say-text")[0]; box.focus(); box.value = "${text}"; box.dispatchEvent(new Event("input", { bubbles: true }))`);
+    const tabs = async (modifiers) => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers }); };
+    return {
+      /** The card goes by itself, in the moment in which the user presses a key for one of its buttons. */
+      leaves: (button, then = "isFree(0); board()") => run(`anew(); $$("#side-full-${button}")[0].focus(); ${then}`),
+      enter: () => strikes("Enter", 13, "\r"),
+      space: () => strikes(" ", 32, " "),
+      tab: () => tabs(0),
+      backTab: () => tabs(8),
+      fill: (text) => run(`const box = $$("#say-text")[0]; box.focus(); box.value = "${text}"; box.dispatchEvent(new Event("input", { bubbles: true }))`),
+      sentTexts: async () => (await called("say")).map(({ text }) => text),
+    };
+  };
+
+  await scene("a key that was meant for the card of a full account does nothing to what has the keys after it", async () => {
+    const { leaves, enter, space, fill, sentTexts } = await besideCard();
     /** What is there now: what has the keys, the draft, what was sent, the buttons of the card, and whether the panel is open. */
-    const now = async () => [await run(`await framed(); return [document.activeElement.id, $$("#say-text")[0].value]`), (await called("say")).map(({ text }) => text), (await fullCard())?.slice(-2) ?? null, await run(`return $$("#side")[0].checkVisibility()`)].flat(1);
-    // It goes by itself, in the moment in which the user presses a key on one of its buttons.
-    const leaves = async (button, then) => { await run(`anew(); $$("#side-full-${button}")[0].focus(); ${then}`); };
-    await fill("abc");
-    await leaves("wait", "isFree(0); board()");
+    const now = async () => [await run(`await framed(); return [document.activeElement.id, $$("#say-text")[0].value]`), await sentTexts(), (await fullCard())?.slice(-2) ?? null, await run(`return $$("#side")[0].checkVisibility()`)].flat(1);
     const kept = ["say-text", "abc", null, true];
-    assert.deepEqual(await now(), kept);
-    await enter();
-    assert.deepEqual(await now(), kept, "the draft is not sent");
+    // Also when the key comes late: who has not looked does not know that the card is gone.
+    for (const late of ["", calm]) {
+      await fill("abc");
+      await leaves("wait");
+      assert.deepEqual(await now(), kept);
+      await run(late);
+      await enter();
+      assert.deepEqual(await now(), kept, "the draft is not sent");
+    }
     // Whoever has seen where the keys are presses it once more. And who types there has seen it.
     await run(calm);
     await enter();
     assert.deepEqual(await now(), ["say-text", "", "abc", null, true]);
     await fill("de");
-    await leaves("go", "isFree(0); board()");
+    await leaves("go");
     await press("f");
     await enter();
-    assert.deepEqual((await called("say")).map(({ text }) => text), ["abc", "def"]);
+    assert.deepEqual(await sentTexts(), ["abc", "def"]);
     // The other places that the keys can come to.
     const dismisses = `madeAccounts[0].next = null; board()`, asking = `board(asks("t", "Bash", "npm test")); isFree(0); board(asks("t", "Bash", "npm test"))`;
     for (const strike of [enter, space]) {
@@ -3736,7 +3787,59 @@ try {
     assert.deepEqual(await now(), kept);
     await run(calm);
     await enter();
-    assert.deepEqual((await called("say")).map(({ text }) => text), ["abc"]);
+    assert.deepEqual(await sentTexts(), ["abc"]);
+  });
+
+  await scene("the space bar that was meant for the card of a full account is a letter in the message box, and sends nothing", async () => {
+    const { leaves, space, fill, sentTexts } = await besideCard();
+    await fill("abc");
+    await leaves("wait");
+    await space();
+    assert.deepEqual([await run(`return $$("#say-text")[0].value`), await sentTexts()], ["abc  ", []], "no letter is lost there");
+  });
+
+  await scene("after the card of a full account has gone, Tab and then a key for its other button send nothing", async () => {
+    const { leaves, enter, space, tab, fill, sentTexts } = await besideCard();
+    for (const late of ["", calm]) for (const strike of [enter, space]) {
+      await run(`calls.length = 0`);
+      await fill("abc");
+      await leaves("wait");
+      await run(late);
+      await tab();
+      assert.equal(await run(`await framed(); return document.activeElement.id`), "say-send");
+      await run(late);
+      await strike();
+      assert.deepEqual([await sentTexts(), await run(`return $$("#say-text")[0].value`)], [[], "abc"], `${strike === space ? "the space bar" : "Enter"}${late && ", late"}`);
+      await run(calm);
+      await strike();
+      assert.deepEqual(await sentTexts(), ["abc"], "whoever has seen where the keys are presses it once more");
+    }
+  });
+
+  await scene("after the card of a full account has gone, Shift+Tab and then a key for its other button type nothing into the terminal", async () => {
+    const { leaves, enter, space, tab, backTab } = await besideCard();
+    const typed = async () => (await called("terminal_type")).map(({ text }) => text);
+    for (const late of ["", calm]) for (const [name, strike, text] of [["Enter", enter, "\r"], ["the space bar", space, " "], ["Tab", tab, "\t"], ["Shift+Tab", backTab, "\u001b[Z"]]) {
+      await run(`calls.length = 0`);
+      await leaves("go");
+      await run(late);
+      await backTab();
+      await terminalHasKeys();
+      await run(late);
+      await strike();
+      assert.deepEqual(await typed(), [], `${name}${late && ", late"}`);
+      await run(calm);
+      await strike();
+      assert.deepEqual([...new Set(await typed())], [text], "the next one is for the terminal");
+    }
+    // And so is all after a key that nobody would press for the card.
+    await run(`calls.length = 0`);
+    await leaves("go");
+    await backTab();
+    await terminalHasKeys();
+    await press("x");
+    await enter();
+    assert.deepEqual([...new Set(await typed())], ["x", "\r"]);
   });
 
   await scene("a click on the card of a full account takes the keys from nothing, and the card leaves them where the user goes on", async () => {

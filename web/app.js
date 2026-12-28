@@ -91,7 +91,7 @@ $("clear").addEventListener("click", () => {
 });
 
 // ---- what can be done with a session
-let trouble = null; // { key, text }: shown in the open view, or at the top; "settings" above Settings, and only there. `boxed`: the message box says it too
+let trouble = null; // { key, text }: shown in the open view, or at the top; "settings" above Settings, and only there. `boxed`: the message box says it too. `byMenu`: it is about the icon's menu
 let past = null; // conversations from before, once they have been asked for
 const find = (key) => sessions().find((s) => s.key === key) ?? past?.find((s) => s.key === key);
 /** What can be done with a tool: "full", "phone" or "accounts" (`ToolInfo` in core/src/types.rs). */
@@ -246,7 +246,7 @@ const onCard = (act) => (event) => {
   const full = s && side.fullOf(s, state.accounts);
   if (!full || event.detail > 1 || !isMeant(settleFull, event)) return;
   act(s, full, event);
-  if (handed) handed.until = performance.now() + 600; // the user has done that, and knows it once they have looked
+  if (strayUntil) strayUntil = performance.now() + 600; // the user has done that, and knows it once they have looked
 };
 /** The card goes. The same whether the user waits, or has only read that no other account has room. */
 $("side-full-wait").addEventListener("click", onCard((s, full, { detail }) => {
@@ -555,7 +555,7 @@ let showsPast = false;
 async function readPast() {
   const list = await invoke("past").catch(() => null);
   past = (list ?? []).map((p) => ({ ...p, past: true, status: "past", pid: null, kind: "interactive", subagents: [], subagentTotal: 0, subagentRunning: 0, doing: null }));
-  render();
+  renderAwake();
 }
 $("past-toggle").addEventListener("click", () => {
   showsPast = !showsPast;
@@ -883,8 +883,14 @@ function onState(next) {
   state = next;
   state.rules ??= [];
   state.accounts = (state.accounts ?? []).filter(isAccount);
-  // Now it is known with which account a conversation from before goes on. The list was made without that.
-  if (unread && !state.accountsUnread && past) readPast();
+  if (unread && !state.accountsUnread) {
+    // Now it is known with which account a conversation from before goes on. The list was made without that.
+    if (past) readPast();
+    // What was refused for that reason can be done now, so nothing asks the user to wait any more.
+    const old = reason("accountsUnread");
+    if (failure === old) failure = null;
+    if (trouble?.text === old) trouble = null;
+  }
   side.hearFull(state.accounts);
   lang = pickLang(state.settings.lang, navigator.language);
   if (told !== lang) invoke("page_language", { zh: (told = lang) === "zh" });
@@ -969,9 +975,8 @@ function renderFull(s) {
  *  the next one would be typed. */
 function leaveButton() {
   const next = [$("side-full-wait"), $("say-text"), $("side-close")].find((node) => node.offsetWidth && !node.disabled);
-  if (!next) return;
-  next.focus();
-  handed = { node: next, until: Infinity };
+  next?.focus();
+  strayUntil = Infinity;
 }
 
 /** Claude Code can go on with a conversation with another account. The others have no way to. */
@@ -1341,24 +1346,30 @@ document.addEventListener("keydown", (event) => {
 }, true);
 addEventListener("blur", () => { pressed = null; }); // one that is pressed in another app is not heard here, only its repeats
 // A button can go by itself in the moment in which somebody presses a key for it. What has the keys then (`leaveButton`)
-// would take that for its own: the box would send a half-typed message, and the panel would close. So the first Enter there
-// does nothing, however late it comes, as who has not looked does not know it. The next one counts, and so does any after
-// another sign that they know where they are.
-let handed = null; // what has the keys since, and until when Enter is not meant for it
-const presses = ({ key }) => key === "Enter" || key === " ";
-/** The space bar does something only on a button. In a text it is a letter. */
-const isStray = ({ target, key }) => target === handed?.node && performance.now() < handed.until && (key === "Enter" || target.matches("button"));
+// would take that for its own, and so would whatever Tab leads to from there: the box would send a half-typed message, the
+// panel would close, and a terminal would answer what its agent asks. So the first key that does something does nothing,
+// however late it comes, as who has not looked does not know it. The next one counts, and so does any after another sign
+// that they know where they are.
+let strayUntil = 0; // until when a key that does something was meant for a button that is gone
+let swallowed = null; // the last key that did nothing for that reason
+/** Enter does something everywhere, and the space bar where it is no letter in a text. Tab leads on to the next part, but
+ *  a terminal gets every key. */
+const acts = ({ target, key }) => key === "Enter" || (key === " " && !target.matches?.("input, textarea:not(.xterm-helper-textarea)")) || (key === "Tab" && target.matches?.(".xterm-helper-textarea"));
+const isStray = (event) => performance.now() < strayUntil && acts(event);
 const swallow = (event) => { event.preventDefault(); event.stopPropagation(); };
 document.addEventListener("keydown", (event) => {
-  if (presses(event)) return void (isStray(event) && swallow(event));
-  if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) handed = null;
+  if (isStray(event)) {
+    swallowed = event.key;
+    swallow(event);
+  } else if (!["Enter", " ", "Tab", "Shift", "Control", "Alt", "Meta"].includes(event.key)) strayUntil = 0;
 }, true);
 document.addEventListener("keyup", (event) => {
-  if (!presses(event) || !isStray(event)) return;
+  if (!isStray(event) || (event.key === "Tab" && swallowed !== "Tab")) return; // the Tab that has led into a terminal goes up there
+  swallowed = null;
   swallow(event);
-  handed.until = performance.now() + 600;
+  strayUntil = performance.now() + 600;
 }, true);
-for (const what of ["pointerdown", "input"]) document.addEventListener(what, () => { handed = null; }, true);
+for (const what of ["pointerdown", "input"]) document.addEventListener(what, () => { strayUntil = 0; }, true);
 document.addEventListener("keydown", (event) => {
   if (document.querySelector("dialog[open]")) return; // it comes first
   if (event.key === "Escape" && settingsOpen()) leaveSettings();
@@ -1403,7 +1414,14 @@ await listen("beat", ({ payload }) => {
   side.readTalk();
 });
 await listen("settings-asked", ({ payload }) => showSettings(payload));
-await listen("refused", ({ payload }) => { failure = reason(payload); renderAwake(); }); // what the icon's menu cannot say itself
+// Why a choice in the icon's menu was refused, which that cannot say itself, or null after one that has worked. Like all
+// that went wrong in Settings it is over once the user does something else there, or leaves.
+await listen("refused", ({ payload }) => {
+  failure = null;
+  if (payload) trouble = { key: "settings", text: reason(payload), byMenu: true };
+  else if (trouble?.byMenu) trouble = null;
+  renderAwake();
+});
 await listen("terminal-opened", ({ payload }) => { adopt(payload); showRun(payload); });
 await listen("terminal-behind", ({ payload }) => behind(payload));
 await listen("auto", ({ payload }) => hear(payload));
