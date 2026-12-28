@@ -180,7 +180,10 @@ function openSide(s) {
   side.open(s, broughtTo(s.key)?.id);
   render();
 }
-$("side-close").addEventListener("click", () => { side.close(); render(); });
+/** For the buttons of the panel. The second half of a double click is for none of them: with the first one the panel has
+ *  come under the pointer, or another button has come to where that one was. */
+const once = (act) => (event) => { if (event.detail < 2) act(event); };
+$("side-close").addEventListener("click", once(() => { side.close(); render(); }));
 /** Gives the panel the whole window, or the board its room again. `toTerminal`: the user goes on there. */
 function turnWide(toTerminal) {
   closeSettings();
@@ -188,10 +191,10 @@ function turnWide(toTerminal) {
   if (toTerminal && !side.current.sub) showTerminal(side.current.terminal);
   render();
 }
-$("side-wide").addEventListener("click", (event) => turnWide(event.detail > 0));
-$("side-show").addEventListener("click", () => { const s = find(side.current.key); if (s) showWindow(s); });
-$("side-here").addEventListener("click", () => { const s = find(side.current.key); if (s) bringHere(s); });
-$("side-phone").addEventListener("click", async () => {
+$("side-wide").addEventListener("click", once((event) => turnWide(event.detail > 0)));
+$("side-show").addEventListener("click", once(() => { const s = find(side.current.key); if (s) showWindow(s); }));
+$("side-here").addEventListener("click", once(() => { const s = find(side.current.key); if (s) bringHere(s); }));
+$("side-phone").addEventListener("click", once(async () => {
   const s = find(side.current.key);
   if (!s || !(await confirmed({ title: t("confirm.phoneH", nameOf(s)), text: t(`confirm.phone.${s.tool}`), yes: t("confirm.phoneYes"), calm: true }))) return;
   trouble = null;
@@ -211,13 +214,12 @@ $("side-phone").addEventListener("click", async () => {
   } catch (error) {
     fail(s.key, error);
   }
-});
-$("side-stop").addEventListener("click", ({ detail }) => {
-  if (detail > 1) return; // it comes to where "Open here" was: the second half of a double click there is not for it
+}));
+$("side-stop").addEventListener("click", once(() => {
   const s = find(side.current.key);
   if (s) stop(s);
   else if (side.current.terminal !== null) invoke("terminal_close", { id: side.current.terminal });
-});
+}));
 
 // ---- the strip of the terminals in this window
 let strip = []; // their numbers, as they stand there

@@ -160,9 +160,13 @@ const until = async (check) => {
     try { return await check(); } catch (error) { if (Date.now() > end) throw error; }
   }
 };
+/** Where the middle of this is on the screen. */
+const middle = (what) => run(`const r = $$(${JSON.stringify(what)})[0].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+/** One click there. `clickCount` is 2 for the second half of a double click. */
+const clickAt = async ([x, y], clickCount = 1) => { for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount }); };
 const click = async (what, times = 1) => {
-  const [x, y] = await run(`const r = $$(${JSON.stringify(what)})[0].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
-  for (let clickCount = 1; clickCount <= times; clickCount++) for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
+  const at = await middle(what);
+  for (let clickCount = 1; clickCount <= times; clickCount++) await clickAt(at, clickCount);
 };
 /** Types text. A key has the number of the letter or digit that is on it. The number of the character "!"
  *  is that of Page Up, and Chrome on Windows then moves the cursor and types nothing. */
@@ -309,6 +313,67 @@ try {
     // From then on the board knows better: after /clear another session has this terminal.
     await run(board({ terminal: 3 }) + board({}, { id: "N", terminal: 3 }));
     await comes(row, [3, 0, true], "the board has said what runs there");
+  });
+
+  await scene("the second half of a double click is for no button that has come under the pointer with the first", async () => {
+    /** All that a button of the panel could have done by now. */
+    const done = () => run(`await framed(); return [calls.filter(([c]) => ["open_here", "show", "stop", "terminal_close", "to_phone"].includes(c)).length, $$("dialog[open]").map((n) => n.id), $$("#side")[0].checkVisibility() && $$("#side-name")[0].textContent, Boolean($$("[data-wide]").length)]`);
+    const comesUnder = (at, what) => until(async () => assert.ok(await run(`return document.elementFromPoint(${at}).closest("button") === $$(${JSON.stringify(what)})[0]`), `${what} is under the pointer`));
+    const second = async (at, what) => {
+      await comesUnder(at, what);
+      const before = await done();
+      await clickAt(at, 2);
+      assert.deepEqual(await done(), before, what);
+    };
+
+    // The app has answered, and the board has said that an idle agent has the terminal, before the second half comes.
+    const board = (j) => run(`push({ id: "K", terminal: 9 }, ${JSON.stringify({ id: "J", job: "j", ...j })})`);
+    await run(`replies.open_here = () => new Promise((done) => { window.finish = () => done(++made); }); openedByApp(9)`);
+    await board({ kind: "background" });
+    await click(".row:nth-child(2) .name");
+    await comesUnder(await middle("#side-here"), "#side-here");
+    const here = await middle("#side-here");
+    await clickAt(here);
+    await run(`await asked("open_here"); finish()`);
+    await board({ terminal: 1 });
+    await second(here, "#side-phone");
+    await clickAt(here);
+    await question('Continue "J" on your phone?');
+    await decide(false);
+
+    // The first half has opened the panel. It comes to where the board was, in a narrow window and beside it in a wide one.
+    const many = (one) => JSON.stringify(Array.from({ length: 16 }, (_, i) => ({ id: `n${i}`, ...one(i) })));
+    await run(`for (let i = 0; i < 16; i++) openedByApp(10 + i); replies.past = async () => ${many((i) => ({ key: `past:claude:n${i}`, tool: "claude", sessionId: `p${i}`, name: `n${i}`, cwd: "/w/shop", at: 1 }))}`);
+    const lists = [
+      ["#board", many(() => ({ kind: "background", job: "j" })), ["#side-here", "#side-stop"]],
+      ["#board", many(() => ({})), ["#side-show", "#side-here", "#side-stop"]],
+      ["#board", many((i) => ({ terminal: 10 + i })), ["#side-phone", "#side-stop"]],
+      ["#past", "[]", ["#side-here", "#side-close", "#side-wide"]],
+    ];
+    for (const width of [860, 1280]) for (const [list, all, heads] of lists) {
+      await resize(width, 420);
+      await run(`push(...${all}, { id: "K", terminal: 9 }); if ($$("${list}")[0].hidden) $$("#past-toggle")[0].click(); await till(() => $$("${list} .row").length >= 16)`);
+      // In a wide window the one that closes the panel is beside the rows.
+      for (const what of heads.filter((what) => what !== (width > 860 ? "#side-close" : "#side-wide"))) {
+        // A place on it that a row can come to, and the user has scrolled until one is there. Only the lower half of some
+        // is as low as the list, and only the left edge of others is not beside the rows. With another font, or a scrollbar
+        // that takes room, no row may come to one of those: then the panel is opened without the pointer.
+        const [at, row] = await run(`const open = async () => { $$("${list} .row .name")[0].click(); await till(() => $$("${what}")[0].checkVisibility()); await framed(); };
+          await open();
+          const { left, right, bottom } = $$("${what}")[0].getBoundingClientRect(), board = $$("#main")[0];
+          $$("#side-close")[0].click(); await framed();
+          for (let x = left + 6; x < right; x += 3) for (let top = 0; top < board.scrollHeight - board.clientHeight; top += 6) {
+            board.scrollTop = top;
+            const on = document.elementFromPoint(x, bottom - 8);
+            if (on.closest(".row") && !on.closest("button:not(.name)")) return [[x, bottom - 8], true];
+          }
+          await open();
+          return [[(left + right) / 2, bottom - 8], false]`);
+        if (row) await clickAt(at);
+        await second(at, what);
+      }
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("stopping is never removing, and a terminal decides whose view it is", async () => {
