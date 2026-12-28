@@ -4108,8 +4108,10 @@ fn whoever_waits_in_the_line_keeps_the_account_that_the_row_says() {
     lined.end();
 }
 
-/// Each question to it leaves a file of its own, or a line for its version.
+/// Each question to it leaves a file of its own, or a line for its version. Only the app of its own test counts: that one
+/// asks for the account in the folder "config" beside it.
 const ASKED_STAND_IN: &str = r#"#!/bin/sh
+[ "$CLAUDE_CONFIG_DIR" = "${0%/*}/config" ] || exit 1
 case "$1" in
 agents) echo '[]' ;;
 --version) echo >> "$0-versions"; cat "$0-version" ;;
@@ -4123,6 +4125,15 @@ fn claude_code_is_asked_who_is_signed_in_once_in_a_pause_and_an_old_one_never() 
     let file = |name: &str| place.base.join(format!("claude-{name}"));
     fs::create_dir(file("asked")).unwrap();
     fs::write(file("version"), "2.1.316 (Claude Code)\n").unwrap();
+    // Nobody ends the app of a test before this one. While its folder is still there it asks the same stand-in, which it
+    // finds through the environment, and it has pauses of its own.
+    for (name, value) in [("CLAUDE_CONFIG_DIR", "before"), ("BELLBOARD_DATA_DIR", "data-before")] {
+        std::env::set_var(name, place.base.join(value));
+    }
+    let _before = started();
+    for (name, value) in [("CLAUDE_CONFIG_DIR", "config"), ("BELLBOARD_DATA_DIR", "data")] {
+        std::env::set_var(name, place.base.join(value));
+    }
     let (app, window) = started();
     let versions = || fs::read_to_string(file("versions")).unwrap_or_default().len();
     let asked = || {
