@@ -124,10 +124,10 @@ All of them can be opened, used and stopped in Bellboard. Good to know:
 - The message box knows the input lines of Claude Code, Codex and Antigravity. If it finds none in another tool, it types nothing and says so.
 - A first message that Bellboard types for you is sent only once the tool is ready for it. If that does not work, the text stays on the input line or in the message box, and the window says why. A folder that the tool does not trust yet asks its own question first, and only you answer it.
 - Memory counts as nearly full on a Mac when macOS itself says that memory is under pressure, and on Windows from 90 percent. For the processor it is 85 percent.
-- First messages and schedules have been tried with the real Claude Code, and not yet with Codex or Antigravity. Also never tried: the line while memory is really short, and the card of an account at its limit with a real limit. The card goes by the numbers that the tools give.
+- First messages and schedules have been tried with the real Claude Code, and not yet with Codex or Antigravity. Also never tried: the line while memory is really short, and the card for an account at its limit, with one that really is. The card goes by the numbers that the tools give.
 - The tools in the last row were added by the name of their command, and most have not been tried with the real program yet. If one does not show up, please [tell us](../../issues/new/choose).
 - Agents that run inside Bellboard go on when you close its window, and end when you quit it. It asks first.
-- The Mac version is built and tested on macOS 26. It asks for 13.3 because the terminal in its window needs the WebKit that came with that version. We have not tried it on 13.3, or on any other macOS older than 26.
+- The Mac version is built and tested on macOS 26. It asks for 13.3 because the terminal in its window needs the WebKit that came with that version. It has not been tried on 13.3, or on any other macOS older than 26.
 - The Windows version is tested by GitHub on a real Windows machine at every change, but nobody has used it by hand with a real agent yet. That is so for the shortcuts, the line, the schedules and the accounts by folder too.
 - On Windows a program cannot be asked to end from outside, so Stop ends it at once. The conversation up to that point is kept.
 
@@ -202,7 +202,7 @@ Bellboard 只會執行各工具原本的程式，使用你自己的帳戶，不�
 
 **保持開啟的資源用量**：這個項目為自己定下上限，以 Apple 晶片手提電腦的一個處理器核心計算，沒有事情發生時，視窗在最前面的話，程式佔 1.5%、頁面佔 1.5%、繪圖佔 1%；視窗關閉後，全部合計 1%。在一部 Mac 上用本 repo 的示範 agent 量度，視窗在最前面時合計為 1.5% 至 1.8%，記憶體約 250 MB；視窗關閉後為 1%。這只是一部電腦的結果，不保證你的電腦也一樣。Agent 輸出大量文字時會用得較多。Windows 上從未量度過。在 Mac 上可以用 `node tests/cost.mjs` 自行量度，方法見上面的英文部分。
 
-**未試過的**：第一則訊息和排程只曾用真正的 Claude Code 試過，未用 Codex 或 Antigravity 試過。從未試過的還有：記憶體真正不足時的輪候，以及帳戶真正達到用量上限時的那張卡；那張卡是根據各工具提供的數字顯示的。Mac 版在 macOS 26 上建置和測試；要求 13.3，是因為視窗內的 Terminal 需要隨該版本推出的 WebKit，但我們未曾在 13.3 或其他比 26 舊的 macOS 上試過。Windows 版每次修改都會在 GitHub 的真正 Windows 電腦上測試，但未有人用真正的 agent 親手試過，包括快速鍵、輪候、排程和按資料夾使用帳戶。
+**未試過的**：第一則訊息和排程只曾用真正的 Claude Code 試過，未用 Codex 或 Antigravity 試過。從未試過的還有：記憶體真正不足時的輪候，以及帳戶真正達到用量上限時的那張卡；那張卡是根據各工具提供的數字顯示的。Mac 版在 macOS 26 上建置和測試；要求 13.3，是因為視窗內的 Terminal 需要隨該版本推出的 WebKit，但未曾在 13.3 或其他比 26 舊的 macOS 上試過。Windows 版每次修改都會在 GitHub 的真正 Windows 電腦上測試，但未有人用真正的 agent 親手試過，包括快速鍵、輪候、排程和按資料夾使用帳戶。
 
 **製作方式**：有很多程式碼是用 coding agent 寫成的。每次修改都會在 GitHub 的真正 Mac 和真正 Windows 電腦上測試。頁面顯示的 session 內容絕不會變成 HTML，只會當作純文字。
 
