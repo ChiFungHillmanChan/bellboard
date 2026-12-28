@@ -363,7 +363,7 @@ try {
     await board({ terminal: 1 });
     await second(here, "#side-phone");
     await clickAt(here);
-    await question('Continue "J" on your phone?');
+    await question('Continue “J” on your phone?');
     await decide(false);
 
     // The first half has opened the panel. It comes to where the board was, in a narrow window and beside it in a wide one.
@@ -413,12 +413,12 @@ try {
     assert.deepEqual((await called("terminal_type")).map(({ text }) => text), ["x"]);
     // A click of its own still leads to a button there.
     await click("#side-stop");
-    await question('Stop "J"?');
+    await question("Stop “J”?");
     await decide(false);
   });
 
   await scene("stopping is never removing, and a terminal decides whose view it is", async () => {
-    for (const [status, title] of [["unknown", 'Stop "D"?'], ["blocked", 'Remove "D" from the list?']]) {
+    for (const [status, title] of [["unknown", "Stop “D”?"], ["blocked", "Remove “D” from the list?"]]) {
       await run(`push({ id: "D", job: "d", kind: "background", status: "${status}", pid: null }); $$(".row .end")[0].click()`);
       await question(title);
       await decide(true);
@@ -426,7 +426,7 @@ try {
     await shows(async () => (await called("stop")).map((c) => [c.remove, "since" in c]), [[false, false], [true, false]], "what the board stops need not be idle");
     // After /clear the terminal runs N, and O goes on in another window.
     await run(`push({ id: "O", job: "o" }); await bring(0); push({ id: "O" }, { id: "N", terminal: 1 }); await till(() => $$("#side-name")[0].textContent === "N"); $$("#side-stop")[0].click()`);
-    await question('Stop "N"?');
+    await question("Stop “N”?");
     await decide(true);
     await shows(async () => (await called("stop")).map((c) => c.key), ["claude:D", "claude:D", "claude:N"]);
   });
@@ -1232,7 +1232,7 @@ try {
     const strip = () => run(`return $$("#side-tabs [role=tab]").map((n) => [n.querySelector(".tab-name").textContent, n.dataset.state])`);
     const stops = async () => (await called("stop")).length;
     /** Until the question about it is open. Answers what that says. */
-    const asked = async (name) => { await closeOf(name); return question(`Close "${name}"?`); };
+    const asked = async (name) => { await closeOf(name); return question(`Close “${name}”?`); };
     const kept = "The conversation is kept and can be continued from Past.";
     const [changed, missing] = ["C: Its state has just changed, so nothing was done. Please look again.", "C: This tool was not found on this computer."];
     assert.deepEqual(await asked("A"), [kept, "Close"]);
@@ -1324,7 +1324,7 @@ try {
     const lines = async () => (await idleList()).map(([, line]) => line.split(" · ").slice(2));
     await shows(lines, [["900_MB"], ["900_MB", "runs next-server"], ["900_MB", "runs node, git_+1"], ["runs node, git_+3"], ["900_MB", `runs ${long}, <b>x</b>`]]);
     /** What the question about this one says, once it is open. */
-    const asks = async (name, title = `Close "${name}"?`) => { await closeOf(name); return (await question(title))[0]; };
+    const asks = async (name, title = `Close “${name}”?`) => { await closeOf(name); return (await question(title))[0]; };
     const kept = "The conversation is kept and can be continued from Past.";
     for (const [name, runs] of [["none", ""], ["one", "next-server"], ["three", "node, git, tail"], ["five", "node, git, tail and 2 more"], ["strange", `${long}, <b>x</b>`]]) {
       assert.equal(await asks(name), runs ? `${kept} It still runs what it started: ${runs}. Closing usually ends that too.` : kept);
@@ -1349,7 +1349,7 @@ try {
       replies.stop = () => Promise.reject("stillRunning"); ${automation}`);
     const plainly = "It did not end by itself within 6 seconds. Force it to end? Unsaved work can be lost.";
     const more = `${plainly} What it started may go on running.`;
-    for (const [lang, close, still, name, text] of [["en", 'Close "with"?', "It does not respond", "with", more], ["en", 'Close "without"?', "It does not respond", "without", plainly],
+    for (const [lang, close, still, name, text] of [["en", "Close “with”?", "It does not respond", "with", more], ["en", "Close “without”?", "It does not respond", "without", plainly],
       ["zh", "關閉「with」？", "它沒有回應", "with", "它在 6 秒內沒有自行結束。要強制結束嗎？未儲存的工作可能會失去。它啟動的程式可能會繼續執行。"]]) {
       await run(`settings.lang = "${lang}"; board({ id: "other", job: "x" })`);
       await closeOf(name);
@@ -1362,14 +1362,14 @@ try {
     await run(`settings.lang = "en"; board({ id: "other", job: "x" }); $$("#settings-done")[0].click()`);
     for (const [name, text] of [["with", more], ["other", plainly]]) {
       await run(`const row = () => $$(".row").find((n) => n.querySelector(".name").textContent === "${name}"); await till(() => row()?.checkVisibility()); row().querySelector(".end").click()`);
-      await question(`Stop "${name}"?`);
+      await question(`Stop “${name}”?`);
       await decide(true);
       assert.equal((await question("It does not respond"))[0], text, `${name}, from the board`);
       await decide(false);
     }
     // It works again by the second yes. It was asked to end once, so "nothing was done" would not be true.
     await run(`replies.stop = ({ force }) => Promise.reject(force ? "changed" : "stillRunning"); ${automation}`);
-    for (const [lang, close, still, said] of [["en", 'Close "with"?', "It does not respond", "with: It has begun to work again, so it was not forced to end."], ["zh", "關閉「with」？", "它沒有回應", "with: 它又開始執行了，所以沒有強制結束。"]]) {
+    for (const [lang, close, still, said] of [["en", "Close “with”?", "It does not respond", "with: It has begun to work again, so it was not forced to end."], ["zh", "關閉「with」？", "它沒有回應", "with：它又開始執行了，所以沒有強制結束。"]]) {
       await run(`settings.lang = "${lang}"; board({ id: "other", job: "x" })`);
       await closeOf("with");
       await question(close);
@@ -1382,13 +1382,13 @@ try {
 
   await scene("that an agent did not end by itself is said also when another question is open by then", async () => {
     await run(`push({ id: "A", job: "a" }, { id: "B", job: "b" }); replies.stop = () => new Promise((_, no) => { window.late = () => no("stillRunning"); }); $$(".row .end")[0].click()`);
-    await question('Stop "A"?');
+    await question("Stop “A”?");
     await decide(true);
     await run(`await till(() => window.late); $$(".row .end")[1].click()`);
-    await question('Stop "B"?');
+    await question("Stop “B”?");
     await run(`late()`);
     await until(async () => assert.match(await run(`return $$("#notice")[0].checkVisibility() ? $$("#notice")[0].textContent : ""`), /It is still running and could not be ended\.$/));
-    await question('Stop "B"?');
+    await question("Stop “B”?");
     await decide(false);
     assert.deepEqual((await called("stop")).map(({ key, force }) => [key, force]), [["claude:A", false]], "and nobody was forced to end");
   });
@@ -1404,7 +1404,7 @@ try {
     await shows(() => run(`return $$("#idle-list button").map((n) => n.getAttribute("aria-label"))`), names.map((name) => `Close ${name}`));
     for (const [i, name] of names.entries()) {
       await closeOf(i);
-      await question(`Close "${name}"?`);
+      await question(`Close “${name}”?`);
       assert.equal(await run(`return $$("#idle-list img, #confirm img").length`), 0, "a folder is never HTML");
       await decide(false);
     }
@@ -1412,7 +1412,7 @@ try {
     await run(`idles[1].seen.status = "busy"; board(); replies.stop = () => Promise.reject("notInstalled")`);
     await shows(idleNames, ["shop", "api", "api", "docs"]);
     await closeOf(0);
-    await question(`Close "${names[0]}"?`);
+    await question(`Close “${names[0]}”?`);
     await decide(true);
     await shows(() => run(`return $$("#notice")[0].textContent`), `shop · ${one}: This tool was not found on this computer.`);
     // A long folder has room in the line and in the question.
@@ -1422,7 +1422,7 @@ try {
     for (const width of [560, 1280]) {
       await resize(width);
       await closeOf(0);
-      await question(`Close "shop · ${long}"?`);
+      await question(`Close “shop · ${long}”?`);
       await shows(() => run(`return ["#settings-body", "#idle-list .pref", "#confirm", "#confirm-h"].filter((what) => $$(what)[0].scrollWidth > $$(what)[0].clientWidth)`), [], `${width}`);
       await decide(false);
     }
@@ -1459,7 +1459,7 @@ try {
     await resize(560);
     for (const name of marked) {
       await run(`named("${name}", "${name}")`);
-      for (const [i, title] of [`Close "shop · /w/${name}/shop"?`, , 'Close "three"?'].entries()) if (title) {
+      for (const [i, title] of [`Close “shop · /w/${name}/shop”?`, , "Close “three”?"].entries()) if (title) {
         await until(async () => assert.ok((await idleList())[i][1].includes(name)));
         await closeOf(i);
         await question(title);
@@ -1485,7 +1485,7 @@ try {
     /** Enter on Close, and then on yes. */
     const byKeys = async (name) => {
       await enter();
-      await question(`Close "${name}"?`);
+      await question(`Close “${name}”?`);
       await run(`$$("#confirm-yes")[0].focus()`);
       await closes(enter);
       await until(async () => assert.equal((await called("stop")).at(-1)?.key, `claude:${name}`));
@@ -1496,7 +1496,7 @@ try {
     await run(`gone("b")`);
     await shows(at, "c", "the next one");
     await enter();
-    await question('Close "c"?');
+    await question("Close “c”?");
     await run(`busy("c")`);
     await shows(idleNames, ["a", "d", "e"]);
     await closes(() => strike("Escape", 27));
@@ -1534,11 +1534,11 @@ try {
       await run(`await till(() => ended === ${before + 1})`);
     };
     const presses = (value) => ends(() => run(`$$('dialog[open] button[value="${value}"]')[0].click()`));
-    const idle = (name) => async () => { await closeOf(name); await question(`Close "${name}"?`); };
+    const idle = (name) => async () => { await closeOf(name); await question(`Close “${name}”?`); };
     const steps = {
       A: idle("A"), B: idle("B"), C: idle("C"),
       // One that waits in the line, and has a first message.
-      L: async () => { await run(`$$("#queue button")[1].click()`); await question('Take "Claude Code, /w/line" out of the line?'); },
+      L: async () => { await run(`$$("#queue button")[1].click()`); await question("Take “Claude Code, /w/line” out of the line?"); },
       quits: async () => { await run(`on["quit-asked"]({ payload: { open: 3, waiting: 0 } })`); await question("Quit Bellboard and close 3 terminals?"); },
       closes: async () => { await run(`on["close-asked"]({ payload: "ask" })`); await until(async () => assert.ok(await run(`return $$("#closing")[0].open`))); },
       yes: () => presses("yes"), no: () => presses(""), quit: () => presses("quit"), stay: () => presses("stay"),
@@ -1556,7 +1556,7 @@ try {
 
     // The box in the question is a part of the answer. The next question has it ticked again.
     await run(`openedByApp(1); openedByApp(2); openedByApp(3); push({ id: "one" }, { id: "two" }); await till(() => $$(".row .end").length === 2)`);
-    const stops = async (i, name) => { await run(`$$(".row .end")[${i}].click()`); await question(`Stop "${name}"?`); return run(`return [$$("#confirm-check")[0].checkVisibility(), $$("#confirm-box")[0].checked]`); };
+    const stops = async (i, name) => { await run(`$$(".row .end")[${i}].click()`); await question(`Stop “${name}”?`); return run(`return [$$("#confirm-check")[0].checkVisibility(), $$("#confirm-box")[0].checked]`); };
     const box = () => run(`$$("#confirm-box")[0].click()`);
     for (const [first, then] of [[true, false], [false, true]]) {
       await run(`calls.length = 0`);
@@ -2087,16 +2087,16 @@ try {
     await button("/w/three", 1);
     assert.deepEqual([await called("queue_remove"), await dialogs()], [[{ id: 3 }], 0], "nothing is lost with it");
     await button("/w/two", 1);
-    assert.deepEqual(await question('Take "Claude Code, /w/two" out of the line?'), ["It will not start, and the first message that you typed for it is lost: “mend <i>it</i>”", "Remove"]);
+    assert.deepEqual(await question("Take “Claude Code, /w/two” out of the line?"), ["It will not start, and the first message that you typed for it is lost: “mend <i>it</i>”", "Remove"]);
     await decide(false);
     assert.equal((await called("queue_remove")).length, 1, "Cancel means no");
     await button("/w/two", 1);
-    await question('Take "Claude Code, /w/two" out of the line?');
+    await question("Take “Claude Code, /w/two” out of the line?");
     await decide(true);
     await shows(async () => (await called("queue_remove")).slice(1), [{ id: 2 }]);
     // It had its turn while the question was open.
     await button("/w/two", 1);
-    await question('Take "Claude Code, /w/two" out of the line?');
+    await question("Take “Claude Code, /w/two” out of the line?");
     await run(`news({ queue: now.queue.filter((one) => one.id !== 2) })`);
     await decide(true);
     await shows(said, "Claude Code, /w/two: It had already left the line.");
@@ -2110,7 +2110,7 @@ try {
     await shows(said, "Claude Code, /w/one: Its terminal could not be opened.", "what did not work, and not only that something did not");
     await run(`settings.lang = "zh"; push({ id: "A" })`);
     await button("/w/one", 0);
-    await shows(said, "Claude Code, /w/one: 未能開啟它的 Terminal。");
+    await shows(said, "Claude Code, /w/one：未能開啟它的 Terminal。");
     await run(`settings.lang = "en"; push({ id: "A" }); replies.queue_start = async () => { throw "off"; }`);
     await button("/w/one", 0);
     await shows(said, "Claude Code, /w/one: Its schedule was changed or deleted at that moment, so it was not started.");
@@ -2158,7 +2158,7 @@ try {
     }
     // The question says which of them it is about.
     await run(`$$("#queue button")[3].click()`);
-    assert.equal((await question('Take "Claude Code, /w/shop" out of the line?'))[0], `It will not start, and the first message that you typed for it is lost: “${long}”`);
+    assert.equal((await question("Take “Claude Code, /w/shop” out of the line?"))[0], `It will not start, and the first message that you typed for it is lost: “${long}”`);
     await decide(false);
     // Who had its turn leaves its place to the next one.
     await run(`news({ queue: now.queue.slice(1) })`);
@@ -2250,7 +2250,7 @@ try {
     await shows(whoWaits, ["/w/a", "/w/b"]);
     await run(`$$("#queue button")[1].focus()`);
     await pressEnter();
-    await question('Take "Claude Code, /w/a" out of the line?');
+    await question("Take “Claude Code, /w/a” out of the line?");
     for (let n = 0; n < 4; n++) await pressEnter({ autoRepeat: true });
     assert.deepEqual([await called("queue_remove"), await whoWaits()], [[], ["/w/a", "/w/b"]]);
     await run(`$$("#confirm")[0].close()`);
@@ -2350,7 +2350,7 @@ try {
     await pressEnter();
     await shows(at, `${remove}/w/b`, "the same button of the next one");
     await pressEnter();
-    await question('Take "Claude Code, /w/b" out of the line?');
+    await question("Take “Claude Code, /w/b” out of the line?");
     await run(`$$("#confirm-yes")[0].focus()`);
     await closes(() => pressEnter());
     await shows(at, `${remove}/w/c`);
@@ -2410,7 +2410,7 @@ try {
       await run(`waits(["/w/${name}/shop", { first: "${name}" }])`);
       await shows(async () => (await whoWaits()).length, 1);
       await run(`$$("#queue button")[1].click()`);
-      await question(`Take "Claude Code, /w/${name}/shop" out of the line?`);
+      await question(`Take “Claude Code, /w/${name}/shop” out of the line?`);
       await shows(() => wide("#confirm", "#confirm-h", "#confirm-text"), [], name.slice(0, 4));
       await decide(false);
     }
@@ -2424,7 +2424,7 @@ try {
     const [most, busy] = ["At most this many agents working at once", "Warn before starting an agent while memory or the processor is nearly full"];
     await shows(rows, [[most, "Off"], [busy, "false"]]);
     assert.deepEqual(await run(`return [$$("#settings-body .section > .project").map((n) => n.id), $$("#limit .seg button").map((n) => n.textContent), $$("#limit > .small").at(-1).textContent]`), [["idle-list", "limit", "schedules", "did"], ["Off", "1", "2", "3", "4", "6", "8"],
-      "Bellboard never pauses, slows or stops anything that runs. When you start a new agent in this window, you are asked first; an agent that a schedule starts waits in line. Continuing a conversation, a plain terminal and a start in your own terminal app are never held. The first agent always starts."]);
+      "To make room, Bellboard never pauses, slows or stops anything that runs. While your limit is reached, or the warning is on and memory or the processor is nearly full, you are asked first when you start a new agent in this window; an agent that a schedule starts waits in line. Continuing a conversation, a plain terminal and a start in your own terminal app are never held. The first agent always starts."]);
     assert.deepEqual(await run(`return [$$("#limit [role=group]")[0].getAttribute("aria-label"), $$("#limit [role=switch]")[0].getAttribute("aria-label")]`), [most, busy], "each has a name for who cannot see it");
     const load = () => run(`const node = $$("#load")[0]; return node.checkVisibility() ? node.textContent : null`);
     assert.equal(await load(), null, "nobody looks at it");
@@ -2856,7 +2856,7 @@ try {
     }
     // Every other question still says Cancel.
     await run(`press("nightly", "Delete")`);
-    await question('Delete "nightly"?');
+    await question("Delete “nightly”?");
     assert.deepEqual(await words(), ["Cancel"]);
     await decide(false);
   });
@@ -3084,7 +3084,7 @@ try {
     const at = () => run(`const has = document.activeElement; return has === document.body ? "nowhere" : has.getAttribute("aria-label") ?? has.textContent`);
     await run(`$$("#schedules .pref")[0].querySelectorAll("button")[3].focus()`);
     await pressEnter();
-    const [text, yes] = await question('Delete "a"?');
+    const [text, yes] = await question("Delete “a”?");
     assert.match(text, /^The first message that you typed for it goes with it: “mend the <i>login<\/i> page mend .{80,}…”$/);
     assert.equal(yes, "Delete");
     await decide(false);
@@ -3092,7 +3092,7 @@ try {
     await shows(at, "Delete: a");
     for (const [name, next] of [["a", "Delete: b"], ["b", "Delete: c"], ["c", "New schedule"]]) {
       await pressEnter();
-      const [text] = await question(`Delete "${name}"?`);
+      const [text] = await question(`Delete “${name}”?`);
       assert.equal(/”(.*)$/.exec(text)[1], { a: "", b: ". Its last run stays open.", c: ". It waits in line now, and will not start then." }[name], "what becomes of its last run");
       await run(`$$("#confirm-yes")[0].focus()`);
       await closes(() => pressEnter());
@@ -3101,7 +3101,7 @@ try {
     assert.deepEqual((await called("schedule_remove")).map(({ id }) => id), [1, 2, 3]);
     for (const [code, why] of [["failed", "That did not work. Please try again."], ["schedulesUnread", unread.en]]) {
       await run(`plans(plan()); replies.schedule_remove = async () => { throw "${code}"; }; press("nightly", "Delete")`);
-      await question('Delete "nightly"?');
+      await question("Delete “nightly”?");
       await decide(true);
       await shows(() => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), `nightly: ${why}`);
     }
@@ -3302,7 +3302,7 @@ try {
   });
 
   await scene("a conversation goes on with another account, only after a yes", async () => {
-    const asks = 'Continue "A" with "work"?';
+    const asks = "Continue “A” with “work”?";
     await run(`${accounts} push({ id: "A", job: "a" }); await bring(0); push({ id: "A", terminal: 1 }); await till(() => $$("#side-account")[0].checkVisibility()); calls.length = 0;
       window.choose = (name) => { const a = $$("#side-account")[0]; a.value = name; a.dispatchEvent(new Event("change")); }; choose("work")`);
     await question(asks);
@@ -3325,7 +3325,7 @@ try {
     assert.equal(await run(`return $$("#side-account")[0].hidden`), true, "Codex has no way to do this");
     // Once more, before the board says that it goes on with that account.
     await run(`calls.length = 0; replies.open_here = async () => 3; push({ id: "D" }); await till(() => $$(".row .name")[0].textContent === "D"); $$(".row .name")[0].click(); choose("work")`);
-    await question('Continue "D" with "work"?');
+    await question("Continue “D” with “work”?");
     await decide(true);
     await until(async () => assert.equal(await run(`return $$(".term").findIndex((n) => n.checkVisibility())`), 2));
     await run(`choose("work")`);
@@ -3634,7 +3634,7 @@ try {
     const key = "past:claude:old", sent = [];
     for (const [account, name] of [["work", "work"], ["", "usual account"]]) {
       await run(`const a = $$("#side-account")[0]; a.value = "${account}"; a.dispatchEvent(new Event("change"))`);
-      await question(`Continue "an old one" with "${name}"?`);
+      await question(`Continue “an old one” with “${name}”?`);
       await decide(true);
       await ends(account);
       const shown = [`Claude Code · ${name}`, `Account: ${name}`, true, ""];
@@ -3803,13 +3803,13 @@ try {
     // Go on: the question that there is for this, and only a yes does it.
     await run(calm);
     await click("#side-full-go");
-    const [text] = await question('Continue "A" with "work"?');
+    const [text] = await question("Continue “A” with “work”?");
     assert.match(text, /gets the whole conversation/);
     await decide(false);
     assert.deepEqual([await called("open_here"), (await fullCard()).length], [[], 4]);
     await run(calm);
     await click("#side-full-go");
-    await question('Continue "A" with "work"?');
+    await question("Continue “A” with “work”?");
     await decide(true);
     await shows(async () => (await called("open_here")).map(({ what }) => what), [{ continue: { key: "claude:A", account: "work", shown: "" } }]);
     await run(`push({ id: "A", key: "claude@work:A", account: "work", terminal: 1 }, { id: "B" })`);
@@ -4056,7 +4056,7 @@ try {
     await besideCard();
     await run(`replies.open_here = async () => 7; $$("#side-full-go")[0].focus()`);
     await pressOnce();
-    await question('Continue "A" with "work"?');
+    await question("Continue “A” with “work”?");
     await run(`$$("#confirm-yes")[0].focus()`);
     await closes(pressOnce);
     await run(`await till(() => $$(".term").length === 2)`);
@@ -4250,7 +4250,7 @@ try {
     await hit("#side-full-go", 2);
     assert.deepEqual(await did(), [0, true], "the second half of a double click");
     await hit("#side-full-go", 0);
-    await question('Continue "B" with "home"?');
+    await question("Continue “B” with “home”?");
     await decide(false);
   });
 
@@ -5716,7 +5716,7 @@ try {
     await run(`madeAccounts = []; both()`);
     await isTabs([["shop", "open", true], ["B", "idle", false]]);
     await click("#side-stop");
-    const [says, yes] = await question('Close "shop"?');
+    const [says, yes] = await question("Close “shop”?");
     assert.equal(yes, "Close");
     assert.doesNotMatch(says, /conversation/);
     await decide(true);
@@ -6453,7 +6453,7 @@ try {
     await at("automation-log", `$$("#did")[0].scrollIntoView()`);
     await run(`rest(...["shop", "old/shop", "projects/2026/spring/shop"].map((folder, i) => ["shop " + i, 95 - i, 510, { name: "", cwd: "/h/" + folder }]))`);
     await at("automation-same", top);
-    const asks = async (i, name) => { await closeOf(i); await question(lang === "zh" ? `關閉「${name}」？` : `Close "${name}"?`); };
+    const asks = async (i, name) => { await closeOf(i); await question(lang === "zh" ? `關閉「${name}」？` : `Close “${name}”?`); };
     await asks(2, "shop · ~/projects/2026/spring/shop");
     await at("idle-close-same");
     await decide(false);

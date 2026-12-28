@@ -140,7 +140,7 @@ async function closeIdle(key) {
   // Past has the conversations of the tools that are read in full, and no others.
   if (!(await confirmed({ title: t("confirm.shutH", name), text: t("idle.closing", can(s.tool, "full"), ...few(one.runs, 3)), yes: t("shut") }))) return;
   // Said above Settings while the user is there, also when the panel shows this agent.
-  const failed = (error) => { trouble = { key: settingsOpen() ? "settings" : key, text: `${name}: ${reason(error)}` }; render(); };
+  const failed = (error) => { trouble = { key: settingsOpen() ? "settings" : key, text: t("named", name, reason(error)) }; render(); };
   if (!rests(one, find)) return failed("changed"); // it has begun to work since the question came
   trouble = null;
   const place = terminals.get(s.terminal);
@@ -647,7 +647,7 @@ async function startNow(id) {
   render();
   await invoke("queue_start", { id }).catch((code) => {
     if (code === "gone") return; // it is being opened already
-    trouble = { key: "line", text: `${nameInLine(one)}: ${whyNot(code)}` };
+    trouble = { key: "line", text: t("named", nameInLine(one), whyNot(code)) };
     render();
   });
 }
@@ -658,7 +658,7 @@ async function takeOut(id) {
   const one = inLine(id);
   if (!one) return;
   if (one.first && !one.schedule && !(await confirmed({ title: t("queue.removeH", nameInLine(one)), text: t("queue.remove", one.first), yes: t("remove") }))) return;
-  trouble = inLine(id) ? null : { key: "line", text: `${nameInLine(one)}: ${reason("leftLine")}` }; // it had its turn while that was asked
+  trouble = inLine(id) ? null : { key: "line", text: t("named", nameInLine(one), reason("leftLine")) }; // it had its turn while that was asked
   render();
   if (!trouble) invoke("queue_remove", { id });
 }
@@ -714,7 +714,7 @@ async function readSchedules() {
 const readShown = () => (sectionOpen("automation") ? readSchedules() : undefined);
 /** What the user has done with one of them did not work: said above the list while they are there. */
 function scheduleFailed({ name }, code) {
-  trouble = { key: settingsOpen() ? "settings" : "schedule", text: `${name}: ${scheduleReason(code)}` };
+  trouble = { key: settingsOpen() ? "settings" : "schedule", text: t("named", name, scheduleReason(code)) };
   render();
 }
 const scheduleReason = (code) => wordsFor(code, "plan.error") ?? reason(code);
@@ -1047,7 +1047,7 @@ async function lookAgain() {
 const keepRule = (rule) => invoke("rule_put", rule);
 const ruleReason = (code) => (code === "noFolder" ? t("launchError.noFolder") : reason(code));
 function ruleFailed(folder, code) {
-  trouble = { key: "settings", text: `${shortPath(folder, state.home)}: ${ruleReason(code)}` };
+  trouble = { key: "settings", text: t("named", shortPath(folder, state.home), ruleReason(code)) };
   render();
 }
 async function removeRule({ tool, folder, name }) {
@@ -1463,7 +1463,7 @@ await listen("first-unsent", ({ payload: { key, id, why, text } }) => {
   // Said where the user looks now: they think that it works. One that has ended at once was never on the board.
   const about = terminals.get(id);
   const s = side.current.terminal !== id && (find(key) ?? (about && { ...about, cwd: about.folder ?? "" }));
-  if (s) trouble = { key: key ?? `terminal ${id}`, terminal: id, text: `${nameOf(s)}: ${why === "unsent" ? reason(why) : t("say.first", reason(why))}`, boxed: true };
+  if (s) trouble = { key: key ?? `terminal ${id}`, terminal: id, text: t("named", nameOf(s), why === "unsent" ? reason(why) : t("say.first", reason(why))), boxed: true };
   renderAwake();
 });
 await listen("terminal-ended", ({ payload }) => {

@@ -11,7 +11,7 @@ test("zh wording rules", () => {
   for (const bad of ["專案", "代理", "會話", "子代理", "終端機"]) assert.equal(all.includes(bad), false, bad);
 });
 test("fixed strings", () => {
-  assert.equal(t("zh", "state.stalled"), "已停滯，程序已不在執行");
+  assert.equal(t("zh", "state.stalled"), "已停滯，程式已不在執行");
   assert.equal(t("zh", "subagents", 3, 1), "3 個 subagent，1 個執行中");
   assert.equal(t("en", "subagents", 1, 0), "1 subagent, 0 running");
   assert.equal(t("zh", "staleFor", "7 秒"), "已有 7 秒沒有更新");
