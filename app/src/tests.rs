@@ -4037,20 +4037,44 @@ fn an_older_look_does_not_take_the_place_of_a_newer_one() {
     assert!(has(&older), "and whoever has asked before gets the newer one too");
 }
 
-/// Another program can hold the file for a moment. Nobody knows then which account a folder has.
+/// The file with what the user has set up before the app starts: "work", and "never", which was added and not used yet, so
+/// that only this file knows of it. Each has a rule for the folder of its name. A conversation that the usual account keeps
+/// has gone on with "work".
+fn set_up_accounts(place: &Place) -> PathBuf {
+    let (base, work) = (&place.base, place.base.join("work"));
+    for folder in ["home/.claude-work/sessions", "home/.claude-never/sessions", "config/projects/any", "data", "work/work", "work/never", "work/talk"] {
+        fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    fs::write(base.join("home/.claude-work/.claude.json"), "{}").unwrap();
+    let said = json!({ "type": "user", "cwd": work.join("talk"), "entrypoint": "cli", "message": { "content": "please" } });
+    fs::write(base.join("config/projects/any/old-1.jsonl"), said.to_string()).unwrap();
+    let rule = |name: &str| json!({ "tool": "claude", "folder": work.join(name), "name": name });
+    let saved = json!({ "added": ["claude@work", "claude@never"], "chosen": {}, "moved": [["old-1", "work"]], "rules": [rule("never"), rule("work")] });
+    let file = base.join("data/accounts.json");
+    fs::write(&file, saved.to_string()).unwrap();
+    file
+}
+
+/// Another program holds this file for a moment: a folder is in its place, which nobody can read as a file. Whoever calls
+/// what comes back has the file again as it was, and knows that nobody has tried to write over it.
+fn out_of_reach(file: &Path) -> impl FnOnce() {
+    let (file, aside) = (file.to_path_buf(), file.with_extension("aside"));
+    fs::rename(&file, &aside).unwrap();
+    fs::create_dir(&file).unwrap();
+    move || {
+        assert!(!file.with_extension("json.new").exists(), "nothing is written over what nobody could read");
+        fs::remove_dir(&file).unwrap();
+        fs::rename(aside, file).unwrap();
+    }
+}
+
+/// Nobody knows then which account a folder has.
 #[test]
 fn while_nobody_knows_the_rules_no_account_is_chosen_silently() {
-    use std::os::unix::fs::PermissionsExt;
     let place = place(RESTING_STAND_IN);
-    let (file, work, theirs) = (place.base.join("data/accounts.json"), place.base.join("work"), place.base.join("home/.claude-work"));
-    for folder in [&work, &theirs.join("sessions"), &file.parent().unwrap().to_path_buf()] {
-        fs::create_dir_all(folder).unwrap();
-    }
-    fs::write(theirs.join(".claude.json"), "{}").unwrap();
-    let saved = json!({ "added": ["claude@work"], "chosen": {}, "moved": [], "rules": [{ "tool": "claude", "folder": work, "name": "work" }] }).to_string();
-    fs::write(&file, &saved).unwrap();
-    let readable = |yes: bool| fs::set_permissions(&file, fs::Permissions::from_mode(if yes { 0o600 } else { 0 })).unwrap();
-    readable(false);
+    let (file, work, theirs) = (set_up_accounts(&place), place.base.join("work/work"), place.base.join("home/.claude-work"));
+    let saved = fs::read_to_string(&file).unwrap();
+    let again = out_of_reach(&file);
 
     let (app, window) = started();
     let hub: &Hub = &app.state::<Hub>();
@@ -4063,26 +4087,111 @@ fn while_nobody_knows_the_rules_no_account_is_chosen_silently() {
     };
     let unread = Err(json!("accountsUnread"));
     assert_eq!(open(json!({})), unread, "nobody has said which one");
+    assert_eq!(open(json!({ "account": "never" })), unread, "it can be there: only the file says so");
+    assert_eq!(hub.account(ANTIGRAVITY, "never").err(), Some("noAccount"), "of this tool there is only one, and no file says anything else");
     for (command, what) in [("rule_put", json!({ "tool": "claude", "folder": work, "name": "" })), ("rule_remove", json!({ "tool": "claude", "folder": work })), ("choose_account", json!({ "tool": "claude", "name": "work" })), ("add_account", json!({ "tool": "claude", "name": "lab" }))] {
         assert_eq!(call(&window, command, what), unread, "{command}");
     }
     assert!(!place.base.join("home/.claude-lab").exists(), "nothing of that has happened");
+    // The menu of the icon has no room for a reason, so the window says it, beside the accounts.
+    let (send, told) = channel();
+    for event in ["settings-asked", "refused"] {
+        let send = send.clone();
+        app.listen_any(event, move |event| send.send(event.payload().to_string()).unwrap());
+    }
+    let refused = || {
+        menu_chosen(app.handle(), "use:claude@work");
+        [(); 2].map(|()| told.recv_timeout(Duration::from_secs(5)).unwrap_or_default())
+    };
+    assert_eq!(refused(), ["\"accounts\"", "\"accountsUnread\""]);
     assert_eq!(call(&window, "rule_for", json!({ "tool": "claude", "folder": work })), Ok(Value::Null));
     // What the user has picked is certain, and a tool with one account has no rules.
     let seen = || until("it starts", || fs::read_to_string(work.join("account")).ok().filter(|text| text.ends_with('\n')));
     open(json!({ "account": "work" })).unwrap();
     assert_eq!(seen(), format!("{}\n", theirs.display()));
 
-    readable(true);
+    again();
     assert_eq!(fs::read_to_string(&file).unwrap(), saved);
     hub.find_accounts();
     hub.refresh_now();
-    until("the board has them", || (board("rules")[0]["name"] == "work" && board("accountsUnread") == false).then_some(()));
+    until("the board has them", || (board("rules")[1]["name"] == "work" && board("accountsUnread") == false).then_some(()));
     fs::remove_file(work.join("account")).unwrap();
     open(json!({})).unwrap();
     assert_eq!(seen(), format!("{}\n", theirs.display()), "and the rule counts again");
+    fs::create_dir(file.with_extension("json.new")).unwrap(); // in the way of the draft, as when the disk is full
+    assert_eq!(refused(), ["\"accounts\"", "\"failed\""]);
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// The file alone knows that it has gone on with another account than the one that keeps it.
+#[test]
+fn a_conversation_from_before_goes_on_only_once_it_is_known_with_which_account() {
+    let place = place(RESTING_STAND_IN);
+    let (file, talk) = (set_up_accounts(&place), place.base.join("work/talk"));
+    let day = place.base.join("codex/sessions/2026/12/20");
+    fs::create_dir_all(&day).unwrap();
+    let meta = json!({ "timestamp": "2026-12-20T10:00:00Z", "type": "session_meta", "payload": { "id": "old-2", "session_id": "old-2", "timestamp": "2026-12-20T10:00:00Z", "cwd": talk, "source": "cli" } });
+    let said = json!({ "type": "event_msg", "payload": { "type": "item_completed", "item": { "type": "UserMessage", "content": [{ "text": "hello" }] } } });
+    fs::write(day.join("rollout-old-2.jsonl"), format!("{meta}\n{said}\n")).unwrap();
+    let again = out_of_reach(&file);
+
+    let (app, window) = started();
+    let hub: &Hub = &app.state::<Hub>();
+    until("the board has been drawn", || lock(&hub.latest).0.is_some().then_some(()));
+    let listed = call(&window, "past", json!({})).unwrap();
+    let one = |key: &str| listed.as_array().unwrap().iter().find(|p| p["key"] == key).cloned().expect("it is on the list");
+    assert_eq!(one("past:claude:old-1")["account"], Value::Null, "nobody can say more than who keeps it");
+    let goes_on = |key: &str, account: Option<&str>| call(&window, "open_here", json!({ "what": { "continue": { "key": key, "account": account } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    let all_end = || {
+        lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+        until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+    };
+    assert_eq!(goes_on("past:claude:old-1", None), Err(json!("accountsUnread")));
+    assert!(lock(&hub.terminals).open.is_empty() && !talk.join("account").exists(), "nothing has begun");
+    assert!(goes_on("past:codex:old-2", None).is_ok(), "one of Codex goes on with nobody else, so there is nothing to know");
+    all_end();
+
+    // With an account that the user names it goes on, and that is the first to read the file again.
+    again();
+    let seen = || until("it starts", || fs::read_to_string(talk.join("account")).ok().filter(|text| text.ends_with('\n')));
+    goes_on("past:claude:old-1", Some("work")).unwrap();
+    let theirs = format!("{}\n", place.base.join("home/.claude-work").display());
+    assert_eq!(seen(), theirs);
+    assert!(hub.account(CLAUDE, "never").is_ok(), "all that the file knows of is there at once");
+    all_end();
+    // The list is still the one from before. What is known now counts.
+    fs::remove_file(talk.join("account")).unwrap();
+    until("it opens again", || goes_on("past:claude:old-1", None).map_err(|e| assert_eq!(e, json!("isOpen"))).ok());
+    assert_eq!(seen(), theirs);
+    assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap()["moved"], json!([["old-1", "work"]]));
+    all_end();
+}
+
+/// An account that was only added is known to the file alone, and a rule for it must not wait for the next look.
+#[test]
+fn what_only_the_file_knows_counts_as_soon_as_a_change_has_read_it() {
+    let place = place(RESTING_STAND_IN);
+    let (file, talk) = (set_up_accounts(&place), place.base.join("work/talk"));
+    let (app, window) = started();
+    let hub: &Hub = &app.state::<Hub>();
+    until("the board has been drawn", || lock(&hub.latest).0.is_some().then_some(()));
+    let does = |command: &str, what: Value| assert_eq!(call(&window, command, what), Ok(Value::Null), "{command}");
+    let changes: [(&str, &dyn Fn()); 4] = [
+        ("a new rule", &|| does("rule_put", json!({ "tool": "claude", "folder": talk, "name": "" }))),
+        ("one that goes", &|| does("rule_remove", json!({ "tool": "claude", "folder": talk }))),
+        ("a choice", &|| does("choose_account", json!({ "tool": "claude", "name": "" }))),
+        ("one in the icon's menu", &|| menu_chosen(app.handle(), "use:claude")),
+    ];
+    for (what, change) in changes {
+        let again = out_of_reach(&file);
+        *lock(&hub.accounts) = Accounts::open(file.clone(), &hub.home); // as if the app had just started
+        hub.find_accounts();
+        assert!(hub.account(CLAUDE, "never").is_err(), "{what}: nobody knows of it");
+        again();
+        change();
+        assert_eq!(hub.account(CLAUDE, "never").map(|account| account.name), Ok("never".to_string()), "{what}");
+    }
 }
 
 /// A disk that does not answer until the sender is dropped, or for two minutes. The accounts and the conversations from

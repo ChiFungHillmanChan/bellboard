@@ -675,7 +675,11 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             (SHELL.to_string(), program, folder, args, None, None, false, None)
         }
         What::Continue { key, account } => {
-            let s = hub.session_or_past(&key).ok_or("gone")?;
+            let mut s = hub.session_or_past(&key).ok_or("gone")?;
+            // One that is open somewhere goes on with the account that it has there.
+            if account.is_none() && s.pid.is_none() && s.job.is_none() {
+                s.account = hub.account_before(&s)?;
+            }
             let other = account.filter(|name| *name != s.account);
             // Codex forbids going around its limits, and has no way to do this either.
             if other.is_some() && (s.tool != CLAUDE || s.job.is_some()) {
@@ -842,7 +846,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     drop(terminals);
     let _ = told.send(());
     if let (Some(conversation), Some(account)) = (conversation, account) {
-        lock(&hub.accounts).moved(&conversation, record.as_ref().map(|_| account.name.as_str()));
+        hub.with_accounts(|accounts| accounts.moved(&conversation, record.as_ref().map(|_| account.name.as_str())));
     }
     hub.refresh_now();
     Ok(id)
@@ -1726,7 +1730,11 @@ fn menu_chosen<R: Runtime>(app: &AppHandle<R>, id: &str) {
             if let Some(key) = id.strip_prefix(tray::GO) {
                 bring_up(app, Some(key));
             } else if let Some(account) = id.strip_prefix(tray::USE) {
-                accounts::choose_from_menu(&app.state::<Hub>(), account);
+                if let Err(why) = accounts::choose_from_menu(&app.state::<Hub>(), account) {
+                    // A menu has no room for a reason, so the page says it, beside the accounts as they are.
+                    settings(Some("accounts"));
+                    let _ = app.emit("refused", why);
+                }
                 // The system has moved the mark itself already, also when nothing has changed.
                 *lock(&app.state::<Hub>().menu) = None;
                 refresh_tray(app);

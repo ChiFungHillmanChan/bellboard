@@ -2,12 +2,12 @@
 //! accounts, and what it never does, is in `bellboard_core::accounts`.
 
 use crate::{lock, now_ms, Hub};
-use bellboard_core::accounts::{can_have_several, id, Account, Folders, Rule};
+use bellboard_core::accounts::{can_have_several, id, Account, Accounts, Folders, Rule};
 use bellboard_core::claude::session_settings;
 use bellboard_core::project::typed_folder;
 use bellboard_core::status_line;
 use bellboard_core::tools::{by_id, ANTIGRAVITY, CLAUDE, CODEX};
-use bellboard_core::types::AccountInfo;
+use bellboard_core::types::{AccountInfo, Session};
 use bellboard_core::usage::{ask_antigravity, ask_claude, ask_codex, Question, Said, Usage};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -163,7 +163,38 @@ impl Hub {
         }
         // Of most tools there is only the usual one, and nothing to know about it.
         let tool = by_id(tool).ok_or("notInstalled")?.id;
-        if name.is_empty() { Ok(Account { tool, name: String::new(), folder: PathBuf::new(), told: false }) } else { Err("noAccount") }
+        if name.is_empty() {
+            return Ok(Account { tool, name: String::new(), folder: PathBuf::new(), told: false });
+        }
+        // One that was only added is known to the file alone.
+        Err(if can_have_several(tool) && !lock(&self.accounts).is_known() { "accountsUnread" } else { "noAccount" })
+    }
+
+    /// The account that a conversation from before goes on with when the user names none: the one that they have moved it
+    /// to, or else the one that keeps it. That is looked up now, as its place in the list can be older than what is known.
+    /// Only one of Claude Code can have been moved.
+    pub fn account_before(&self, s: &Session) -> Result<String, &'static str> {
+        let list = lock(&self.shared).clone();
+        let accounts = lock(&self.accounts);
+        if s.tool == CLAUDE && !accounts.is_known() {
+            return Err("accountsUnread");
+        }
+        let moved = s.session_id.as_deref().and_then(|id| accounts.moved_to(&list, s.tool, id));
+        Ok(moved.map_or(&s.account, |account| &account.name).clone())
+    }
+
+    /// Does this with the accounts. When that was the first to read their file, the folders are looked at again: an account
+    /// that was only added is not among those that were found before.
+    pub fn with_accounts<T>(&self, act: impl FnOnce(&mut Accounts) -> T) -> T {
+        let mut accounts = lock(&self.accounts);
+        let before = accounts.is_known();
+        let done = act(&mut accounts);
+        let learnt = accounts.is_known() && !before;
+        drop(accounts);
+        if learnt {
+            self.find_accounts();
+        }
+        done
     }
 
     /// For a new agent in this folder: the named one, or that of the folder's rule, or the one that the user has chosen
@@ -345,7 +376,7 @@ pub fn ask_accounts(hub: State<Hub>) {
 #[tauri::command(async)]
 pub fn choose_account(hub: State<Hub>, tool: &str, name: &str) -> Result<(), &'static str> {
     let list = lock(&hub.shared).clone();
-    lock(&hub.accounts).choose(&list, tool, name)?;
+    hub.with_accounts(|accounts| accounts.choose(&list, tool, name))?;
     hub.refresh_now();
     Ok(())
 }
@@ -371,14 +402,14 @@ pub fn add_account(hub: State<Hub>, tool: &str, name: &str) -> Result<String, &'
 pub fn rule_put(hub: State<Hub>, tool: &str, folder: &str, name: &str) -> Result<(), &'static str> {
     hub.folder(folder)?;
     hub.account(tool, name)?;
-    lock(&hub.accounts).rule(tool, folder, Some(name))?;
+    hub.with_accounts(|accounts| accounts.rule(tool, folder, Some(name)))?;
     hub.refresh_now();
     Ok(())
 }
 
 #[tauri::command(async)]
 pub fn rule_remove(hub: State<Hub>, tool: &str, folder: &str) -> Result<(), &'static str> {
-    lock(&hub.accounts).rule(tool, folder, None)?;
+    hub.with_accounts(|accounts| accounts.rule(tool, folder, None))?;
     hub.refresh_now();
     Ok(())
 }
@@ -399,12 +430,12 @@ pub fn is_conversation(key: &str, tool: &str, conversation: &str) -> bool {
 }
 
 /// A choice in the icon's menu: "claude@work".
-pub fn choose_from_menu(hub: &Hub, chosen: &str) {
+pub fn choose_from_menu(hub: &Hub, chosen: &str) -> Result<(), &'static str> {
     let list = lock(&hub.shared).clone();
-    if let Some(account) = list.iter().find(|a| id(a.tool, &a.name) == chosen) {
-        let _ = lock(&hub.accounts).choose(&list, account.tool, &account.name);
-        hub.refresh_now();
-    }
+    let account = list.iter().find(|a| id(a.tool, &a.name) == chosen).ok_or("noAccount")?;
+    hub.with_accounts(|accounts| accounts.choose(&list, account.tool, &account.name))?;
+    hub.refresh_now();
+    Ok(())
 }
 
 #[cfg(test)]
