@@ -106,7 +106,7 @@ async function stop(s) {
   const outside = s.pid && !s.job && !s.terminal && mac;
   const shell = s.tool === SHELL;
   const words = stalled ? "remove" : shell ? "shut" : "stop";
-  const answer = await confirmed({ title: t(`confirm.${words}H`, nameOf(s)), text: t(`confirm.${words}`), yes: t(words), check: outside ? t("confirm.window") : null });
+  const answer = await confirmed({ title: t(`confirm.${words}H`, nameOf(s)), text: t(`confirm.${words}`, can(s.tool, "full")), yes: t(words), check: outside ? t("confirm.window") : null });
   if (!answer) return;
   trouble = null;
   // The app never refuses to close a shell, and it may have ended before the answer comes.

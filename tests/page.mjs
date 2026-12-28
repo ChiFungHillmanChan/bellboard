@@ -431,6 +431,21 @@ try {
     await shows(async () => (await called("stop")).map((c) => c.key), ["claude:D", "claude:D", "claude:N"]);
   });
 
+  await scene("before an agent is stopped the page promises its conversation only where the app reads that tool's", async () => {
+    await run(`paths.gemini = "/h/bin/gemini"`);
+    for (const [lang, title, ...texts] of [
+      ["en", (name) => `Stop “${name}”?`, "The conversation is kept and the tool can open it again. A step in progress is cut off.", "Past has no conversations of this tool. The tool itself may have kept this one. A step in progress is cut off."],
+      ["zh", (name) => `停止「${name}」？`, "對話會保留，之後可以用該工具再次開啟。正在進行的步驟會中斷。", "「以前的對話」沒有這個工具的對話，但工具本身可能有保留。正在進行的步驟會中斷。"],
+    ]) {
+      await run(`settings.lang = "${lang}"; push({ id: "A" }, { id: "G", tool: "gemini" })`);
+      for (const [i, name] of ["A", "G"].entries()) {
+        await run(`$$(".row .end")[${i}].click()`);
+        assert.equal((await question(title(name)))[0], texts[i]);
+        await decide(false);
+      }
+    }
+  });
+
   await scene("Option and a number types a character, and a reload is refused", async () => {
     await run(`push({ id: "A", job: "a" }); await bring(0)`);
     await terminalHasKeys();
@@ -3178,7 +3193,7 @@ try {
 
   await scene("whoever ends the app hears that those in the line will not start", async () => {
     await run(`${full}openedByApp(1); push({ id: "A", terminal: 1 })`);
-    const [ends, keeps] = ["Agents and other programs that run inside this window end with it. The conversations of agents are kept.", "Agents and other programs that run inside this window stop, because Bellboard has to open again. The conversations of agents are kept; you can go on with them under Past."];
+    const [ends, keeps] = ["Agents and other programs that run inside this window end with it. The conversations of Claude Code, Codex and Antigravity are kept.", "Agents and other programs that run inside this window stop, because Bellboard has to open again. The conversations of Claude Code, Codex and Antigravity are kept; you can go on with them under Past."];
     for (const [open, waiting, title, text] of [[3, 0, "Quit Bellboard and close 3 terminals?", ends], [1, 2, "Quit Bellboard and close 1 terminal?", `${ends} 2 agents in line will not start.`], [0, 1, "Quit Bellboard?", "1 agent in line will not start."]]) {
       await run(`on["quit-asked"]({ payload: { open: ${open}, waiting: ${waiting} } })`);
       assert.deepEqual(await question(title), [text, "Quit"]);

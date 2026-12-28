@@ -87,7 +87,7 @@ export const TEXT = {
     quit: "結束程式",
     confirm: {
       stopH: (name) => `停止「${name}」？`,
-      stop: "對話會保留，之後可以用該工具再次開啟。正在進行的步驟會中斷。",
+      stop: (past) => `${past ? "對話會保留，之後可以用該工具再次開啟。" : "「以前的對話」沒有這個工具的對話，但工具本身可能有保留。"}正在進行的步驟會中斷。`,
       shutH: (name) => `關閉「${name}」？`,
       shut: "仍在這個 Terminal 裏執行的程式會一併結束。",
       forceH: "它沒有回應",
@@ -108,10 +108,10 @@ export const TEXT = {
         antigravity: "使用 Antigravity 官方的 Remote Control。連線期間，對話內容會經過 Google 的伺服器。電腦要保持開啟。",
       },
       updateH: (version, open) => (open ? `更新到 ${version}，並關閉這裏的所有 Terminal？` : `更新到 ${version}？`),
-      update: (open, waiting) => `${open ? "在這個視窗內執行的 agent 和其他程式會停止，因為 Bellboard 要重新開啟。Agent 的對話會保留，之後可以在「以前的對話」繼續。" : "Bellboard 要重新開啟。"}${lostZh(waiting)}`,
+      update: (open, waiting) => `${open ? "在這個視窗內執行的 agent 和其他程式會停止，因為 Bellboard 要重新開啟。Claude Code、Codex 和 Antigravity 的對話會保留，之後可以在「以前的對話」繼續。" : "Bellboard 要重新開啟。"}${lostZh(waiting)}`,
       updateYes: "更新並重新開啟",
       quitH: (open) => (open ? `結束 Bellboard，並關閉 ${open} 個 Terminal？` : "結束 Bellboard？"),
-      quit: (open, waiting) => `${open ? "在這個視窗內執行的 agent 和其他程式會一併結束。Agent 的對話會保留。" : ""}${lostZh(waiting)}`,
+      quit: (open, waiting) => `${open ? "在這個視窗內執行的 agent 和其他程式會一併結束。Claude Code、Codex 和 Antigravity 的對話會保留。" : ""}${lostZh(waiting)}`,
     },
     queue: {
       h: "輪候中的 agent",
@@ -523,7 +523,7 @@ export const TEXT = {
     quit: "Quit",
     confirm: {
       stopH: (name) => `Stop “${name}”?`,
-      stop: "The conversation is kept and the tool can open it again. A step in progress is cut off.",
+      stop: (past) => `${past ? "The conversation is kept and the tool can open it again." : "Past has no conversations of this tool. The tool itself may have kept this one."} A step in progress is cut off.`,
       shutH: (name) => `Close “${name}”?`,
       shut: "Whatever still runs in this terminal ends with it.",
       forceH: "It does not respond",
@@ -544,10 +544,10 @@ export const TEXT = {
         antigravity: "Uses Antigravity's own Remote Control. While connected, the conversation passes through Google's servers. This computer has to stay on.",
       },
       updateH: (version, open) => (open ? `Update to ${version} and close every terminal here?` : `Update to ${version}?`),
-      update: (open, waiting) => `${open ? "Agents and other programs that run inside this window stop, because Bellboard has to open again. The conversations of agents are kept; you can go on with them under Past." : "Bellboard has to open again."}${lostEn(waiting)}`,
+      update: (open, waiting) => `${open ? "Agents and other programs that run inside this window stop, because Bellboard has to open again. The conversations of Claude Code, Codex and Antigravity are kept; you can go on with them under Past." : "Bellboard has to open again."}${lostEn(waiting)}`,
       updateYes: "Update and open again",
       quitH: (open) => (open ? `Quit Bellboard and close ${open} terminal${s(open)}?` : "Quit Bellboard?"),
-      quit: (open, waiting) => `${open ? "Agents and other programs that run inside this window end with it. The conversations of agents are kept." : ""}${lostEn(waiting)}`.trim(),
+      quit: (open, waiting) => `${open ? "Agents and other programs that run inside this window end with it. The conversations of Claude Code, Codex and Antigravity are kept." : ""}${lostEn(waiting)}`.trim(),
     },
     queue: {
       h: "In line",
