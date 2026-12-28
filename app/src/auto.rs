@@ -530,14 +530,16 @@ fn comes(hub: &Hub, id: u64, called: Moment, due: Option<i64>) -> Result<Arc<Com
     Ok(run)
 }
 
-/// Puts a new agent in the line: at its end, unless it is a `run` of a schedule. Those of one minute wait there in the
-/// order of the list, whichever disk has answered first. Returns its number there.
+/// Puts a new agent in the line: at its end, unless it is a `run` by the clock. Those of one minute wait there in the order
+/// of the list, whichever disk has answered first, and before those that are due later. But none goes before an agent that
+/// the user has put there, or a run that they have asked for. Returns its number there.
 pub fn wait<R: Runtime>(app: &AppHandle<R>, new: New, why: Held, run: Option<&Coming>) -> Result<u64, &'static str> {
     let hub = app.state::<Hub>();
     let new = new.certain(&hub)?;
     let account = new.account.clone().filter(|name| !name.is_empty());
     let schedule = run.and_then(|run| hub.planned.get(run.id)).map(|s| s.name);
     let (by, due) = (run.map_or(By::User, |run| By::Schedule(run.id)), run.and_then(|run| run.due));
+    // Only a run by the clock has one.
     let turn = |by: By, due: Option<i64>| match by {
         By::Schedule(id) => due.map(|due| (due, id)),
         By::User => None,
@@ -550,8 +552,9 @@ pub fn wait<R: Runtime>(app: &AppHandle<R>, new: New, why: Held, run: Option<&Co
     line.last += 1;
     let first = new.first.as_deref().and_then(beginning);
     let view = QueuedView { id: line.last, tool: new.tool.clone(), folder: new.folder.clone(), account, since: now_ms(), why, schedule, phone: new.phone, first };
-    let later = turn(by, due).and_then(|mine| line.waiting.iter().position(|one| turn(one.by, one.due) > Some(mine)));
-    let at = later.unwrap_or(line.waiting.len());
+    // Right behind the last one that goes before it.
+    let behind = |mine| line.waiting.iter().rposition(|one| turn(one.by, one.due).is_none_or(|turn| turn < mine)).map_or(0, |at| at + 1);
+    let at = turn(by, due).map_or(line.waiting.len(), behind);
     line.waiting.insert(at, Waiting { view, new, by, due, over: run.and_then(|run| run.over.get().cloned()), starts: false });
     line.tell(app);
     Ok(line.last)

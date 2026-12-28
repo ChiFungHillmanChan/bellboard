@@ -2965,6 +2965,29 @@ fn a_run_has_its_place_in_the_order_of_the_list_whichever_disk_answers_first() {
     lined.end();
 }
 
+/// The computer is full, and the folders of two runs answer when the user has put agents of their own in the line. Also a
+/// "Run now" is one that they have asked for.
+#[test]
+fn a_run_whose_disk_answers_late_goes_behind_the_agents_of_the_user() {
+    let off = json!({ "on": false });
+    let later = json!({ "when": { "kind": "daily", "at": 541 } });
+    let lined = Lined::with(RESTING_STAND_IN, &[("slow/one", json!({})), ("two", json!({})), ("clicked", off), ("later", later), ("slow/five", json!({}))]);
+    let _works = lined.full();
+    lined.goes_on_until(at(8, 59));
+    lined.disk(0);
+    lined.goes_on_until(at(9, 0));
+    until("it waits", || (lined.ran(2) == "queued").then_some(()));
+    assert_eq!((lined.ask("mine", json!({}), Some(true)), lined.run(3)), (Err(json!("queued")), Ok(Value::Null)));
+    lined.goes_on_until(at(9, 1));
+    until("it waits too", || (lined.ran(4) == "queued").then_some(()));
+    assert_eq!(lined.waits(), ["two", "mine", "clicked", "later"]);
+    lined.disk_is_back();
+    until("those that were late wait", || ([1, 5].map(|id| lined.ran(id)) == ["queued", "queued"]).then_some(()));
+    assert_eq!(lined.waits(), ["two", "mine", "clicked", "one", "five", "later"], "nobody goes before them, and behind them each has its place in the order of the list");
+    lined.empties_line();
+    lined.end();
+}
+
 /// There is room for one. It counts as one that works, and not for good.
 #[test]
 fn a_run_that_does_not_answer_gives_its_place_back() {
