@@ -7,7 +7,7 @@
 //! And the schedules: agents that the user wants started at certain times. Each run is a new agent in a terminal here,
 //! like any other, and has to wait in the line like any other.
 
-use crate::{lock, message, now_ms, open, Hub, What};
+use crate::{lock, message, now_ms, open, Hub, Terminals, What};
 use bellboard_core::activity::{Activity, Kind};
 use bellboard_core::clock::{self, Local};
 use bellboard_core::load::{smooth, Load, LoadMeter};
@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 /// For this long an agent has to be idle before it is worth a line, in milliseconds.
@@ -144,16 +144,24 @@ struct Waiting {
     view: QueuedView,
     new: New,
     by: By,
+    /// The minute at which a run of a schedule was due, in seconds since 1970, unless the user has asked for it.
+    due: Option<i64>,
+    /// Whether the user still wants what their schedule was when it came here. Nothing for an agent of their own.
+    over: Option<Over>,
     /// It is being opened, which can take a while. It stays in the line until that is done, and nobody opens it twice.
     starts: bool,
 }
 
-/// What `Hub::line` holds: all that the page knows from here, and the agents that wait. Whoever has this lock takes no
-/// other one, opens nothing, writes no file and does not ask the system for anything.
+/// What `Hub::line` holds: all that the page knows from here, the agents that wait, and the runs of the schedules that
+/// come. Whoever has this lock takes no other one, opens nothing, writes no file and does not ask the system for
+/// anything but the time.
 #[derive(Default)]
 pub struct Line {
     idle: Vec<IdleNow>,
     waiting: Vec<Waiting>,
+    /// The runs that are on their way, by the number of their schedule. Until one has arrived neither a terminal nor the
+    /// line knows of it.
+    comes: HashMap<u64, Arc<Coming>>,
     /// The last number given in the line.
     last: u64,
     /// When the app itself last opened one, in milliseconds since 1970.
@@ -200,9 +208,11 @@ impl Line {
     }
 }
 
-/// Asked right before an agent starts, or takes its place in the line: whether it still may, or a code. The terminals are
-/// locked then, or the line, so it waits for nothing.
-pub type Ready<'a> = &'a dyn Fn() -> Result<(), &'static str>;
+/// Whether an agent may still start, or a code. `open` asks twice. Right before the program starts (`false`), as all that
+/// it needs has been found by then, which can take hours. And once it runs (`true`), as it begins in its folder, and that
+/// can keep it waiting too: only then it is certain that it stays. The terminals can be locked, so this takes no lock,
+/// reads no file and waits for nothing.
+pub type Ready<'a> = &'a dyn Fn(bool) -> Result<(), &'static str>;
 
 /// Reads how full the computer is, again and again.
 pub type Meter = Box<dyn FnMut() -> Load + Send>;
@@ -215,6 +225,8 @@ pub struct Around {
     pub meter: Box<dyn Fn() -> Meter + Send + Sync>,
     /// Seconds since 1970.
     pub clock: Box<dyn Fn() -> i64 + Send + Sync>,
+    /// Seconds too, of a clock that nobody can set. It need not go on while the computer sleeps.
+    pub steady: Box<dyn Fn() -> i64 + Send + Sync>,
     /// What the clock of this computer shows then.
     pub local: fn(i64) -> Local,
     /// Whether a folder is there. It can be on a disk that takes its time, or that never answers.
@@ -227,15 +239,40 @@ impl Default for Around {
             let mut meter = LoadMeter::new();
             Box::new(move || meter.read()) as Meter
         };
-        Around { working: |board| board.counts.working, meter: Box::new(meter), clock: Box::new(|| now_ms() / 1000), local: clock::local, is_dir: Box::new(Path::is_dir) }
+        let began = Instant::now();
+        let steady = move || began.elapsed().as_secs() as i64;
+        Around { working: |board| board.counts.working, meter: Box::new(meter), clock: Box::new(|| now_ms() / 1000), steady: Box::new(steady), local: clock::local, is_dir: Box::new(Path::is_dir) }
     }
+}
+
+impl Around {
+    fn now(&self) -> Moment {
+        Moment { clock: (self.clock)(), steady: (self.steady)() }
+    }
+}
+
+/// A moment, as both clocks of `Around` say it. The user can set the one, and the other can miss a sleep.
+#[derive(Clone, Copy)]
+struct Moment {
+    clock: i64,
+    steady: i64,
+}
+
+/// `true` once the user has changed what a schedule starts, or has switched it off or removed it, after somebody has
+/// read it to start it. Whoever that is asks this right before, without a lock: see `Planned::change`.
+type Over = Arc<AtomicBool>;
+
+struct Kept {
+    list: Schedules,
+    /// What those hold who have read a schedule as it is now, by its number.
+    over: HashMap<u64, Over>,
 }
 
 /// The schedules of the user, and the watch over them.
 pub struct Planned {
     /// Their file is written while this is held, as that of the log is. So it is taken while no other lock is held, and
     /// only the line may be locked under it.
-    kept: Mutex<Schedules>,
+    kept: Mutex<Kept>,
     /// There is certainly none. Whoever has none pays nothing for them.
     none: AtomicBool,
     /// Held for a look only, which is arithmetic.
@@ -244,20 +281,26 @@ pub struct Planned {
     pub looked: AtomicI64,
     /// Since when the computer is awake, as that look has found it.
     woke: AtomicI64,
-    /// Those that are on their way. Until that is done neither a terminal nor the line knows of them.
-    starts: Mutex<HashMap<u64, Arc<Coming>>>,
-    /// Held by a run while it takes a place: the next one of the same minute has to see that it is taken.
-    turn: Mutex<()>,
 }
 
 /// A run on its way. What it needs can be on a disk that takes hours to answer, or that never does.
-struct Coming {
-    /// The look at the clock that has called it, and the minute at which it is due, in seconds since 1970. Nothing when
-    /// the user has asked for it: that one is never too late.
-    called: Option<(i64, i64)>,
+pub struct Coming {
+    /// The number of its schedule.
+    id: u64,
+    /// When a look at the clock has called it, or the user.
+    called: Moment,
+    /// The minute at which it is due, in seconds since 1970. Nothing when the user has asked for it: that one is never too
+    /// late.
+    due: Option<i64>,
+    /// Whether it has a place among those that work, or why it has to wait in the line. Said as it begins, from memory
+    /// alone. So those of one minute have their places in the order of the list, and no more of them than there are,
+    /// however long the disk of one takes.
+    place: Result<(), Held>,
     /// Only one says what becomes of it and writes that down: the one that starts it (`true`), or a later look at the
     /// clock, which gives it up.
     goes: OnceLock<bool>,
+    /// Of the schedule as it has read it.
+    over: OnceLock<Over>,
 }
 
 impl Coming {
@@ -266,24 +309,44 @@ impl Coming {
         *self.goes.get_or_init(|| true)
     }
 
-    /// Asked right before it starts.
-    fn ready(&self, hub: &Hub) -> Result<(), &'static str> {
-        if !self.goes() {
+    fn is_given_up(&self) -> bool {
+        self.goes.get() == Some(&false)
+    }
+
+    fn is_over(&self) -> bool {
+        self.over.get().is_some_and(is_over)
+    }
+
+    /// Whether others still have to reckon with it. A run by the clock is given up when what it needs does not answer. One
+    /// that the user has asked for never is, and must not keep its place for good either.
+    fn counts(&self, now: Moment) -> bool {
+        !self.is_given_up() && !self.is_over() && now.steady - self.called.steady <= GAP
+    }
+
+    /// See `Ready`.
+    fn ready(&self, hub: &Hub, stays: bool) -> Result<(), &'static str> {
+        if self.is_given_up() || stays && !self.goes() {
             return Err("late");
         }
-        self.called.map_or(Ok(()), |(at, _)| in_time(hub, at))
+        if self.is_over() {
+            return Err("off");
+        }
+        self.due.map_or(Ok(()), |_| in_time(hub, self.called))
     }
 }
 
-/// Whether it is still right to start what was to start at this time, in seconds since 1970, or what has come between.
-/// It takes no lock.
-fn in_time(hub: &Hub, at: i64) -> Result<(), &'static str> {
-    let now = (hub.around.clock)();
-    if now - at <= GAP {
+fn is_over(over: &Over) -> bool {
+    over.load(Ordering::SeqCst)
+}
+
+/// Whether it is still right to start what was to start at this moment, or what has come between. It takes no lock.
+fn in_time(hub: &Hub, called: Moment) -> Result<(), &'static str> {
+    let now = hub.around.now();
+    if now.clock - called.clock <= GAP && now.steady - called.steady <= GAP {
         return Ok(());
     }
     // It can go on before the first look after a sleep.
-    let slept = now - hub.planned.looked.load(Ordering::SeqCst) > GAP || hub.planned.woke.load(Ordering::SeqCst) > at;
+    let slept = now.clock - hub.planned.looked.load(Ordering::SeqCst) > GAP || hub.planned.woke.load(Ordering::SeqCst) > called.clock;
     Err(if slept { "asleep" } else { "late" })
 }
 
@@ -292,52 +355,45 @@ impl Planned {
         let (kept, now) = (Schedules::open(file), (around.clock)());
         Planned {
             none: AtomicBool::new(kept.is_empty()),
-            kept: Mutex::new(kept),
+            kept: Mutex::new(Kept { list: kept, over: HashMap::new() }),
             watch: Mutex::new(Watch::new(now)),
             looked: AtomicI64::new(now),
             woke: AtomicI64::new(now),
-            starts: Mutex::default(),
-            turn: Mutex::default(),
         }
-    }
-
-    /// Whether this run is the only one of its schedule that is on its way. One that was given up does not count, though
-    /// it may still wait for its disk.
-    fn comes(&self, id: u64, run: &Arc<Coming>) -> bool {
-        let mut starts = lock(&self.starts);
-        let only = starts.get(&id).is_none_or(|other| other.goes.get() == Some(&false));
-        if only {
-            starts.insert(id, run.clone());
-        }
-        only
-    }
-
-    fn has_come(&self, id: u64, run: &Arc<Coming>) {
-        let mut starts = lock(&self.starts);
-        if starts.get(&id).is_some_and(|one| Arc::ptr_eq(one, run)) {
-            starts.remove(&id);
-        }
-    }
-
-    /// Gives up all that should have started by now: the schedule, the minute at which it was due, and why.
-    fn give_up(&self, hub: &Hub) -> Vec<(u64, i64, &'static str)> {
-        let late = |(id, run): (&u64, &Arc<Coming>)| {
-            let (at, due) = run.called?;
-            let why = in_time(hub, at).err()?;
-            run.goes.set(false).is_ok().then_some((*id, due, why))
-        };
-        lock(&self.starts).iter().filter_map(late).collect()
     }
 
     fn with<T>(&self, act: impl FnOnce(&mut Schedules) -> T) -> T {
-        self.act(&mut lock(&self.kept), act)
+        self.act(&mut lock(&self.kept), |kept| act(&mut kept.list))
     }
 
-    fn act<T>(&self, kept: &mut Schedules, act: impl FnOnce(&mut Schedules) -> T) -> T {
-        kept.look_again();
+    fn act<T>(&self, kept: &mut Kept, act: impl FnOnce(&mut Kept) -> T) -> T {
+        kept.list.look_again();
         let done = act(kept);
-        self.none.store(kept.is_empty(), Ordering::SeqCst);
+        self.none.store(kept.list.is_empty(), Ordering::SeqCst);
         done
+    }
+
+    /// A schedule as it is now, for one who starts it, and what tells them once it is not so any more.
+    fn read(&self, id: u64) -> Option<(Schedule, Over)> {
+        self.act(&mut lock(&self.kept), |kept| {
+            let s = at(&kept.list, id)?;
+            Some((s, kept.over.entry(id).or_default().clone()))
+        })
+    }
+
+    /// Changes this schedule, or removes it, and says whether the user wants something else of it now than before. If so,
+    /// all who have read it know that before this returns. Nobody else has to be asked for that right before a start, and
+    /// it is the same whoever uses the list at that moment.
+    fn change<T>(&self, id: u64, act: impl FnOnce(&mut Schedules) -> Result<T, &'static str>) -> Result<(T, bool), &'static str> {
+        self.act(&mut lock(&self.kept), |kept| {
+            let was = at(&kept.list, id);
+            let done = act(&mut kept.list)?;
+            let other = was.is_some_and(|was| !still(&was, at(&kept.list, id).as_ref()));
+            if let Some(over) = other.then(|| kept.over.remove(&id)).flatten() {
+                over.store(true, Ordering::SeqCst);
+            }
+            Ok((done, other))
+        })
     }
 
     fn list(&self) -> Vec<Schedule> {
@@ -354,16 +410,20 @@ impl Planned {
             Err(TryLockError::Poisoned(kept)) => kept.into_inner(),
             Ok(kept) => kept,
         };
-        Some(self.act(&mut kept, |kept| kept.list()))
+        Some(self.act(&mut kept, |kept| kept.list.list()))
     }
 
     fn get(&self, id: u64) -> Option<Schedule> {
-        self.list().into_iter().find(|s| s.id == id)
+        self.with(|kept| at(kept, id))
     }
 
     fn ran(&self, id: u64, how: How, why: &str) {
         self.with(|kept| kept.ran(id, Ran { at: now_ms(), how, why: why.into() }));
     }
+}
+
+fn at(list: &Schedules, id: u64) -> Option<Schedule> {
+    list.list().into_iter().find(|s| s.id == id)
 }
 
 #[tauri::command]
@@ -408,18 +468,19 @@ pub fn look<R: Runtime>(app: &AppHandle<R>) {
     line.tell(app);
 }
 
-/// The terminals of agents that were opened here just now.
-fn just_opened(hub: &Hub) -> Vec<u32> {
-    let new = |open: &crate::Open| !open.is_plain() && open.since.elapsed() < COUNTS_AS_WORKING;
-    lock(&hub.terminals).open.iter().filter(|(_, open)| new(open)).map(|(id, _)| *id).collect()
+/// How many agents work as the board shows them, in every terminal of this computer, and which terminals here have one.
+fn shown(hub: &Hub, board: Option<&Snapshot>) -> (usize, Vec<u32>) {
+    let sessions = board.iter().flat_map(|board| &board.groups).flat_map(|group| &group.sessions);
+    (board.map_or(0, hub.around.working), sessions.filter(|s| s.lamp() == Lamp::Working).filter_map(|s| s.terminal).collect())
 }
 
-/// How many agents work now: those that the board shows, in every terminal of this computer, and the new ones that it
-/// does not count yet.
-fn working(hub: &Hub, new: &[u32], board: Option<&Snapshot>) -> usize {
-    let sessions = board.iter().flat_map(|board| &board.groups).flat_map(|group| &group.sessions);
-    let counted = sessions.filter(|s| s.lamp() == Lamp::Working && s.terminal.is_some_and(|id| new.contains(&id))).count();
-    board.map_or(0, hub.around.working) + new.len().saturating_sub(counted)
+/// How many work now: these, and the new ones that the board does not count yet. That is an agent whose terminal was
+/// opened here just now, or a run on its way that has a place.
+fn working((shown, busy): &(usize, Vec<u32>), terminals: &Terminals, line: &Line, now: Moment) -> usize {
+    let new: Vec<_> = terminals.open.values().filter(|open| !open.is_plain() && open.since.elapsed() < COUNTS_AS_WORKING).collect();
+    // For a moment a run has both. The terminals and the line are locked together here, so it is never without.
+    let comes = line.comes.values().filter(|run| run.place.is_ok() && run.counts(now) && !new.iter().any(|open| open.by == By::Schedule(run.id)));
+    shown + new.iter().filter(|open| !busy.contains(&open.terminal.id)).count() + comes.count()
 }
 
 /// Whether one more agent may start now, or what stands in the way.
@@ -429,73 +490,103 @@ pub fn room<R: Runtime>(app: &AppHandle<R>) -> Result<(), Held> {
     if settings.most_working == 0 && !settings.hold_busy {
         return Ok(());
     }
-    let new = just_opened(&hub);
-    let working = working(&hub, &new, lock(&hub.latest).0.as_ref());
-    let mut line = lock(&hub.line);
+    let shown = shown(&hub, lock(&hub.latest).0.as_ref());
+    let (terminals, mut line) = (lock(&hub.terminals), lock(&hub.line));
+    let working = working(&shown, &terminals, &line, hub.around.now());
     let room = may_start(working, settings.most_working, settings.hold_busy, line.full);
     // The page asks for these two when it has heard that a start is held.
     (line.held, line.working) = (room.err(), working);
     room
 }
 
-/// Puts a new agent at the end of the line. Returns its number there.
-pub fn wait<R: Runtime>(app: &AppHandle<R>, new: New, by: By, why: Held, ready: Ready) -> Result<u64, &'static str> {
+/// Lets a run of this schedule begin, unless another one is there, and says at once whether it has a place among those
+/// that work. There is nobody to ask, so one that would be held waits in the line. So does one that comes while others
+/// wait there, or are on their way there, also when there is room at this moment: they go first.
+fn comes(hub: &Hub, id: u64, called: Moment, due: Option<i64>) -> Result<Arc<Coming>, &'static str> {
+    let settings = lock(&hub.settings).get();
+    let shown = shown(hub, lock(&hub.latest).0.as_ref());
+    let (terminals, mut line) = (lock(&hub.terminals), lock(&hub.line));
+    if terminals.open.values().map(|open| open.by).chain(line.waiting.iter().map(|one| one.by)).any(|by| by == By::Schedule(id)) {
+        return Err("open");
+    }
+    match line.comes.get(&id) {
+        // It is there in a moment.
+        Some(other) if other.goes.get() == Some(&true) => return Err("open"),
+        // It goes by what the user has changed since, and never starts, however long its disk still takes.
+        Some(other) if other.is_over() => {}
+        Some(other) if !other.is_given_up() => return Err("open"),
+        // What it needs has not answered to this moment. Another one would only wait beside it.
+        Some(_) if due.is_some() => return Err("late"),
+        _ => {}
+    }
+    let working = working(&shown, &terminals, &line, called);
+    let room = may_start(working, settings.most_working, settings.hold_busy, line.full);
+    let ahead = || line.waiting.last().map(|one| one.view.why).or_else(|| line.comes.values().filter(|run| run.counts(called)).find_map(|run| run.place.err()));
+    let place = room.err().or_else(ahead).map_or(Ok(()), Err);
+    let run = Arc::new(Coming { id, called, due, place, goes: OnceLock::new(), over: OnceLock::new() });
+    if let Some(other) = line.comes.insert(id, run.clone()) {
+        let _ = other.goes.set(false); // what becomes of this one is the news now
+    }
+    Ok(run)
+}
+
+/// Puts a new agent in the line: at its end, unless it is a `run` of a schedule. Those of one minute wait there in the
+/// order of the list, whichever disk has answered first. Returns its number there.
+pub fn wait<R: Runtime>(app: &AppHandle<R>, new: New, why: Held, run: Option<&Coming>) -> Result<u64, &'static str> {
     let hub = app.state::<Hub>();
     let new = new.certain(&hub)?;
     let account = new.account.clone().filter(|name| !name.is_empty());
-    let schedule = match by {
-        By::Schedule(id) => hub.planned.get(id).map(|s| s.name),
+    let schedule = run.and_then(|run| hub.planned.get(run.id)).map(|s| s.name);
+    let (by, due) = (run.map_or(By::User, |run| By::Schedule(run.id)), run.and_then(|run| run.due));
+    let turn = |by: By, due: Option<i64>| match by {
+        By::Schedule(id) => due.map(|due| (due, id)),
         By::User => None,
     };
     let mut line = lock(&hub.line);
     if hub.leaves() {
         return Err("updating"); // the line would end with this app
     }
-    ready()?;
+    run.map_or(Ok(()), |run| run.ready(&hub, true))?;
     line.last += 1;
     let first = new.first.as_deref().and_then(beginning);
     let view = QueuedView { id: line.last, tool: new.tool.clone(), folder: new.folder.clone(), account, since: now_ms(), why, schedule, phone: new.phone, first };
-    line.waiting.push(Waiting { view, new, by, starts: false });
+    let later = turn(by, due).and_then(|mine| line.waiting.iter().position(|one| turn(one.by, one.due) > Some(mine)));
+    let at = later.unwrap_or(line.waiting.len());
+    line.waiting.insert(at, Waiting { view, new, by, due, over: run.and_then(|run| run.over.get().cloned()), starts: false });
     line.tell(app);
     Ok(line.last)
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Started {
-    Opened(u32),
-    Queued(u64),
-}
-
-/// Starts an agent that the app was told to start by itself. There is nobody to ask, so one that would be held waits in
-/// the line. So does one that comes while others wait there, also when there is room at this moment: they go first.
-pub fn start<R: Runtime>(app: &AppHandle<R>, new: New, by: By, ready: Ready) -> Result<Started, &'static str> {
-    let hub = app.state::<Hub>();
-    let ahead = lock(&hub.line).waiting.last().map(|one| one.view.why);
-    if let Some(why) = room(app).err().or(ahead) {
-        return wait(app, new, by, why, ready).map(Started::Queued);
-    }
-    let id = open(app, new.into(), 100, 30, None, by, ready)?;
-    lock(&hub.line).opened = Some(now_ms());
-    Ok(Started::Opened(id))
-}
-
-/// Opens one of the line that `starts` already, and takes it out. When that is not possible it is no longer being
-/// opened, and has its place again. The page hears of the terminal first.
-fn begin<R: Runtime>(app: &AppHandle<R>, id: u64, new: New, by: By, ready: Ready) -> Result<(), &'static str> {
+/// Opens one of the line that `starts` already, and takes it out. The page hears of the terminal first. One that cannot
+/// be opened has its place again if it `stays` for that reason. Otherwise it leaves the line too, and that is written
+/// down: at no moment could it be started once more.
+fn begin<R: Runtime>(app: &AppHandle<R>, id: u64, new: New, by: By, ready: Ready, stays: fn(&str) -> bool) -> Result<(), &'static str> {
     let began = now_ms();
     let opened = open(app, new.clone().into(), 100, 30, None, by, ready);
     let hub = app.state::<Hub>();
     let mut line = lock(&hub.line);
-    match opened {
-        Ok(_) => line.waiting.retain(|one| one.view.id != id),
-        Err(_) => line.at(id).into_iter().for_each(|one| one.starts = false),
-    }
+    let at = line.waiting.iter().position(|one| one.view.id == id);
+    let lost = match (opened, at) {
+        (Err(why), Some(at)) if stays(why) => {
+            line.waiting[at].starts = false;
+            None
+        }
+        (_, Some(at)) => {
+            let one = line.waiting.remove(at);
+            opened.err().map(|why| Lost::in_line(one, why))
+        }
+        _ => None,
+    };
     line.tell(app);
     drop(line);
-    if let (Ok(_), By::Schedule(id)) = (opened, by) {
+    if let Some(lost) = lost {
+        lost.write_down(app);
+    }
+    opened?;
+    if let By::Schedule(id) = by {
         has_run(&hub, id, &new, began);
     }
-    opened.map(drop)
+    Ok(())
 }
 
 /// Takes the first one of these out of the line. One that is being opened already comes.
@@ -524,29 +615,35 @@ struct Lost {
 impl Lost {
     /// One that has waited in the line.
     fn in_line(one: Waiting, why: &'static str) -> Self {
-        Lost { by: one.by, name: one.view.schedule.unwrap_or_default(), tool: one.new.tool, folder: one.new.folder, due: one.view.since, why }
+        let due = one.due.map_or(one.view.since, |due| due * 1000);
+        Lost { by: one.by, name: one.view.schedule.unwrap_or_default(), tool: one.new.tool, folder: one.new.folder, due, why }
     }
 
     fn of(s: &Schedule, due: i64, why: &'static str) -> Self {
         Lost { by: By::Schedule(s.id), name: s.name.clone(), tool: s.tool.clone(), folder: s.folder.clone(), due, why }
     }
 
-    /// For the user to read later, in the log and in the list of the schedules.
+    /// For the user to read later, in the log and in the list of the schedules. When they have removed its schedule, that is
+    /// why it has not started, and no news for them.
     fn write_down<R: Runtime>(self, app: &AppHandle<R>) {
         let Lost { by, name, tool, folder, due, why } = self;
-        let (kind, how, at) = match why {
+        let (kind, how, when) = match why {
             "asleep" | "late" => (Kind::Missed, How::Missed, due),
             "open" | "updating" | "off" => (Kind::Skipped, How::Skipped, now_ms()),
             _ => (Kind::Skipped, How::Failed, now_ms()),
         };
         if let By::Schedule(id) = by {
-            app.state::<Hub>().planned.with(|kept| {
+            let there = app.state::<Hub>().planned.with(|kept| {
+                let s = at(kept, id)?;
                 // The one that is in the way can still wait in the line, and the list goes on saying so.
-                let waits = |s: &Schedule| s.id == id && s.last.as_ref().is_some_and(|ran| ran.how == How::Queued);
-                if why != "open" || !kept.list().iter().any(waits) {
-                    kept.ran(id, Ran { at, how, why: why.into() });
+                if why != "open" || s.last.is_none_or(|ran| ran.how != How::Queued) {
+                    kept.ran(id, Ran { at: when, how, why: why.into() });
                 }
+                Some(())
             });
+            if there.is_none() {
+                return;
+            }
         }
         note(app, kind, name, tool, folder, why);
     }
@@ -555,13 +652,14 @@ impl Lost {
 /// The user does not want this one to wait any more, whatever the limit says.
 #[tauri::command(async)]
 pub fn queue_start<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u64) -> Result<(), &'static str> {
-    let (new, by) = {
+    let (new, by, over) = {
         let mut line = lock(&hub.line);
         let one = line.at(id).filter(|one| !one.starts).ok_or("gone")?;
         one.starts = true;
-        (one.new.clone(), one.by)
+        (one.new.clone(), one.by, one.over.clone())
     };
-    begin(&app, id, new, by, &|| Ok(()))?;
+    let ready = |_| if over.as_ref().is_some_and(is_over) { Err("off") } else { Ok(()) };
+    begin(&app, id, new, by, &ready, |why| why != "off")?;
     if by != By::User {
         let _ = app.emit("noted", ()); // its schedule says something else now
     }
@@ -584,8 +682,8 @@ pub fn queue_remove<R: Runtime>(app: AppHandle<R>, id: u64) {
 pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
     let hub = app.state::<Hub>();
     // A clock that was set back must not keep the watch waiting.
-    let (clock, mut known) = ((hub.around.clock)(), true);
-    if !(0..LOOKS).contains(&(clock - hub.planned.looked.load(Ordering::SeqCst))) {
+    let (called, mut known) = (hub.around.now(), true);
+    if !(0..LOOKS).contains(&(called.clock - hub.planned.looked.load(Ordering::SeqCst))) {
         // Without an answer the next look at the board asks again. That comes soon.
         let list = hub.planned.list_now();
         known = list.is_some();
@@ -610,8 +708,10 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
         None
     };
     drop(meter);
-    let working = working(&hub, &just_opened(&hub), Some(snapshot));
-    let mut line = lock(&hub.line);
+    let shown = shown(&hub, Some(snapshot));
+    let (terminals, mut line) = (lock(&hub.terminals), lock(&hub.line));
+    let working = working(&shown, &terminals, &line, called);
+    drop(terminals);
     if let Some(load) = load {
         let load = smooth(line.load, load);
         (line.load, line.full) = (Some(load), full(line.full, load));
@@ -628,24 +728,28 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
         // While nobody has looked at the clock the computer may have slept, and then no run of a schedule starts any more.
         if let Some(one) = line.waiting.first_mut().filter(|one| known || one.by == By::User) {
             one.starts = true;
-            next = Some((one.view.id, one.new.clone(), one.by, one.view.schedule.clone()));
+            next = Some((one.view.id, one.new.clone(), one.by, one.view.schedule.clone(), one.over.clone()));
             line.opened = Some(now);
         }
     }
     line.tell(app);
     drop(line);
-    let Some((id, new, by, schedule)) = next else { return };
+    let Some((id, new, by, schedule, over)) = next else { return };
     // Its folder, or one in PATH, can be on a disk that never answers, and the board must not stand still for it.
     let app = app.clone();
     std::thread::spawn(move || {
         let hub = app.state::<Hub>();
         let (tool, folder, name) = (new.tool.clone(), new.folder.clone(), schedule.unwrap_or_default());
-        // Until it does, the computer can fall asleep. What the user has put in the line themselves starts all the same.
-        let ready = || if by == By::User { Ok(()) } else { in_time(&hub, clock) };
-        match begin(&app, id, new, by, &ready) {
-            Ok(()) => note(&app, Kind::Started, name, tool, folder, "queue"),
-            Err("updating") => {} // the new version may still not come, and then it has its place
-            Err(why) => take_out(&app, |one| one.view.id == id).into_iter().for_each(|one| Lost::in_line(one, why).write_down(&app)),
+        // Until it does, the computer can fall asleep, and the user can change the schedule. What they have put in the line
+        // themselves starts all the same.
+        let ready = |_| match &over {
+            None => Ok(()),
+            Some(over) if is_over(over) => Err("off"),
+            Some(_) => in_time(&hub, called),
+        };
+        // The new version may still not come, and then it has its place.
+        if begin(&app, id, new, by, &ready, |why| why == "updating").is_ok() {
+            note(&app, Kind::Started, name, tool, folder, "queue");
         }
     });
 }
@@ -696,36 +800,34 @@ pub fn schedule_put<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, schedule: Sc
         // after its minute would start at once, and the page has said that it is due tomorrow.
         look_at_clock(&app, &hub.planned.list());
     }
-    let old = hub.planned.get(schedule.id);
-    let new = hub.planned.with(|kept| kept.put(schedule))?;
-    if old.is_some_and(|old| still(&old, Some(&new)).is_err()) && take_out(&app, |one| one.by == By::Schedule(new.id)).is_some() {
+    let (new, other) = hub.planned.change(schedule.id, |kept| kept.put(schedule))?;
+    if other && take_out(&app, |one| one.by == By::Schedule(new.id)).is_some() {
         hub.planned.ran(new.id, How::Skipped, "off");
     }
     Ok(new)
 }
 
 /// Whether the user still wants what they wanted when the schedule `was` this: what it has become says so.
-fn still(was: &Schedule, now: Option<&Schedule>) -> Result<(), &'static str> {
+fn still(was: &Schedule, now: Option<&Schedule>) -> bool {
     let starts = |s: &Schedule| (s.tool.clone(), s.folder.clone(), s.account.clone(), s.first.clone(), s.phone);
-    match now {
-        None => Err("gone"),
-        Some(now) if (was.on && !now.on) || starts(was) != starts(now) => Err("off"),
-        Some(_) => Ok(()),
-    }
+    now.is_some_and(|now| (now.on || !was.on) && starts(was) == starts(now))
 }
 
 /// Its terminal stays open, if it has one. What waits for it in the line goes with it.
 #[tauri::command(async)]
 pub fn schedule_remove<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u64) -> Result<(), &'static str> {
-    hub.planned.with(|kept| kept.remove(id))?;
+    hub.planned.change(id, |kept| kept.remove(id))?;
     take_out(&app, |one| one.by == By::Schedule(id));
     Ok(())
 }
 
-/// The user wants to see it run now, whether it is on or not.
+/// The user wants to see it run now, whether it is on or not. What the last run has done stands in the list as it was when
+/// there cannot be another one yet: they hear that at once.
 #[tauri::command(async)]
 pub fn schedule_run<R: Runtime>(app: AppHandle<R>, id: u64) -> Result<(), &'static str> {
-    run(&app, id, None)
+    let hub = app.state::<Hub>();
+    let mine = comes(&hub, id, hub.around.now(), None)?;
+    run(&app, &mine)
 }
 
 /// Sees which of these schedules are due, and starts them, and which runs have come to nothing: the computer has slept, or
@@ -733,12 +835,12 @@ pub fn schedule_run<R: Runtime>(app: AppHandle<R>, id: u64) -> Result<(), &'stat
 fn look_at_clock<R: Runtime>(app: &AppHandle<R>, list: &[Schedule]) {
     let hub = app.state::<Hub>();
     let mut watch = lock(&hub.planned.watch);
-    let now = (hub.around.clock)();
-    let slept = watch.has_slept(now);
-    let calls = watch.look(now, list, hub.around.local);
+    let now = hub.around.now();
+    let slept = watch.has_slept(now.clock);
+    let calls = watch.look(now.clock, list, hub.around.local);
     // In this order: see `in_time`.
     hub.planned.woke.store(watch.awake(), Ordering::SeqCst);
-    hub.planned.looked.store(now, Ordering::SeqCst);
+    hub.planned.looked.store(now.clock, Ordering::SeqCst);
     drop(watch);
     let of = |id: u64, due: i64, why| list.iter().find(|s| s.id == id).map(|s| Lost::of(s, due * 1000, why));
     let (mut lost, mut due) = (vec![], vec![]);
@@ -746,14 +848,31 @@ fn look_at_clock<R: Runtime>(app: &AppHandle<R>, list: &[Schedule]) {
         // It would start as the user opens the lid. What they have put in the line themselves stays: they asked for it.
         lost.extend(std::iter::from_fn(|| take_out(app, |one| one.by != By::User)).map(|one| Lost::in_line(one, "asleep")));
     }
-    lost.extend(hub.planned.give_up(&hub).into_iter().filter_map(|(id, due, why)| of(id, due, why)));
+    // Those that should have started by now, or that the user does not want any more as they were, are given up. With that
+    // the place of one is free again, though it may still wait for its disk.
+    for run in lock(&hub.line).comes.values() {
+        let why = if run.is_over() { Some("off") } else { in_time(&hub, run.called).err() };
+        if let (Some(at), Some(why)) = (run.due, why) {
+            lost.extend(run.goes.set(false).ok().and_then(|()| of(run.id, at, why)));
+        }
+    }
     for call in calls {
         match call {
-            Call::Run(id, at) => due.push((id, at)),
+            Call::Run(id, at) => due.push((at, id)),
             Call::Missed(id, at) => lost.extend(of(id, at, "asleep")),
         }
     }
-    if lost.is_empty() && due.is_empty() {
+    // The first minute first, and those of one minute in the order of the list. Each has its place, or knows that it has
+    // to wait, before any of them asks a disk for something.
+    due.sort();
+    let mut runs = vec![];
+    for (at, id) in due {
+        match comes(&hub, id, now, Some(at)) {
+            Ok(run) => runs.push(run),
+            Err(why) => lost.extend(of(id, at, why)),
+        }
+    }
+    if lost.is_empty() && runs.is_empty() {
         return;
     }
     let app = app.clone();
@@ -761,63 +880,64 @@ fn look_at_clock<R: Runtime>(app: &AppHandle<R>, list: &[Schedule]) {
         lost.into_iter().for_each(|one| one.write_down(&app));
         // Each by itself. A folder can be on a disk that never answers, and neither the board nor another schedule must stand
         // still for it.
-        for (id, at) in due {
+        for one in runs {
             let app = app.clone();
-            std::thread::spawn(move || run(&app, id, Some((now, at))));
+            std::thread::spawn(move || run(&app, &one));
         }
     });
 }
 
-/// Starts an agent for this schedule, as it is at this moment, and writes down what became of it. `called`: see `Coming`.
-fn run<R: Runtime>(app: &AppHandle<R>, id: u64, called: Option<(i64, i64)>) -> Result<(), &'static str> {
-    let hub = app.state::<Hub>();
-    let s = hub.planned.get(id).filter(|s| called.is_none() || s.on).ok_or("gone")?;
-    let mine = Arc::new(Coming { called, goes: OnceLock::new() });
-    let begins = || {
-        if runs(&hub).contains(&id) {
-            return Err("open");
-        }
+/// Goes on with a run that `comes` has let in: starts an agent for its schedule, as this is at this moment, or puts it in
+/// the line, and writes down what became of it. No lock is held while a disk is asked for something.
+fn run<R: Runtime>(app: &AppHandle<R>, mine: &Arc<Coming>) -> Result<(), &'static str> {
+    let (hub, id) = (app.state::<Hub>(), mine.id);
+    let read = hub.planned.read(id).filter(|(s, _)| mine.due.is_none() || s.on);
+    let start = |s: &Schedule| {
         let new = New { tool: s.tool.clone(), folder: s.folder.clone(), account: s.account.clone(), phone: s.phone, first: Some(s.first.clone()) }.certain(&hub)?;
-        // The disk may have taken its time, and the user has said something else meanwhile. While the list is just being
-        // written this does not know of it. Then whoever writes finds the run in the line, and takes it out.
-        let ready = || mine.ready(&hub).and_then(|()| hub.planned.list_now().map_or(Ok(()), |list| still(&s, list.iter().find(|now| now.id == id))));
-        let turn = called.map(|_| lock(&hub.planned.turn));
         let began = now_ms();
-        let started = start(app, new.clone(), By::Schedule(id), &ready)?;
-        drop(turn);
-        match started {
-            Started::Opened(_) => has_run(&hub, id, &new, began),
-            // The line can have started it by now, and has written that down, or will once this is no longer held.
-            Started::Queued(number) => hub.planned.with(|kept| {
-                if lock(&hub.line).at(number).is_some() {
-                    kept.ran(id, Ran { at: now_ms(), how: How::Queued, why: String::new() });
-                }
-            }),
-        }
-        Ok(started)
+        let number = match mine.place {
+            Ok(()) => open(app, new.clone().into(), 100, 30, None, By::Schedule(id), &|stays| mine.ready(&hub, stays)).map(|_| None)?,
+            Err(why) => Some(wait(app, new.clone(), why, Some(mine))?),
+        };
+        Ok((new, began, number))
     };
-    // A second click, or a click at the very minute.
-    let started = if hub.planned.comes(id, &mine) {
-        let started = begins();
-        hub.planned.has_come(id, &mine);
-        started
-    } else {
-        Err("open")
-    };
+    let started = read.as_ref().ok_or("gone").and_then(|(s, over)| {
+        let _ = mine.over.set(over.clone());
+        start(s)
+    });
+    // From here on its terminal stands for it, or its place in the line, or nothing does.
+    let mut line = lock(&hub.line);
+    if let Ok((.., None)) = started {
+        line.opened = Some(now_ms());
+    }
+    if line.comes.get(&id).is_some_and(|one| Arc::ptr_eq(one, mine)) {
+        line.comes.remove(&id);
+    }
+    drop(line);
+    let Some((s, _)) = read else { return Err("gone") };
     if !mine.goes() {
-        return Err("late"); // the look at the clock that has given it up has written that down
+        return Err(if mine.is_over() { "off" } else { "late" }); // whoever has given it up has seen to the list
     }
     match started {
-        Ok(started) => {
-            let kind = if let Started::Opened(_) = started { Kind::Started } else { Kind::Queued };
+        Ok((new, began, number)) => {
+            let kind = if number.is_none() { Kind::Started } else { Kind::Queued };
+            match number {
+                None => has_run(&hub, id, &new, began),
+                // The line can have started it by now, and has written that down, or will once this is no longer held.
+                Some(number) => hub.planned.with(|kept| {
+                    if lock(&hub.line).at(number).is_some() {
+                        kept.ran(id, Ran { at: now_ms(), how: How::Queued, why: String::new() });
+                    }
+                }),
+            }
             note(app, kind, s.name, s.tool, s.folder, "schedule");
             Ok(())
         }
-        Err("gone") => Err("gone"),
+        Err("off") if hub.planned.get(id).is_none() => Err("gone"),
         // The user hears it now, and the list goes on saying what became of the last run.
-        Err(why @ ("open" | "updating")) if called.is_none() => Err(why),
+        Err("updating") if mine.due.is_none() => Err("updating"),
         Err(why) => {
-            Lost::of(&s, called.map_or(0, |(_, due)| due * 1000), why).write_down(app);
+            Lost::of(&s, mine.due.unwrap_or_default() * 1000, why).write_down(app);
             Err(why)
         }
     }

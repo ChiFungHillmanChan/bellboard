@@ -604,7 +604,7 @@ fn terminals_are_the_apps_and_a_page_that_looks_sees_everything_once() {
 
     // Opened by the app: nobody looks, and everything is kept.
     let written = |id: u32| lock(&lock(&hub.terminals).open[&id].written).scroll.copy();
-    let open_one = |name: &str| open(app.handle(), serde_json::from_value(new(name)).unwrap(), 100, 30, None, By::User, &|| Ok(()));
+    let open_one = |name: &str| open(app.handle(), serde_json::from_value(new(name)).unwrap(), 100, 30, None, By::User, &|_| Ok(()));
     let id = open_one("three").unwrap();
     assert_eq!(opened(), Some(view(id, "three")));
     let text = |seen: &Mutex<Vec<Vec<u8>>>| String::from_utf8(lock(seen).concat()).unwrap();
@@ -1005,7 +1005,7 @@ impl<'a> Flood<'a> {
         }
         let (output, seen) = page();
         let what = serde_json::from_value(json!({ "shell": { "folder": folder } })).unwrap();
-        let id = open(window.app_handle(), what, 100, 30, Some(output), By::User, &|| Ok(())).unwrap();
+        let id = open(window.app_handle(), what, 100, 30, Some(output), By::User, &|_| Ok(())).unwrap();
         Flood { window, id, folder, seen }
     }
     fn attach(&self) -> Pieces {
@@ -1353,7 +1353,7 @@ impl<'a> Agent<'a> {
         let folder = place.base.join("work").join(tool).join(name);
         fs::create_dir_all(&folder).unwrap();
         let what = json!({ "new": { "tool": tool, "folder": folder, "first": first } });
-        let id = open(window.app_handle(), serde_json::from_value(what).unwrap(), 100, 30, None, By::User, &|| Ok(())).unwrap();
+        let id = open(window.app_handle(), serde_json::from_value(what).unwrap(), 100, 30, None, By::User, &|_| Ok(())).unwrap();
         Agent { window, id, folder }
     }
     /// Its key, once the board shows it like this.
@@ -2328,9 +2328,13 @@ struct Lined {
     load: Arc<Mutex<Load>>,
     /// The time that its schedules go by, in seconds since 1970. It stands still until the test says something else.
     clock: Arc<AtomicI64>,
+    /// The other clock, that nobody can set. It goes on with `goes_on_until`, and not while the computer sleeps.
+    steady: Arc<AtomicI64>,
     /// So many more times the app hears whether a folder is there that is on the slow disk. Then that disk does not
     /// answer any more, until the test says something else. It has the folders "slow" and all that is in one.
-    answers: Arc<AtomicUsize>,
+    answers: Arc<Mutex<usize>>,
+    /// So many threads of the app wait for an answer of it.
+    asks: Arc<AtomicUsize>,
 }
 
 /// The time of a day that no calendar has: see `Lined::with`.
@@ -2363,28 +2367,45 @@ impl Lined {
             Box::new(move || *lock(&now)) as auto::Meter
         };
         let working = |board: &Snapshot| board.groups.iter().flat_map(|g| &g.sessions).filter(|s| s.terminal.is_some() && s.lamp() == Lamp::Working).count();
-        let answers = Arc::new(AtomicUsize::new(usize::MAX));
-        let left = answers.clone();
+        let answers = Arc::new(Mutex::new(usize::MAX));
+        let asks = Arc::new(AtomicUsize::new(0));
+        let (left, waits) = (answers.clone(), asks.clone());
+        let answers_now = move || {
+            let mut left = lock(&left);
+            let one = *left > 0;
+            *left -= usize::from(one);
+            one
+        };
         let is_dir = move |folder: &Path| {
-            let slow = folder.components().any(|part| part.as_os_str() == "slow");
-            while slow && left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_err() {
-                std::thread::sleep(Duration::from_millis(5));
+            if folder.components().any(|part| part.as_os_str() == "slow") {
+                waits.fetch_add(1, Ordering::SeqCst);
+                while !answers_now() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                waits.fetch_sub(1, Ordering::SeqCst);
             }
             folder.is_dir()
         };
         let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
         let clock_now = Box::new(move || time.load(Ordering::SeqCst));
-        start_with(&mut app, installed, auto::Around { working, meter: Box::new(meter), clock: clock_now, local, is_dir: Box::new(is_dir) }).unwrap();
+        let steady = Arc::new(AtomicI64::new(0));
+        let goes_on = steady.clone();
+        let steady_now = Box::new(move || goes_on.load(Ordering::SeqCst));
+        start_with(&mut app, installed, auto::Around { working, meter: Box::new(meter), clock: clock_now, steady: steady_now, local, is_dir: Box::new(is_dir) }).unwrap();
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
-        Lined { place, app, window, load, clock, answers }
+        Lined { place, app, window, load, clock, steady, answers, asks }
     }
     /// The slow disk answers so many more questions, and then no more.
     fn disk(&self, answers: usize) {
-        self.answers.store(answers, Ordering::SeqCst);
+        *lock(&self.answers) = answers;
     }
     /// The app waits for an answer of the slow disk, or will at its next question.
     fn hangs(&self) -> Option<()> {
-        (self.answers.load(Ordering::SeqCst) == 0).then_some(())
+        (*lock(&self.answers) == 0).then_some(())
+    }
+    /// So many threads of the app wait for the slow disk now.
+    fn asks(&self, count: usize) {
+        until("the disk is asked", || (self.asks.load(Ordering::SeqCst) == count).then_some(()));
     }
     fn hub(&self) -> State<'_, Hub> {
         self.app.state()
@@ -2452,7 +2473,10 @@ impl Lined {
     /// The time goes on until this moment, and the app looks at the clock by itself, as often as it has to.
     fn goes_on_until(&self, time: i64) {
         let now = self.clock.load(Ordering::SeqCst);
-        (now + 60..=time).step_by(60).for_each(|time| self.sleeps_until(time));
+        (now + 60..=time).step_by(60).for_each(|time| {
+            self.steady.fetch_add(60, Ordering::SeqCst);
+            self.sleeps_until(time);
+        });
         assert_eq!(self.clock.load(Ordering::SeqCst), time);
     }
     /// The user saves a new schedule for a folder of this name.
@@ -2695,20 +2719,19 @@ fn a_new_agent_counts_as_one_that_works_for_its_first_seconds() {
 /// There is nobody to ask when the app starts one by itself.
 #[test]
 fn an_agent_that_the_app_starts_by_itself_waits_in_the_line_without_a_question() {
-    let lined = Lined::new(RESTING_STAND_IN);
+    let lined = Lined::with(RESTING_STAND_IN, &[("busy", json!({})), ("later", json!({})), ("nope", json!({ "folder": "/nope" }))]);
     let hub = lined.hub();
-    let new = |name: &str| auto::New { tool: "claude".into(), folder: lined.folder(name).display().to_string(), account: None, phone: false, first: None };
-    let start = |name: &str, id: u64| auto::start(lined.app.handle(), new(name), By::Schedule(id), &|| Ok(()));
-    let auto::Started::Opened(first) = start("busy", 7).unwrap() else { panic!("the first one always starts") };
+    assert_eq!(lined.run(1), Ok(Value::Null));
+    let first = lined.is_open("busy").expect("the first one always starts");
     lined.set(json!({ "mostWorking": 1 }));
     until("it works", || hub.session_in(first).filter(|s| s.lamp() == Lamp::Working));
-    assert_eq!(start("later", 8), Ok(auto::Started::Queued(1)));
+    assert_eq!(lined.run(2), Ok(Value::Null));
     assert_eq!((lined.waits(), &lined.auto()["queue"][0]["why"]), (vec!["later".to_string()], &json!("most")));
-    assert_eq!(auto::start(lined.app.handle(), auto::New { folder: "/nope".into(), ..new("later") }, By::Schedule(9), &|| Ok(())), Err("noFolder"));
+    assert_eq!(lined.run(3), Err(json!("noFolder")));
     says(&lined.place, &hub.session_in(first).unwrap(), "idle");
     let second = until("it starts", || lined.is_open("later"));
     let by = |id: u32| hub.with_terminal(id, |open| open.by);
-    assert_eq!((by(first), by(second)), (Ok(By::Schedule(7)), Ok(By::Schedule(8))), "whose it is, is known as long as it is open");
+    assert_eq!((by(first), by(second)), (Ok(By::Schedule(1)), Ok(By::Schedule(2))), "whose it is, is known as long as it is open");
     lined.end();
 }
 
@@ -2843,6 +2866,263 @@ fn a_run_whose_disk_does_not_answer_is_missed_and_holds_up_no_other() {
     lined.end();
 }
 
+/// The disk can say that the folder is there and stop when the settings in it are read, which is the last that is asked
+/// before the start. Two pipes stand for these files: until somebody writes there they do not end.
+#[test]
+fn a_run_whose_disk_stops_at_the_last_question_is_missed() {
+    let daily = |minute: u16| json!({ "when": { "kind": "daily", "at": minute } });
+    let lined = Lined::with(RESTING_STAND_IN, &[("one", daily(540)), ("two", daily(545)), ("other", daily(540))]);
+    let pipes = ["one/.claude", "two/.claude"].map(|name| lined.folder(name).join("settings.json"));
+    pipes.iter().for_each(|pipe| assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success()));
+    let reads = |pipe: &PathBuf| {
+        let (pipe, (send, opened)) = (pipe.clone(), channel());
+        std::thread::spawn(move || send.send(fs::OpenOptions::new().write(true).open(pipe).unwrap()));
+        opened.recv_timeout(Duration::from_secs(20)).expect("somebody reads the settings")
+    };
+    lined.goes_on_until(at(9, 0));
+    let disk = reads(&pipes[0]);
+    until("the other one runs", || (lined.ran(3) == "started").then_some(()));
+    lined.goes_on_until(at(9, 2));
+    until("the user can read it, though it never answers", || (lined.ran(1) == "missed late").then_some(()));
+    drop(disk);
+    lined.stays();
+
+    // It answers when the computer has slept, and the app has not looked at the clock yet.
+    lined.goes_on_until(at(9, 5));
+    let disk = reads(&pipes[1]);
+    lined.clock.store(at(14, 0), Ordering::SeqCst);
+    drop(disk);
+    until("the user can read it", || (lined.ran(2) == "missed asleep").then_some(()));
+    lined.stays();
+    assert_eq!((lined.opened(), lined.log("missed")), (1, vec![entry("one", "late"), entry("two", "asleep")]));
+    lined.end();
+}
+
+/// Its folder does not answer at all, or it has answered once and then no more. What is due later has another folder, and
+/// one of them has another tool.
+#[test]
+fn a_run_whose_disk_does_not_answer_holds_up_none_that_is_due_later() {
+    let daily = |minute: u16| json!({ "when": { "kind": "daily", "at": minute } });
+    for answers in [0, 1] {
+        let eleven = json!({ "when": { "kind": "daily", "at": 660 }, "tool": "codex" });
+        let lined = Lined::with(RESTING_STAND_IN, &[("slow", daily(540)), ("next", daily(541)), ("ten", daily(600)), ("eleven", eleven)]);
+        lined.goes_on_until(at(8, 59));
+        lined.disk(answers);
+        for (id, time) in [(2, at(9, 1)), (3, at(10, 0)), (4, at(11, 0))] {
+            lined.goes_on_until(time);
+            until("it runs at its minute", || (lined.ran(id) == "started").then_some(()));
+        }
+        assert_eq!((lined.ran(1), lined.log("missed")), ("missed late".into(), vec![entry("slow", "late")]));
+        lined.disk(usize::MAX);
+        lined.stays();
+        assert_eq!(lined.opened(), 3);
+        lined.end();
+    }
+}
+
+/// Five are due at one minute, and there is room for two.
+#[test]
+fn a_run_has_its_place_in_the_order_of_the_list_whichever_disk_answers_first() {
+    let all = ["a/busy", "b/busy", "slow/three", "four", "five"].map(|name| (name, json!({})));
+    let lined = Lined::with(RESTING_STAND_IN, &all);
+    let hub = lined.hub();
+    lined.set(json!({ "mostWorking": 2 }));
+    lined.goes_on_until(at(8, 59));
+    lined.disk(0);
+    {
+        // Until this is dropped the app looks at the clock, and does not come as far as its line.
+        let _still = lock(&hub.meter);
+        lined.clock.store(at(9, 0), Ordering::SeqCst);
+        hub.refresh_now();
+        until("two of them wait", || ([4, 5].map(|id| lined.ran(id)) == ["queued", "queued"]).then_some(()));
+        until("two start", || ([1, 2].map(|id| lined.ran(id)) == ["started", "started"]).then_some(()));
+        assert_eq!((lined.opened(), lined.waits(), lined.ran(3)), (2, vec!["four".to_string(), "five".into()], "never".into()));
+        lined.disk(usize::MAX);
+        until("its folder is found at last", || (lined.ran(3) == "queued").then_some(()));
+        assert_eq!((lined.opened(), lined.waits()), (2, ["three", "four", "five"].map(String::from).to_vec()));
+        for one in lined.auto()["queue"].as_array().unwrap() {
+            call(&lined.window, "queue_remove", json!({ "id": one["id"] })).unwrap();
+        }
+    }
+    lined.end();
+}
+
+/// There is room for one. It counts as one that works, and not for good.
+#[test]
+fn a_run_that_does_not_answer_gives_its_place_back() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("slow", json!({})), ("next", json!({}))]);
+    lined.set(json!({ "mostWorking": 1 }));
+    lined.goes_on_until(at(8, 59));
+    lined.disk(1);
+    lined.goes_on_until(at(9, 0));
+    until("the other one waits", || (lined.ran(2) == "queued").then_some(()));
+    lined.asks(1);
+    lined.goes_on_until(at(9, 1));
+    lined.stays();
+    assert_eq!((lined.opened(), lined.waits(), lined.ask("mine", json!({}), None)), (0, vec!["next".to_string()], Err(json!("held"))));
+    lined.goes_on_until(at(9, 2));
+    until("it has been given up", || (lined.ran(1) == "missed late").then_some(()));
+    until("the next one has the place", || (lined.ran(2) == "started").then_some(()));
+    lined.disk(usize::MAX);
+    lined.asks(0);
+    lined.stays();
+    assert_eq!((lined.opened(), lined.log("missed"), lined.log("started")), (1, vec![entry("slow", "late")], vec![entry("next", "queue")]));
+    lined.end();
+
+    // One that the user has asked for is never too late. All the same nobody has to wait for it for ever.
+    lined.disk(0);
+    let clicked = lined.runs(1);
+    lined.asks(1);
+    assert_eq!(lined.ask("mine", json!({}), None), Err(json!("held")));
+    lined.goes_on_until(at(9, 5));
+    assert!(lined.ask("mine", json!({}), None).is_ok());
+    lined.disk(usize::MAX);
+    assert_eq!((clicked.join().unwrap(), lined.ran(1)), (Ok(()), "started".into()));
+    lined.end();
+}
+
+/// A thread more that waits beside the first one would be of no use to anybody.
+#[test]
+fn a_run_does_not_wait_for_a_disk_that_has_not_answered_the_last_one() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("slow", json!({}))]);
+    let daily = |minute: u16| json!({ "when": { "kind": "daily", "at": minute } });
+    let due = |time: i64| lined.schedule(1)["last"]["at"] == time * 1000;
+    lined.goes_on_until(at(8, 59));
+    lined.disk(0);
+    lined.goes_on_until(at(9, 2));
+    until("it is given up", || (lined.ran(1) == "missed late").then_some(()));
+    for minute in [5, 10] {
+        lined.change(1, daily(540 + minute as u16)).unwrap();
+        lined.goes_on_until(at(9, minute));
+        until("the user can read it at once", || due(at(9, minute)).then_some(()));
+        assert_eq!(lined.ran(1), "missed late");
+        lined.asks(1);
+    }
+    assert_eq!(lined.log("missed").len(), 3);
+
+    // The user can try it all the same. Then they choose another folder, and nothing waits for the old one any more.
+    let clicked = lined.runs(1);
+    lined.asks(2);
+    lined.change(1, json!({ "folder": lined.folder("other") })).unwrap();
+    assert_eq!((lined.run(1), lined.ran(1)), (Ok(Value::Null), "started".into()));
+    lined.end();
+    until("it is known", || (lined.schedule(1)["open"] == false).then_some(()));
+    lined.change(1, json!({ "on": true, "when": { "kind": "daily", "at": 555 } })).unwrap();
+    lined.goes_on_until(at(9, 15));
+    until("it runs", || (lined.opened() == 2).then_some(()));
+    until("that is written down", || (lined.log("started") == [entry("other", "schedule"), entry("other", "schedule")]).then_some(()));
+    lined.disk(usize::MAX);
+    assert_eq!(clicked.join().unwrap(), Err("off"));
+    lined.asks(0);
+    lined.stays();
+    assert_eq!((lined.opened(), lined.ran(1)), (2, "started".into()), "what the old ones do says nothing of it");
+    lined.end();
+}
+
+/// How long a run has waited does not change with what the clock says.
+#[test]
+fn a_run_is_late_also_when_the_clock_is_set_back() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("slow", json!({}))]);
+    lined.goes_on_until(at(8, 59));
+    lined.disk(0);
+    lined.goes_on_until(at(9, 0));
+    lined.asks(1);
+    lined.sleeps_until(at(8, 0));
+    lined.goes_on_until(at(8, 1));
+    assert_eq!(lined.ran(1), "never", "it can still answer");
+    lined.goes_on_until(at(8, 2));
+    until("the user can read it", || (lined.ran(1) == "missed late").then_some(()));
+    lined.disk(usize::MAX);
+    lined.asks(0);
+    lined.stays();
+
+    // The same when its turn in the line has come.
+    let works = lined.full();
+    lined.disk(2);
+    lined.run(1).unwrap();
+    assert_eq!(lined.waits(), ["slow"]);
+    lined.rests(&works);
+    lined.asks(1);
+    lined.sleeps_until(at(7, 0));
+    lined.goes_on_until(at(7, 2));
+    lined.disk(usize::MAX);
+    until("it is not in the line any more", || lined.waits().is_empty().then_some(()));
+    until("the user can read it", || (lined.log("missed") == [entry("slow", "late"), entry("slow", "late")]).then_some(()));
+    assert_eq!((lined.opened(), lined.ran(1)), (1, "missed late".into()));
+    lined.end();
+}
+
+/// The program begins in its folder, and the system itself can wait for that. So what has happened meanwhile counts too.
+#[test]
+fn a_run_that_may_not_stay_is_closed_as_it_begins() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let (hub, app) = (lined.hub(), lined.app.handle());
+    let (send, heard) = channel();
+    for event in ["terminal-opened", "terminal-ended"] {
+        let send = send.clone();
+        lined.app.listen_any(event, move |_| send.send(event).unwrap());
+    }
+    let folder = lined.folder("shop").display().to_string();
+    let begin = |ready: auto::Ready| {
+        let new = What::New { tool: "claude".into(), folder: folder.clone(), account: None, phone: None, first: None };
+        open(app, new, 100, 30, None, By::Schedule(1), ready)
+    };
+    assert_eq!((begin(&|_| Err("late")), lined.opened()), (Err("late"), 0), "nothing was started");
+
+    let sessions = lined.place.base.join("config/sessions");
+    let pid = || fs::read_dir(&sessions).unwrap().find_map(|file| file.unwrap().path().file_stem()?.to_str()?.parse::<u32>().ok());
+    let late = |stays: bool| {
+        if !stays {
+            return Ok(());
+        }
+        until("its program runs", pid);
+        Err("late")
+    };
+    assert_eq!(begin(&late), Err("late"));
+    until("it has ended", || running(&[pid().unwrap()]).is_empty().then_some(()));
+
+    // The app begins to leave in that moment.
+    let leaves = |stays: bool| {
+        hub.updates.store(stays, Ordering::SeqCst);
+        Ok(())
+    };
+    assert_eq!(begin(&leaves), Err("updating"));
+    update::stay(&hub);
+    assert_eq!(lock(&hub.terminals).open.len(), 0);
+
+    // The next one stays, and is the first that the page hears of.
+    begin(&|_| Ok(())).unwrap();
+    lined.end();
+    assert_eq!([(); 2].map(|_| heard.recv_timeout(Duration::from_secs(20)).unwrap()), ["terminal-opened", "terminal-ended"]);
+    assert_eq!(heard.try_iter().count(), 0);
+}
+
+/// Two programs must not write one conversation, also when the second click comes while the first one still opens it.
+#[test]
+fn a_conversation_that_is_just_being_opened_is_not_opened_again() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let folder = lined.place.base.join("config/projects/any");
+    fs::create_dir_all(&folder).unwrap();
+    let said = json!({ "type": "user", "cwd": lined.folder("shop"), "entrypoint": "cli", "message": { "content": "please" } });
+    fs::write(folder.join("old-1.jsonl"), said.to_string()).unwrap();
+    call(&lined.window, "past", json!({})).unwrap();
+    let again = |ready: auto::Ready| open(lined.app.handle(), What::Continue { key: "past:claude:old-1".into(), account: None }, 100, 30, None, By::User, ready);
+    let twice = |stays: bool| {
+        if stays {
+            assert_eq!(again(&|_| Ok(())), Err("isOpen"), "its program runs already");
+        }
+        Ok(())
+    };
+    assert!(again(&twice).is_ok());
+    assert_eq!(again(&|_| Ok(())), Err("isOpen"));
+    lined.end();
+    // One that was not opened in the end is not in the way.
+    let said = until("it can be opened again", || Some(again(&|stays| if stays { Err("late") } else { Ok(()) })).filter(|said| *said != Err("isOpen")));
+    assert_eq!(said, Err("late"));
+    assert!(again(&|_| Ok(())).is_ok());
+    lined.end();
+}
+
 /// Between the look at the clock and the start, or while its turn in the line has come.
 #[test]
 fn a_run_over_which_the_computer_falls_asleep_is_missed() {
@@ -2898,7 +3178,7 @@ fn a_run_that_waits_in_the_line_is_missed_when_the_computer_sleeps() {
     lined.sleeps_until(at(24 + 8, 30));
     assert_eq!(lined.waits(), ["mine"]);
     until("the user can read it", || ([1, 2].map(|id| lined.ran(id)) == ["missed asleep", "missed asleep"]).then_some(()));
-    assert!((now_ms() - lined.schedule(1)["last"]["at"].as_i64().unwrap()).abs() < 60_000, "since when it has waited");
+    assert_eq!([1, 2].map(|id| lined.schedule(id)["last"]["at"].clone()), [json!(at(9, 0) * 1000), json!(at(9, 0) * 1000)], "the minute at which it was due");
     let mut missed = until("in the log too", || Some(lined.log("missed")).filter(|missed| missed.len() == 2));
     missed.sort();
     assert_eq!(missed, [entry("one", "asleep"), entry("two", "asleep")]);
@@ -2944,6 +3224,76 @@ fn a_run_that_was_changed_while_it_was_on_its_way_does_not_start_as_it_was() {
     lined.disk(usize::MAX);
     assert_eq!(clicked.join().unwrap(), Err("gone"));
     assert_eq!((lined.opened(), lined.log("skipped")), (1, off(3)));
+    lined.end();
+}
+
+/// The user has heard that it is saved. After that nothing starts as it was before, and it makes no difference whether the
+/// app is just busy with the list for something else.
+#[test]
+fn a_run_goes_by_what_was_saved_whatever_else_is_saved_meanwhile() {
+    for room in [true, false] {
+        let lined = Lined::with(RESTING_STAND_IN, &[("slow", json!({ "phone": true })), ("other", json!({ "on": false }))]);
+        let _works = (!room).then(|| lined.full());
+        let opened = lined.opened();
+        let ends = Arc::new(AtomicBool::new(false));
+        let (app, stop, mut other) = (lined.app.handle().clone(), ends.clone(), lined.schedule(2));
+        for view in ["next", "open"] {
+            other.as_object_mut().unwrap().remove(view);
+        }
+        let saves = std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                auto::schedule_put(app.clone(), app.state(), serde_json::from_value(other.clone()).unwrap()).unwrap();
+            }
+        });
+        for _ in 0..6 {
+            lined.change(1, json!({ "phone": true })).unwrap();
+            lined.disk(if room { 1 } else { 0 });
+            let clicked = lined.runs(1);
+            lined.asks(1);
+            assert_eq!(lined.change(1, json!({ "phone": false })).unwrap()["phone"], false);
+            lined.disk(usize::MAX);
+            assert_eq!((clicked.join().unwrap(), lined.ran(1)), (Err("off"), "skipped off".into()));
+            assert_eq!((lined.waits(), lined.opened()), (vec![], opened));
+        }
+        ends.store(true, Ordering::SeqCst);
+        saves.join().unwrap();
+        lined.end();
+    }
+}
+
+/// The same when its turn in the line has come, or when the user starts it there at once.
+#[test]
+fn a_run_of_the_line_goes_by_what_was_saved_while_it_is_opened() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("slow", json!({ "phone": true }))]);
+    let works = lined.full();
+    lined.run(1).unwrap();
+    assert_eq!(lined.waits(), ["slow"]);
+    lined.disk(0);
+    lined.rests(&works);
+    lined.asks(1);
+    lined.change(1, json!({ "phone": false })).unwrap();
+    lined.disk(usize::MAX);
+    until("the list says so", || (lined.ran(1) == "skipped off").then_some(()));
+    until("and the log", || (lined.log("skipped") == [entry("slow", "off")]).then_some(()));
+    assert_eq!((lined.waits(), lined.opened()), (vec![], 1));
+
+    let _works = lined.full();
+    for (count, gone) in [(2, false), (2, true)] {
+        lined.run(1).unwrap();
+        let id = lined.auto()["queue"][0]["id"].as_u64().unwrap();
+        lined.disk(0);
+        let app = lined.app.handle().clone();
+        let clicked = std::thread::spawn(move || auto::queue_start(app.clone(), app.state(), id));
+        lined.asks(1);
+        if gone {
+            call(&lined.window, "schedule_remove", json!({ "id": 1 })).unwrap();
+        } else {
+            lined.change(1, json!({ "first": "something else" })).unwrap();
+        }
+        lined.disk(usize::MAX);
+        assert_eq!(clicked.join().unwrap(), Err("off"));
+        assert_eq!((lined.waits(), lined.opened(), lined.log("skipped")), (vec![], 2, vec![entry("slow", "off"); count]));
+    }
     lined.end();
 }
 
@@ -3080,7 +3430,7 @@ fn a_run_whose_tool_ends_at_once_has_failed() {
 
     // It can have ended before the app has written down that it has started.
     let answers = lined.answers.clone();
-    lined.app.listen_any("terminal-opened", move |_| answers.store(0, Ordering::SeqCst));
+    lined.app.listen_any("terminal-opened", move |_| *lock(&answers) = 0);
     let clicked = lined.runs(2);
     failed(2);
     lined.disk(usize::MAX);
@@ -3331,7 +3681,7 @@ fn the_last_words_of_an_agent_that_nobody_has_seen_are_in_the_log() {
     let closed = Agent::new(&lined.window, &lined.place, "claude", "closed", None);
     call(&lined.window, "terminal_close", json!({ "id": closed.id })).unwrap();
     ended(closed.id);
-    let shell = open(lined.app.handle(), What::Shell { folder: lined.folder("shell").display().to_string() }, 100, 30, None, By::User, &|| Ok(())).unwrap();
+    let shell = open(lined.app.handle(), What::Shell { folder: lined.folder("shell").display().to_string() }, 100, 30, None, By::User, &|_| Ok(())).unwrap();
     types(shell, "echo mine; exit\n");
     ended(shell);
     // Nor is one that the user goes on with in another terminal: the app ends the first program for that.

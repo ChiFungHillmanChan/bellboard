@@ -303,6 +303,8 @@ struct Terminals {
     last: u32,
     /// What runs under each number.
     open: HashMap<u32, Open>,
+    /// The conversations that are being opened now, and are on no list yet: two programs must not write one.
+    coming: Vec<String>,
     /// What is left of those that ended last, the newest at the end: their scroll, and their picture with
     /// its size and its rows.
     ended: VecDeque<(u32, Arc<Mutex<Written>>)>,
@@ -525,8 +527,15 @@ impl Hub {
 
     /// Whether this conversation is open somewhere now, with any account.
     fn is_open(&self, tool: &str, id: &str) -> bool {
+        let same = |key: &String| accounts::is_conversation(key, tool, id);
         // One that was just started here may not be on the board yet, or not by its own id.
-        let here: Vec<u32> = lock(&self.terminals).open.values().map(|open| &open.terminal).filter(|t| t.key.as_ref().is_some_and(|key| accounts::is_conversation(key, tool, id))).map(|t| t.id).collect();
+        let here: Vec<u32> = {
+            let terminals = lock(&self.terminals);
+            if terminals.coming.iter().any(same) {
+                return true;
+            }
+            terminals.open.values().map(|open| &open.terminal).filter(|t| t.key.as_ref().is_some_and(same)).map(|t| t.id).collect()
+        };
         let latest = lock(&self.latest);
         let sessions: Vec<_> = latest.0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).filter(|s| s.tool == tool && s.session_id.is_some()).collect();
         // It has gone on to another conversation since.
@@ -627,20 +636,20 @@ fn open_here<R: Runtime>(app: AppHandle<R>, what: What, cols: u16, rows: u16, ou
                 if line.is_none() {
                     return Err("held");
                 }
-                auto::wait(&app, new, By::User, why, &|| Ok(()))?;
+                auto::wait(&app, new, why, None)?;
                 return Err("queued");
             }
             new.into()
         }
         what => what,
     };
-    open(&app, what, cols, rows, Some(output), By::User, &|| Ok(()))
+    open(&app, what, cols, rows, Some(output), By::User, &|_| Ok(()))
 }
 
 /// Opens a terminal of this app and returns its number. `output`: the page that asked for it and
 /// shows it. Without one the app opens it by itself, and the page is told that it is there. No limit holds it here:
-/// see `auto::room`. `ready`: whether it may still start, asked when all that it needs has been found, which can take hours
-/// on a disk that does not answer.
+/// see `auto::room`. `ready`: whether it may still start: see `auto::Ready`. A program, a folder and the start itself can
+/// be on a disk that takes hours to answer, so nothing is locked while one of them is waited for.
 fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output: Option<Channel<InvokeResponseBody>>, by: By, ready: auto::Ready) -> Result<u32, &'static str> {
     let hub = app.state::<Hub>();
     let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
@@ -705,15 +714,8 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             (s.tool.to_string(), program, folder, words, record, Some(key), ours, Some(account))
         }
     };
-    let programs = hub.programs();
-    // Held until the terminal is on the list and the page is told, so its end cannot come first.
-    let mut terminals = lock(&hub.terminals);
-    if hub.leaves() {
-        return Err("updating");
-    }
-    ready()?;
-    let id = terminals.last + 1;
-    let plain = tool == SHELL;
+    let (programs, plain) = (hub.programs(), tool == SHELL);
+    // The last that is read in the folder before the start.
     let settings = account.as_ref().filter(|_| ours).and_then(|account| hub.claude_settings(account, &folder));
     let files: Vec<(&str, &Path)> = [("--settings", &settings), ("--resume", &record)].into_iter().filter_map(|(word, file)| Some((word, file.as_deref()?))).collect();
     let variable = account.as_ref().and_then(|account| account.variable());
@@ -724,6 +726,21 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let written = Arc::new(Mutex::new(Written::new(screen, output.map(Page::new))));
     let (listener, writes, handle) = (listening.clone(), written.clone(), app.clone());
     let (reads, read) = channel::<()>();
+    let (told, known) = channel::<()>();
+    let id = {
+        let mut terminals = lock(&hub.terminals);
+        if hub.leaves() {
+            return Err("updating");
+        }
+        if key.as_ref().is_some_and(|key| terminals.coming.contains(key)) {
+            return Err("isOpen");
+        }
+        // Only the start itself comes after this, and nothing else that can wait for a disk or a program.
+        ready(false)?;
+        terminals.coming.extend(key.clone());
+        terminals.last += 1;
+        terminals.last
+    };
     let on_output = Box::new(move |bytes: &[u8], reply: &dyn Fn(Vec<u8>)| {
         let _ = &reads; // its reader has this, and drops it when there is nothing more to read
         let (mut listener, now) = (lock(&listener), now_ms());
@@ -753,6 +770,11 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     });
     let handle = app.clone();
     let on_end = Box::new(move || {
+        // Its end does not come before the terminal is on the list and the page is told. One that was closed again before
+        // that was never there.
+        if known.recv().is_err() {
+            return;
+        }
         let hub = handle.state::<Hub>();
         let mut terminals = lock(&hub.terminals);
         let (mut missed, mut alone, mut unsent) = (false, None, None);
@@ -792,19 +814,29 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             auto::note(&handle, Kind::Ended, String::new(), tool, folder.to_string_lossy().into_owned(), &words);
         }
     });
-    let pty = Pty::open(&start, &programs, on_output, on_end).map_err(|_| "failed")?;
+    let pty = Pty::open(&start, &programs, on_output, on_end);
+    // The program begins in the folder, and the system can have waited for that once more. Meanwhile it may have become too
+    // late, or the user wants something else, or the app leaves: then it is closed as it begins, and nobody hears of it.
+    let still = ready(true);
+    let mut terminals = lock(&hub.terminals);
+    terminals.coming.retain(|other| Some(other) != key.as_ref());
+    let pty = pty.map_err(|_| "failed")?;
+    if let Err(why) = if hub.leaves() { Err("updating") } else { still } {
+        pty.close();
+        return Err(why);
+    }
     let terminal = Terminal { id, pid: pty.pid, account: account.as_ref().map(|account| account.name.clone()), key, listening, plain: plain.then(|| folder.clone()) };
     let first = first.map(|text| First { text, since: Instant::now(), idle: None, typed: 0 });
     // Never a plain terminal: what the user's shell shows is nobody else's, and goes into no log.
     let unseen = by_itself && !plain;
     let open = Open { pty, terminal, written, size: (cols, rows), tool, folder, first, saying: Arc::default(), untouched: Cell::default(), redrawn: None, since: Instant::now(), by, unseen };
     let view = open.view();
-    terminals.last = id;
     terminals.open.insert(id, open);
     if by_itself {
         let _ = app.emit("terminal-opened", view);
     }
     drop(terminals);
+    let _ = told.send(());
     if let (Some(conversation), Some(account)) = (conversation, account) {
         lock(&hub.accounts).moved(&conversation, record.as_ref().map(|_| account.name.as_str()));
     }
@@ -1498,7 +1530,7 @@ fn open_asked<R: Runtime>(app: &AppHandle<R>, file: &Path) {
     }
     let list: Vec<Asked> = std::fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
     for Asked { what, show } in list {
-        let Some(id) = open(app, what, 100, 30, None, By::User, &|| Ok(())).ok().filter(|_| show) else { continue };
+        let Some(id) = open(app, what, 100, 30, None, By::User, &|_| Ok(())).ok().filter(|_| show) else { continue };
         let app = app.clone();
         std::thread::spawn(move || {
             let hub = app.state::<Hub>();

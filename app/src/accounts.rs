@@ -9,6 +9,7 @@ use bellboard_core::tools::{by_id, ANTIGRAVITY, CLAUDE, CODEX};
 use bellboard_core::types::AccountInfo;
 use bellboard_core::usage::{ask_antigravity, ask_claude, ask_codex};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, Runtime, State};
 
@@ -78,6 +79,9 @@ impl Hub {
         let line = std::env::current_exe().ok().and_then(|program| status_line::setting(&program, &notes, &account.folder.join("settings.json"), folder));
         let name = if line.is_some() { format!("claude-session-{}", notes.file_name()?.to_str()?) } else { "claude-session.json".into() };
         let (file, text) = (self.scratch.with_file_name(name), session_settings(line));
+        // Two agents can begin at once. What the one has written the other must not write again while a program reads it.
+        static WRITES: Mutex<()> = Mutex::new(());
+        let _mine = lock(&WRITES);
         if !std::fs::read_to_string(&file).is_ok_and(|there| there == text) {
             std::fs::create_dir_all(file.parent()?).ok()?;
             std::fs::write(&file, text).ok()?;
