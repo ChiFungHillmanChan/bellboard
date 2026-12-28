@@ -1392,6 +1392,8 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
                     return;
                 }
             }
+            // It was about to end, and now it has.
+            let why = if why == "ending" { "gone" } else { why };
             let (key, name) = hub.session_in(id).map(|s| (s.key, s.name)).unzip();
             auto::unsent(&app, by, why);
             auto::note(&app, Kind::Unsent, name.unwrap_or_default(), tool, folder, account, why);
