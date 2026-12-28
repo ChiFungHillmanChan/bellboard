@@ -2399,6 +2399,13 @@ impl Lined {
     fn disk(&self, answers: usize) {
         *lock(&self.answers) = answers;
     }
+    /// The slow disk answers again, and every run that was on its way has come to its end. One that was given up asks on
+    /// until then, however late its thread has its turn. It would take an answer that is meant for the next run, and as
+    /// long as it is there no other one of its schedule is due.
+    fn disk_is_back(&self) {
+        self.disk(usize::MAX);
+        until("no run is on its way", || lock(&self.hub().line).comes.is_empty().then_some(()));
+    }
     /// The app waits for an answer of the slow disk, or will at its next question.
     fn hangs(&self) -> Option<()> {
         (*lock(&self.answers) == 0).then_some(())
@@ -2442,6 +2449,12 @@ impl Lined {
     fn waits(&self) -> Vec<String> {
         self.auto()["queue"].as_array().unwrap().iter().map(|one| last(&one["folder"])).collect()
     }
+    /// The user takes all of them out of it.
+    fn empties_line(&self) {
+        for one in self.auto()["queue"].as_array().unwrap() {
+            call(&self.window, "queue_remove", json!({ "id": one["id"] })).unwrap();
+        }
+    }
     fn is_open(&self, name: &str) -> Option<u32> {
         lock(&self.hub().terminals).open.iter().find(|(_, open)| open.folder.ends_with(name)).map(|(id, _)| *id)
     }
@@ -2462,13 +2475,16 @@ impl Lined {
         lock(&self.hub().terminals).open.values().for_each(Open::close);
         until("all have ended", || lock(&self.hub().terminals).open.is_empty().then_some(()));
     }
-    /// The next moment that the app sees is this one. If that is far away, the computer has slept.
+    /// The next moment that the app sees is this one. If that is far away, the computer has slept. What the app does then
+    /// is done, but for what it leaves to other threads: the start of a run, and what it writes down.
     fn sleeps_until(&self, time: i64) {
         self.clock.store(time, Ordering::SeqCst);
         until("the app has looked at the clock", || {
             assert!(self.hub().look_now(BOARD_MUST_LOOK));
             (self.hub().planned.looked.load(Ordering::SeqCst) == time).then_some(())
         });
+        // It says so before it goes on with what it has seen. The next look at the board begins after all that.
+        assert!(self.hub().look_now(BOARD_MUST_LOOK));
     }
     /// The time goes on until this moment, and the app looks at the clock by itself, as often as it has to.
     fn goes_on_until(&self, time: i64) {
@@ -2804,7 +2820,7 @@ fn a_schedule_runs_at_its_minute_and_what_was_missed_never_runs() {
     lined.goes_on_until(at(9, 0));
     let id = until("it runs", || lined.is_open("nightly"));
     until("that is written down", || (lined.ran(1) == "started").then_some(()));
-    assert_eq!(lined.log("started"), [entry("nightly", "schedule")]);
+    until("in the log too", || (lined.log("started") == [entry("nightly", "schedule")]).then_some(()));
     // It is still there when it is due again, a little later as the user has said so in between.
     assert_eq!(lined.change(1, every_day(543)).unwrap()["on"], true);
     lined.goes_on_until(at(9, 3));
@@ -2816,9 +2832,10 @@ fn a_schedule_runs_at_its_minute_and_what_was_missed_never_runs() {
     lined.sleeps_until(at(24 + 9, 30));
     until("that is written down", || (lined.ran(1) == "missed asleep").then_some(()));
     assert_eq!((&lined.schedule(1)["last"]["at"], &lined.schedule(1)["next"]), (&json!(at(24 + 9, 3) * 1000), &json!(at(48 + 9, 3) * 1000)), "it says when it was due");
+    until("in the log too", || (lined.log("missed") == [entry("nightly", "asleep")]).then_some(()));
     lined.goes_on_until(at(24 + 9, 36));
     lined.stays();
-    assert_eq!((lined.opened(), lined.log("missed"), lined.ran(2)), (1, vec![entry("nightly", "asleep")], "never".into()));
+    assert_eq!((lined.opened(), lined.log("missed").len(), lined.ran(2)), (1, 1, "never".into()));
 }
 
 /// What a run needs can be on a disk that takes hours to answer. When it does at last, its minute is long gone, and until
@@ -2842,7 +2859,7 @@ fn a_run_whose_disk_does_not_answer_is_missed_and_holds_up_no_other() {
     lined.goes_on_until(at(9, 7));
     until("that was no run that is still open", || (lined.log("missed") == missed(2)).then_some(()));
     assert_eq!((lined.schedule(1)["last"]["at"].clone(), lined.log("skipped")), (json!(at(9, 5) * 1000), vec![]));
-    lined.disk(usize::MAX);
+    lined.disk_is_back();
     lined.stays();
 
     // It can also be there at first, and be gone when the terminal is to be opened.
@@ -2851,7 +2868,7 @@ fn a_run_whose_disk_does_not_answer_is_missed_and_holds_up_no_other() {
     lined.disk(1);
     lined.goes_on_until(at(9, 12));
     until("that is written down", || (lined.log("missed") == missed(3)).then_some(()));
-    lined.disk(usize::MAX);
+    lined.disk_is_back();
     lined.stays();
     assert_eq!((lined.opened(), lined.ran(1), lined.log("missed")), (1, "missed late".into(), missed(3)));
 
@@ -2893,8 +2910,9 @@ fn a_run_whose_disk_stops_at_the_last_question_is_missed() {
     lined.clock.store(at(14, 0), Ordering::SeqCst);
     drop(disk);
     until("the user can read it", || (lined.ran(2) == "missed asleep").then_some(()));
+    until("in the log too", || (lined.log("missed") == [entry("one", "late"), entry("two", "asleep")]).then_some(()));
     lined.stays();
-    assert_eq!((lined.opened(), lined.log("missed")), (1, vec![entry("one", "late"), entry("two", "asleep")]));
+    assert_eq!(lined.opened(), 1);
     lined.end();
 }
 
@@ -2912,8 +2930,9 @@ fn a_run_whose_disk_does_not_answer_holds_up_none_that_is_due_later() {
             lined.goes_on_until(time);
             until("it runs at its minute", || (lined.ran(id) == "started").then_some(()));
         }
-        assert_eq!((lined.ran(1), lined.log("missed")), ("missed late".into(), vec![entry("slow", "late")]));
-        lined.disk(usize::MAX);
+        until("the user can read it", || (lined.log("missed") == [entry("slow", "late")]).then_some(()));
+        assert_eq!(lined.ran(1), "missed late");
+        lined.disk_is_back();
         lined.stays();
         assert_eq!(lined.opened(), 3);
         lined.end();
@@ -2930,19 +2949,18 @@ fn a_run_has_its_place_in_the_order_of_the_list_whichever_disk_answers_first() {
     lined.goes_on_until(at(8, 59));
     lined.disk(0);
     {
-        // Until this is dropped the app looks at the clock, and does not come as far as its line.
+        // Until this is dropped the app does not come as far as its line. The thread that looks at the clock can stand still
+        // there already, after a look at 08:59. So it is a click on "Save" that sees that it is nine: that looks too.
         let _still = lock(&hub.meter);
         lined.clock.store(at(9, 0), Ordering::SeqCst);
-        hub.refresh_now();
+        lined.change(1, json!({})).unwrap();
         until("two of them wait", || ([4, 5].map(|id| lined.ran(id)) == ["queued", "queued"]).then_some(()));
         until("two start", || ([1, 2].map(|id| lined.ran(id)) == ["started", "started"]).then_some(()));
         assert_eq!((lined.opened(), lined.waits(), lined.ran(3)), (2, vec!["four".to_string(), "five".into()], "never".into()));
         lined.disk(usize::MAX);
         until("its folder is found at last", || (lined.ran(3) == "queued").then_some(()));
         assert_eq!((lined.opened(), lined.waits()), (2, ["three", "four", "five"].map(String::from).to_vec()));
-        for one in lined.auto()["queue"].as_array().unwrap() {
-            call(&lined.window, "queue_remove", json!({ "id": one["id"] })).unwrap();
-        }
+        lined.empties_line();
     }
     lined.end();
 }
@@ -2963,10 +2981,10 @@ fn a_run_that_does_not_answer_gives_its_place_back() {
     lined.goes_on_until(at(9, 2));
     until("it has been given up", || (lined.ran(1) == "missed late").then_some(()));
     until("the next one has the place", || (lined.ran(2) == "started").then_some(()));
-    lined.disk(usize::MAX);
-    lined.asks(0);
+    until("in the log too", || (lined.log("missed") == [entry("slow", "late")] && lined.log("started") == [entry("next", "queue")]).then_some(()));
+    lined.disk_is_back();
     lined.stays();
-    assert_eq!((lined.opened(), lined.log("missed"), lined.log("started")), (1, vec![entry("slow", "late")], vec![entry("next", "queue")]));
+    assert_eq!((lined.opened(), lined.log("missed").len(), lined.log("started").len()), (1, 1, 1));
     lined.end();
 
     // One that the user has asked for is never too late. All the same nobody has to wait for it for ever.
@@ -2998,7 +3016,7 @@ fn a_run_does_not_wait_for_a_disk_that_has_not_answered_the_last_one() {
         assert_eq!(lined.ran(1), "missed late");
         lined.asks(1);
     }
-    assert_eq!(lined.log("missed").len(), 3);
+    until("in the log too", || (lined.log("missed").len() == 3).then_some(()));
 
     // The user can try it all the same. Then they choose another folder, and nothing waits for the old one any more.
     let clicked = lined.runs(1);
@@ -3032,8 +3050,7 @@ fn a_run_is_late_also_when_the_clock_is_set_back() {
     assert_eq!(lined.ran(1), "never", "it can still answer");
     lined.goes_on_until(at(8, 2));
     until("the user can read it", || (lined.ran(1) == "missed late").then_some(()));
-    lined.disk(usize::MAX);
-    lined.asks(0);
+    lined.disk_is_back();
     lined.stays();
 
     // The same when its turn in the line has come.
@@ -3134,7 +3151,7 @@ fn a_run_over_which_the_computer_falls_asleep_is_missed() {
     lined.sleeps_until(at(14, 0));
     until("the user can read it", || (lined.ran(1) == "missed asleep").then_some(()));
     assert_eq!(lined.schedule(1)["last"]["at"], at(9, 0) * 1000);
-    lined.disk(usize::MAX);
+    lined.disk_is_back();
     lined.stays();
     until("in the log once", || (lined.log("missed") == missed(1)).then_some(()));
 
@@ -3145,7 +3162,7 @@ fn a_run_over_which_the_computer_falls_asleep_is_missed() {
     lined.goes_on_until(at(14, 5));
     until("its terminal is being opened", || lined.hangs());
     lined.clock.store(at(20, 0), Ordering::SeqCst);
-    lined.disk(usize::MAX);
+    lined.disk_is_back();
     until("the user can read it", || (lined.schedule(1)["last"]["at"] == at(14, 5) * 1000).then_some(()));
     until("in the log once more", || (lined.log("missed") == missed(2)).then_some(()));
     lined.stays();
@@ -3183,9 +3200,9 @@ fn a_run_that_waits_in_the_line_is_missed_when_the_computer_sleeps() {
     missed.sort();
     assert_eq!(missed, [entry("one", "asleep"), entry("two", "asleep")]);
     lined.rests(&works);
-    until("the user's own starts", || lined.is_open("mine"));
+    until("the user's own starts", || (lined.log("started") == [entry("mine", "queue")]).then_some(()));
     lined.stays();
-    assert_eq!((lined.opened(), lined.log("started")), (2, vec![entry("mine", "queue")]));
+    assert_eq!((lined.opened(), lined.log("started").len()), (2, 1));
     lined.end();
 }
 
@@ -3305,6 +3322,8 @@ fn a_schedule_runs_once_however_many_ask_for_it_at_once() {
     lined.clock.store(at(9, 0), Ordering::SeqCst);
     let said = [(); 12].map(|_| lined.runs(1)).map(|one| one.join().unwrap());
     lined.sleeps_until(at(9, 0));
+    // The time stands still until then: one that needs two minutes of it to start would be too late.
+    until("one of them has started it", || (lined.log("started") == [entry("nightly", "schedule")]).then_some(()));
     lined.goes_on_until(at(9, 2));
     lined.stays();
     assert!(said.iter().all(|said| matches!(said, Ok(()) | Err("open"))) && said.iter().filter(|said| said.is_ok()).count() <= 1, "{said:?}");
@@ -3435,7 +3454,8 @@ fn a_run_whose_tool_ends_at_once_has_failed() {
     failed(2);
     lined.disk(usize::MAX);
     clicked.join().unwrap().unwrap();
-    assert_eq!((lined.ran(2), lined.log("unsent").len()), ("failed ended".into(), 2));
+    until("and the log", || (lined.log("unsent").len() == 2).then_some(()));
+    assert_eq!(lined.ran(2), "failed ended");
 
     // One that the user closes has not failed, also when it still had its first message.
     lined.run(3).unwrap();
@@ -3468,7 +3488,7 @@ fn nothing_is_run_while_the_app_leaves() {
     assert_eq!((lined.run(1), lined.ran(1)), (Err(json!("updating")), "never".into()));
     lined.goes_on_until(at(9, 0));
     until("the user can read why", || (lined.ran(1) == "skipped updating").then_some(()));
-    assert_eq!(lined.log("skipped"), [entry("nightly", "updating")]);
+    until("in the log too", || (lined.log("skipped") == [entry("nightly", "updating")]).then_some(()));
     update::stay(&lined.hub());
     lined.goes_on_until(at(9, 2));
     lined.stays();

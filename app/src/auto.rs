@@ -161,7 +161,7 @@ pub struct Line {
     waiting: Vec<Waiting>,
     /// The runs that are on their way, by the number of their schedule. Until one has arrived neither a terminal nor the
     /// line knows of it.
-    comes: HashMap<u64, Arc<Coming>>,
+    pub comes: HashMap<u64, Arc<Coming>>,
     /// The last number given in the line.
     last: u64,
     /// When the app itself last opened one, in milliseconds since 1970.
