@@ -131,6 +131,13 @@ pub fn waits_now(claude_dir: &Path, s: &Session) -> bool {
     file.map_or(s.lamp() == Lamp::Waiting, |file| serde_json::from_slice::<Value>(&file).map_or(true, |v| v["status"] == "waiting"))
 }
 
+/// Whether this session has nothing to do at this very moment. The board can still show it like that when it has just begun:
+/// while the file is half written, the last state that could be read stays. Then nobody can tell, and it counts as busy.
+pub fn idle_now(claude_dir: &Path, s: &Session) -> bool {
+    let file = s.pid.and_then(|pid| fs::read(claude_dir.join("sessions").join(format!("{pid}.json"))).ok());
+    s.lamp() == Lamp::Idle && file.is_none_or(|file| serde_json::from_slice::<Value>(&file).is_ok_and(|v| v["status"] == "idle"))
+}
+
 impl AgentAdapter for ClaudeAdapter {
     fn list_sessions(&mut self, now: i64) -> Vec<Session> {
         let files = self.files.read(&self.claude_dir.join("sessions"), &mut self.running);
@@ -359,6 +366,23 @@ mod tests {
         let asks = Session { status: Status::Waiting, ..s };
         assert!(waits_now(&home.claude_dir, &asks), "then it is as the board shows it");
         assert!(waits_now(&home.claude_dir, &Session { pid: None, ..asks }));
+    }
+
+    #[test]
+    fn whether_it_has_nothing_to_do_at_this_moment() {
+        let home = FakeHome::new();
+        home.session(101, json!({ "sessionId": "s-1", "status": "idle", "cwd": "/w" }));
+        let s = make(&home, Ok("[]")).list_sessions(NOW).remove(0);
+        assert!(idle_now(&home.claude_dir, &s));
+        for status in ["busy", "shell", "waiting", "something new"] {
+            home.session(101, json!({ "sessionId": "s-1", "status": status, "cwd": "/w" }));
+            assert!(!idle_now(&home.claude_dir, &s), "{status}");
+        }
+        home.raw("101.json", "{\"pid\":101,\"sta");
+        assert!(!idle_now(&home.claude_dir, &s), "being written now, so nobody can tell");
+        std::fs::remove_file(home.sessions_dir.join("101.json")).unwrap();
+        assert!(idle_now(&home.claude_dir, &s), "a version that writes no such file is as the board shows it");
+        assert!(!idle_now(&home.claude_dir, &Session { status: Status::Busy, ..s }));
     }
 
     #[test]

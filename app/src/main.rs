@@ -3,7 +3,7 @@
 use bellboard_core::accounts::{Account, Accounts, Shared};
 use bellboard_core::activity::{Activities, Kind};
 use bellboard_core::attention::{Event, EventKind};
-use bellboard_core::claude::{asks_now, waits_now, ClaudeAccounts};
+use bellboard_core::claude::{asks_now, idle_now, waits_now, ClaudeAccounts};
 use bellboard_core::cli::{login_shell, run_claude_agents, Clis, NOT_INSTALLED};
 use bellboard_core::control::{background, end, place_of, Background};
 use bellboard_core::history::{History, Past};
@@ -990,6 +990,10 @@ fn stop(hub: State<Hub>, key: &str, remove: bool, force: bool, window: bool, sin
         return if since.is_none() || force { Ok(()) } else { Err("changed".into()) };
     };
     if since.is_some_and(|since| auto::idle_long(&s, now_ms()).is_none_or(|(now, _)| now != since)) {
+        return Err("changed".into());
+    }
+    // The board can still show what its status file said before.
+    if since.is_some() && s.tool == CLAUDE && !idle_now(&hub.account(s.tool, &s.account)?.folder, &s) {
         return Err("changed".into());
     }
     if remove && (s.job.is_none() || s.pid.is_some()) {

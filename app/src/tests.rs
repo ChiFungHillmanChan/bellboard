@@ -4490,6 +4490,12 @@ fn an_agent_is_closed_as_an_idle_one_only_while_it_is() {
     assert_eq!(close(&begins, false), changed, "it works");
     says(&begins, "idle");
     assert_eq!(close(&begins, false), changed, "it has done something since then, and nobody has seen that yet");
+    // The board goes by what it could read last while the file is half written. By then the agent can have begun to work.
+    let file = place.base.join(format!("config/sessions/{}.json", rests.pid.unwrap()));
+    let whole = fs::read(&file).unwrap();
+    fs::write(&file, "{\"pid\":").unwrap();
+    assert_eq!(close(&rests, false), changed, "nobody can tell what it does now");
+    fs::write(&file, whole).unwrap();
     assert!(runs(&begins) && runs(&rests));
     assert_eq!(close(&rests, false), Ok(Value::Null));
     until("this one has ended", || (!runs(&rests)).then_some(()));
