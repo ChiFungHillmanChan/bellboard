@@ -1,7 +1,7 @@
 // The dialog in which the user sets up a schedule: what starts, and when. The list of them is in auto.js. Whether it is
 // right is for the app to say (`check` in core/src/schedule.rs). The page only says it beside the field.
-import { $, el, put } from "./dom.js";
-import { drawCards, drawFolders, drawOptions, slides } from "./form.js";
+import { $, confirmed, el, put } from "./dom.js";
+import { card, drawCards, drawFolders, drawOptions, slides } from "./form.js";
 import { minutesOf, shortPath, timeOfDay } from "./format.js";
 import { sync } from "./sync.js";
 
@@ -20,7 +20,8 @@ let old = null; // the one that is changed, as it was when the dialog opened, or
 let now = {}; // what is chosen: { tool, account, kind, days, phone }. The rest is in its field.
 let bad = null; // what the app has said of it last: { field, words }
 let openings = 0; // how often the dialog was opened: an answer that comes late may be about another one
-let saving = false;
+let saving = 0; // which of these the app has been asked to save, and has not answered yet
+let begun = ""; // what `filled` gave when the dialog opened
 
 const markEdge = slides($("plan-form"));
 
@@ -38,6 +39,8 @@ function accounts() {
 const account = () => (can("accounts") ? now.account : null);
 /** Whether it would start something else than what the user has tried. The app has the same rule (`put`). */
 const isOther = () => old !== null && (old.tool !== now.tool || old.folder !== folder() || (old.account ?? "") !== (account() ?? ""));
+/** All that the user can have typed and chosen. */
+const filled = () => JSON.stringify([now, ["name", "folder", "first", "time", "hours"].map((id) => $(`plan-${id}`).value)]);
 
 export function openEditor(schedule = null) {
   if (!ctx?.state || $("plan").open) return;
@@ -56,8 +59,16 @@ export function openEditor(schedule = null) {
   $("plan").showModal();
   drawEditor(ctx);
   $("plan-hours").value = String(when?.hours ?? 6);
+  begun = filled();
   $("plan-what").scrollTop = 0;
   $("plan-name").focus();
+}
+
+/** Closes the dialog. What was typed there is lost then, and a first message can be long, so that needs a yes. */
+async function leave() {
+  const { t } = ctx;
+  if (saving !== openings && filled() !== begun && !(await confirmed({ title: t("plan.leaveH"), text: t("plan.leave"), yes: t("plan.leaveYes") }))) return;
+  $("plan").close();
 }
 
 /** Each time the page is drawn. What somebody types stays as it is. */
@@ -77,7 +88,7 @@ export function drawEditor(next) {
   sync($("plan-days"), DAYS, String, (day) => {
     const box = Object.assign(el("input"), { type: "checkbox", value: day });
     box.addEventListener("change", () => change({ days: now.days ^ (1 << day) }, "plan-days"));
-    return el("label", "tool", box, el("span"));
+    return card(box);
   }, (node, day) => {
     const [box, name] = node.children;
     box.checked = Boolean(now.days & (1 << day));
@@ -91,6 +102,7 @@ export function drawEditor(next) {
   $("plan-phone").checked = now.phone;
   put($("plan-phone-hint"), can("phone") && now.phone ? t(`confirm.phone.${now.tool}`) : "");
   put($("plan-off"), old?.on && isOther() ? t("plan.off") : "");
+  $("plan-save").disabled = saving === openings;
   for (const node of $("plan").querySelectorAll(".error")) {
     const of = node.id.replace(/-error$/, "");
     put(node, bad?.field === of ? bad.words() : "");
@@ -111,7 +123,20 @@ function change(what, ...fields) {
 for (const id of ["plan-name", "plan-folder", "plan-first", "plan-time"]) $(id).addEventListener("input", () => change({}, id));
 $("plan-account").addEventListener("change", () => change({ account: $("plan-account").value }));
 $("plan-phone").addEventListener("change", () => change({ phone: $("plan-phone").checked }));
-$("plan-cancel").addEventListener("click", () => $("plan").close());
+$("plan-cancel").addEventListener("click", leave);
+// On the document, because nothing in the dialog has the focus after a click beside its fields.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return; // that one belongs to the input method
+  if (!$("plan").open || document.querySelectorAll("dialog[open]").length > 1) return; // it is for the question over it
+  event.preventDefault();
+  event.stopPropagation(); // it closes one thing, and not what is behind the dialog too
+  if (!event.repeat) leave();
+}, true);
+// For whatever else means the same. It is not enough: Chrome lets a page say no to this only once without a click between.
+$("plan").addEventListener("cancel", (event) => {
+  event.preventDefault();
+  leave();
+});
 
 function when() {
   const at = minutesOf($("plan-time").value) ?? NO_TIME;
@@ -126,26 +151,23 @@ function fieldOf(code, { kind, days }) {
 }
 
 async function save() {
-  if (saving) return;
+  if (saving === openings) return; // the app has not answered yet
   const [mine, says] = [openings, when()];
   const same = !isOther() && old ? old.account : account(); // as it was written down, also if that says nothing
   const schedule = { id: old?.id ?? 0, name: $("plan-name").value.trim(), tool: now.tool ?? "", folder: folder(), account: same, first: $("plan-first").value, phone: now.phone && can("phone"), when: says, on: Boolean(old?.on) && !isOther() };
-  saving = true;
-  try {
-    await ctx.keepSchedule(schedule);
-    if (mine === openings) $("plan").close();
-  } catch (code) {
-    // Whoever has closed the dialog in the meantime does not want it any more.
-    if (mine !== openings || !$("plan").open) return;
-    bad = fieldOf(String(code), says);
-    drawEditor(ctx);
-    const field = $(bad.field);
-    (field.matches("div") ? field.querySelector("input:checked") ?? field.querySelector("input") : field)?.focus();
-    field.scrollIntoView({ block: "nearest" });
-    $(`${bad.field}-error`).scrollIntoView({ block: "nearest" });
-  } finally {
-    saving = false;
-  }
+  saving = mine;
+  drawEditor(ctx);
+  const code = await ctx.keepSchedule(schedule).then(() => null, String);
+  if (saving === mine) saving = 0;
+  // Whoever has closed the dialog in the meantime does not want it any more.
+  if (mine !== openings || !$("plan").open) return;
+  if (code === null) return $("plan").close();
+  bad = fieldOf(code, says);
+  drawEditor(ctx);
+  const field = $(bad.field);
+  (field.matches("div") ? field.querySelector("input:checked") ?? field.querySelector("input") : field)?.focus();
+  field.scrollIntoView({ block: "nearest" });
+  $(`${bad.field}-error`).scrollIntoView({ block: "nearest" });
 }
 $("plan-form").addEventListener("submit", (event) => {
   event.preventDefault();

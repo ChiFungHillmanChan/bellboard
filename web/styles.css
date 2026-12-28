@@ -106,7 +106,7 @@ select {
 .btn:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--text); color: var(--window); border-color: transparent; }
 .btn.danger { color: var(--red-text); }
 .btn.icon { padding: 6px 9px; line-height: 1; }
-.btn[disabled] { opacity: .45; filter: none; }
+.btn:is([disabled], [aria-disabled="true"]) { opacity: .45; filter: none; }
 .seg { display: inline-flex; padding: 2px; border-radius: 999px; background: var(--well); }
 .seg button { font: 500 12.5px/1 var(--ui); padding: 6px 12px; border: 0; border-radius: 999px; background: transparent; color: var(--second); }
 .seg button[aria-pressed="true"] { background: var(--control); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, .16); }
@@ -471,7 +471,7 @@ legend, dialog label[for], .label { font-size: 12.5px; font-weight: 500; color: 
 .tool { position: relative; display: grid; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--control); font-weight: 500; }
 .tool input { position: absolute; opacity: 0; inset: 0; margin: 0; width: 100%; height: 100%; }
 .tool.chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.tool:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.tool.focus { outline: 3px solid var(--accent); outline-offset: 2px; }
 input:is([type="text"], [type="time"]) { font: 13px/1.3 var(--code); padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--control); color: var(--text); }
 input[type="text"] { width: 100%; }
 #plan [aria-invalid="true"] { border-color: var(--red-text); }

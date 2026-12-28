@@ -2333,6 +2333,11 @@ try {
   const chooses = (kind) => run(`$$("#plan-kinds input").find((n) => n.value === "${kind}").click()`);
   const saves = () => run(`$$("#plan-save")[0].click()`);
   const saved = async () => (await called("schedule_put")).map(({ schedule }) => schedule);
+  /** Nothing that was typed or chosen there goes without a yes. */
+  const throwsAway = async () => { assert.deepEqual(await question("Close without saving?"), ["What you have typed and chosen here is lost then.", "Don't save"]); await decide(true); await editorGone(); };
+  /** For 600 ms after a change the list takes no click of the mouse. That is a time, and nothing on the page says when it
+   *  is over. */
+  const calm = `await wait(700)`;
 
   await scene("with no schedule there is one sentence and the button for a new one", async () => {
     await run(`${planned} push(); ${automation}`);
@@ -2404,19 +2409,56 @@ try {
     await shows(planNames, ["other", "weekly"], "read again: the clock or the zone may be another one now");
   });
 
+  await scene("a click in the list of schedules never reaches a button that has just moved under the pointer", async () => {
+    // Where the page does not hold what is in sight in its place by itself, as in WebKit.
+    await run(`${resting}${planned} replies.schedule_run = async () => { throw "failed"; }; push(); ${automation}; document.head.append(Object.assign(document.createElement("style"), { textContent: "* { overflow-anchor: none !important; }" }))`);
+    await resize(560, 420);
+    const did = async () => [...await called("schedule_put"), ...await called("schedule_run")];
+    /** Something moves this button of B, and the user clicks there at once: with the mouse, or with a key, which goes to
+     *  the button that has the focus, wherever that is. */
+    const afterMove = (i, change, detail) => run(`const button = () => at("B").querySelectorAll("button")[${i}], top = () => button().getBoundingClientRect().top;
+      idles = []; tell(); push(); plans(...["A", "B"].map((name, i) => plan({ id: i + 1, name, on: true, tried: true, next: day(1), last: { at: day(0, 3), how: "started" } })));
+      await till(() => at("B") && button().getAttribute("aria-checked") !== "false"); await framed(); ${calm}; calls.length = 0;
+      const before = top(); ${change}; await till(() => top() !== before); button().dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} }))`);
+    for (const [what, change] of [
+      ["the row above it grows", `changes(1, { open: true, last: { at: day(0, 3), how: "failed", why: "unsent" } })`],
+      ["one more agent is idle", `rest(["gone quiet", 11, 200])`],
+      ["a schedule before it is gone", `plans(kept[1])`],
+    ]) for (const [i, button] of ["the switch", "Run now"].entries()) {
+      await afterMove(i, change, 1);
+      assert.deepEqual(await did(), [], `${what}, and nobody has meant ${button}`);
+      assert.equal(await run(`return at("B").querySelector("[role=switch]").getAttribute("aria-checked")`), "true", "the switch shows what is so");
+      await run(`${calm}; at("B").querySelectorAll("button")[${i}].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))`);
+      await shows(async () => (await did()).map((args) => args.id ?? args.schedule.id), [2], `${what}: once it can have been read, ${button} works`);
+      await afterMove(i, change, 0);
+      await shows(async () => (await did()).map((args) => args.id ?? args.schedule.id), [2], `${what}: a key goes to ${button} all the same`);
+    }
+    // The page is drawn each second, and mostly nothing has moved. And what a click moves itself is no reason to take none:
+    // what went wrong last stands above the list, and goes with it.
+    for (const i of [0, 1]) {
+      await run(`press("B", "Run now"); await till(() => $$("#notice")[0].checkVisibility()); ${calm}; calls.length = 0; push({ id: "one more" }); at("B").querySelectorAll("button")[${i}].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))`);
+      await shows(async () => (await did()).map((args) => args.id ?? args.schedule.id), [2], "nothing has moved before the click");
+    }
+    await run(`$$("#settings-done")[0].click(); ${calm}; calls.length = 0; ${automation}; at("B").querySelectorAll("button")[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))`);
+    assert.deepEqual(await did(), [], "whoever has just come there has not read it yet");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await scene("a schedule can be switched on once it has been tried", async () => {
     await run(`${planned} push(); ${automation}; plans(plan())`);
     const knob = () => run(`const node = $$("#schedules [role=switch]")[0], says = document.getElementById(node.getAttribute("aria-describedby")); return [node.disabled, node.getAttribute("aria-checked"), says?.checkVisibility() ? says.textContent : null]`);
     await shows(knob, [true, "false", "Try it once first"]);
     await run(`changes(1, { tried: true })`);
     await shows(knob, [false, "false", null]);
+    await run(calm);
     await click("#schedules [role=switch]");
     await shows(knob, [false, "true", null]);
     const [{ on, id, first, ...rest }] = await saved();
     assert.deepEqual([on, id, first, "next" in rest, "open" in rest], [true, 1, "go on", false, false], "all of it, but for what only the app knows");
+    await run(calm);
     await click("#schedules [role=switch]");
     await shows(knob, [false, "false", null]);
-    await run(`replies.schedule_put = async () => { throw "failed"; }`);
+    await run(`replies.schedule_put = async () => { throw "failed"; }; ${calm}`);
     await click("#schedules [role=switch]");
     await shows(() => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), "nightly: That did not work. Please try again.");
     assert.deepEqual(await knob(), [false, "false", null]);
@@ -2517,9 +2559,105 @@ try {
     await shows(says, [[["plan-time", "Choose a time."]], "plan-time", 1]);
     assert.deepEqual((await saved()).at(-1).when, { kind: "weekly", days: 0b100, at: 1440 }, "that is no minute of a day, and the app decides");
     await strike("Escape", 27);
-    await editorGone();
+    await throwsAway();
     await run(`$$("#schedule-add")[0].click()`);
     await shows(async () => (await says())[0], [], "the next one begins without it");
+  });
+
+  await scene("what was typed for a schedule is thrown away only after a yes", async () => {
+    await run(`${planned} push(); ${automation}; plans(plan({ tried: true })); await till(() => at("nightly")); $$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    await strike("Escape", 27);
+    await editorGone();
+    assert.equal(await run(`return $$("#settings")[0].hidden`), false, "nothing was typed, so there is no question, and Escape has closed one thing");
+    const long = "say what fails ".repeat(100);
+    const typed = () => run(`return ["name", "first"].map((id) => $$("#plan-" + id)[0].value)`);
+    for (const [has, leave] of [["plan-first", () => strike("Escape", 27)], ["", () => strike("Escape", 27)], ["plan-first", () => run(`$$("#plan-cancel")[0].click()`)]]) {
+      await run(`$$("#schedule-add")[0].click()`);
+      await editorOpen("New schedule");
+      await fill({ first: long, name: "tests" });
+      await run(has ? `$$("#${has}")[0].focus()` : `document.activeElement.blur()`); // as after a click beside the fields
+      await leave();
+      await question("Close without saving?");
+      await decide(false);
+      assert.deepEqual([await typed(), await run(`return $$("#plan")[0].open`)], [["tests", long], true]);
+      if (has) await shows(() => run(`return document.activeElement.id`), has, "the user goes on where they were");
+      await leave();
+      await throwsAway();
+    }
+    await run(`$$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    assert.deepEqual(await typed(), ["", ""]);
+    await run(`$$("#plan-cancel")[0].click()`);
+    await editorGone();
+    // The same for one that is there already, also when only something was chosen.
+    for (const choose of [() => fill({ time: "10:00" }), () => run(`$$("#plan-phone")[0].click()`), () => chooses("weekly")]) {
+      await run(`press("nightly", "Edit")`);
+      await editorOpen("Edit schedule");
+      await choose();
+      await run(`$$("#plan-cancel")[0].click()`);
+      await throwsAway();
+    }
+    assert.deepEqual(await saved(), []);
+  });
+
+  await scene("Save and Run now show that the app has not answered yet, and hold up no other schedule", async () => {
+    await run(`${planned} push(); ${automation}; plans(plan({ tried: true }), plan({ name: "other", tried: true }))`);
+    await shows(planNames, ["nightly", "other"]);
+    const busy = () => run(`return $$("#schedules .pref").map((line) => { const node = line.querySelector(".pair button"); return [node.getAttribute("aria-disabled") === "true", Number(getComputedStyle(node).opacity) < 1]; })`);
+    assert.deepEqual(await busy(), [[false, false], [false, false]]);
+    await run(`replies.schedule_run = ({ id }) => new Promise((done, fails) => { (window.answers ??= {})[id] = fails; }); at("nightly").querySelector(".pair button").focus(); press("nightly", "Run now")`);
+    await shows(busy, [[true, true], [false, false]]);
+    assert.equal(await run(`return document.activeElement === at("nightly").querySelector(".pair button")`), true, "whoever has pressed it with a key does not lose their place");
+    await run(`press("nightly", "Run now"); press("other", "Run now")`);
+    await shows(busy, [[true, true], [true, true]]);
+    await run(`press("nightly", "Run now")`);
+    assert.deepEqual(await called("schedule_run"), [{ id: 1 }, { id: 2 }], "each is asked for once");
+    await run(`answers[1]("noFolder")`);
+    await shows(busy, [[false, false], [true, true]]);
+    // One that is not saved yet, and another one after it.
+    await run(`window.puts = []; replies.schedule_put = () => new Promise((done, fails) => { puts.push(fails); }); $$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    const save = () => run(`return $$("#plan-save")[0].disabled`);
+    await fill({ name: "one", first: "go on", folder: "/w/shop" });
+    assert.equal(await save(), false);
+    await saves();
+    await shows(save, true);
+    await run(`$$("#plan-form")[0].requestSubmit()`);
+    assert.equal((await saved()).length, 1, "also with Enter there is only one");
+    await strike("Escape", 27);
+    await editorGone();
+    await run(`$$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    assert.equal(await save(), false, "this one is not being saved");
+    await fill({ name: "two", first: "go on", folder: "/w/shop" });
+    await saves();
+    await shows(async () => (await saved()).map(({ name }) => name), ["one", "two"]);
+    await run(`puts[0]("failed")`);
+    assert.deepEqual([await run(`await framed(); return $$("#plan .error").filter((n) => n.checkVisibility()).length`), await save()], [0, true], "what is said about the first is not said about the second");
+    await run(`puts[1]("badName")`);
+    await shows(() => run(`return [$$("#plan-name-error")[0].checkVisibility(), $$("#plan-save")[0].disabled, document.activeElement.id]`), [true, false, "plan-name"]);
+  });
+
+  await scene("the cards and the days have the ring of the focus, for the keyboard and not for the mouse", async () => {
+    await run(`${planned} push(); ${automation}; await till(() => $$("#schedule-add")[0]?.checkVisibility())`);
+    // A script says which: the oldest WebKit that the app runs in has no ":has()".
+    const rings = (dialog) => run(`return $$("${dialog} .tool").filter((n) => n.classList.contains("focus")).map((n) => [n.querySelector("input").value, getComputedStyle(n).outlineStyle])`);
+    const steps = async (dialog, until) => { for (let i = 0; i < 20 && (await rings(dialog))[0]?.[0] !== until; i++) await strike("Tab", 9); return rings(dialog); };
+    await run(`$$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    assert.deepEqual(await rings("#plan"), []);
+    for (const value of ["claude", "daily"]) assert.deepEqual(await steps("#plan", value), [[value, "solid"]]);
+    await chooses("weekly");
+    for (const value of ["weekly", "0", "1"]) assert.deepEqual(await steps("#plan", value), [[value, "solid"]]);
+    await click("#plan-days label:nth-child(3)");
+    await shows(() => rings("#plan"), [], "with the mouse the user knows where they are");
+    await run(`$$("#plan-cancel")[0].click()`);
+    await throwsAway();
+    await run(`$$("[data-new]")[0].click(); await till(() => $$("#new")[0].open); $$("#new input[type=radio]")[0].checked = true; $$("#new input[type=radio]")[0].focus()`);
+    await strike("Tab", 9);
+    await strike("Tab", 9, 8);
+    await shows(() => rings("#new"), [["claude", "solid"]], "in the dialog for a new agent too");
   });
 
   await scene("whoever changes what a schedule starts hears before saving that it is switched off", async () => {
@@ -2565,7 +2703,7 @@ try {
     await shows(() => value("folder"), "~/other");
     assert.equal(await warns(), null);
     await strike("Escape", 27);
-    await editorGone();
+    await throwsAway();
     // An account that is not there any more is not changed for another one by itself.
     await run(`press("old", "Edit")`);
     await editorOpen("Edit schedule");
@@ -2605,6 +2743,7 @@ try {
 
   await scene("a double click on Run now asks for one run", async () => {
     await run(`${planned} push(); ${automation}; plans(plan({ tried: true })); replies.schedule_run = () => new Promise((done) => { window.opens = () => { runs(1); done(null); }; }); await till(() => at("nightly")); at("nightly").id = "one"`);
+    await run(calm);
     await click("#one .pair button", 2);
     await run(`await till(() => window.opens); at("nightly").querySelectorAll(".pair button")[0].click(); opens()`);
     await terminalHasKeys();
@@ -2683,6 +2822,7 @@ try {
       for (const id of ["claude", "plan-folder", "plan-first", "weekly", "0", "6", "plan-time", "plan-phone", "plan-cancel", "plan-save"]) assert.ok(ids.includes(id), `${where}: ${id} is reached, ${ids}`);
       assert.deepEqual(reached.filter(([, seen]) => !seen), [], `${where}: whatever has the focus is in sight`);
       await run(`$$("#plan-cancel")[0].click()`);
+      await decide(true);
       await editorGone();
     }
     await run(`localStorage.clear()`);
@@ -5065,6 +5205,10 @@ try {
     await shows(async () => (await planNames()).length, 7);
     await at("schedules-many", top, [[1280, 820], [900, 600], [560, 420]]);
     await at("schedules-many-end", `$$("#schedules > .small")[1].scrollIntoView({ block: "end" })`, [[560, 420]]);
+    await at("schedules-open", `$$("#schedules .pref")[5].scrollIntoView({ block: "center" })`);
+    // One that the app has not started yet.
+    await run(`replies.schedule_run = () => new Promise(() => {}); $$("#schedules .pref")[5].querySelectorAll("button")[1].click()`);
+    await at("schedules-busy", `$$("#schedules .pref")[5].scrollIntoView({ block: "center" })`, [[560, 420]]);
     await run(`$$("#schedules [role=switch]")[1].focus()`);
     await strike("Shift", 16); // with the ring of the focus, as with the keyboard
     await at("schedules-focus", "", [[560, 420]]);
@@ -5095,11 +5239,14 @@ try {
     await until(async () => assert.ok(await run(`return $$("#plan-days-error")[0].checkVisibility()`)));
     await at("plan-no-day");
     await run(`$$("#plan-cancel")[0].click()`);
+    await at("plan-leave");
+    await decide(true);
     await editorGone();
     await run(`$$("#schedules .pref button")[6].click(); await till(() => $$("#plan")[0].open)`);
     await fill({ folder: "~/projects/shop" });
     await at("plan-off");
     await run(`$$("#plan-cancel")[0].click()`);
+    await decide(true);
     await editorGone();
     // What is said when it does not run, and before one is deleted.
     await run(`replies.schedule_run = async () => { throw "open"; }; $$("#schedules .pref")[4].querySelectorAll("button")[1].click()`);

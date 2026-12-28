@@ -284,11 +284,14 @@ const askId = (s) => s.ask?.id ?? (s.says ? `${s.terminal}:${s.says.number}` : u
 // The cards have just moved, so a second click could land on another question.
 const settle = { shown: "", until: 0 };
 const settleLine = { shown: "", until: 0 }; // the same for the agents that wait in the line, which are under the cards
+const settlePlans = { shown: "", until: 0 }; // and for the list of schedules in Settings
 const hold = (place) => { place.until = performance.now() + 600; };
 /** `now`: all that decides where something stands. */
 const moved = (place, now) => { if (place.shown !== now) { place.shown = now; hold(place); } };
-/** Where each button in there is on the screen. */
-const buttonsAt = (id) => [...$(id).querySelectorAll("button")].map((node) => { const { x, y } = node.getBoundingClientRect(); return `${x} ${y}`; }).join();
+/** With the mouse only what was under the pointer long enough to be read. A key goes to the button that has the focus. */
+const isMeant = (place, { detail }) => !detail || performance.now() > place.until;
+/** Where each button in there is on the screen. The part of a section is there once somebody has been in the section. */
+const buttonsAt = (id) => [...$(id)?.querySelectorAll("button") ?? []].map((node) => { const { x, y } = node.getBoundingClientRect(); return `${x} ${y}`; }).join();
 
 /** Sends one answer, and only while the terminal's screen shows what the user has just read: `seen`
  *  says whether it does. The terminal may be one that is not on the page's screen. */
@@ -600,8 +603,7 @@ async function takeOut(id) {
 function renderQueue() {
   const { queue } = auto;
   $("queue").hidden = showsPast || !queue.length;
-  // With the mouse only what was under the pointer long enough to be read. A key goes to the button that has the focus.
-  const act = (run) => (id, event) => { if (!event.detail || performance.now() > settleLine.until) run(id); };
+  const act = (run) => (id, event) => { if (isMeant(settleLine, event)) run(id); };
   drawQueue($("queue"), { auto, most: state?.settings.mostWorking, home: state?.home ?? "", t, span, toolOf, nameInLine, onStart: act(startNow), onRemove: act(takeOut) }, bar.querySelector("[data-new]"));
   $("in-line").hidden = !queue.length;
   put($("in-line"), queue.length ? t("queue.count", queue.length) : "");
@@ -677,22 +679,21 @@ async function removeSchedule(id) {
 /** Where the user is behind the dialogs. */
 const place = () => [side.current.terminal ?? side.current.key, settingsOpen(), showsPast].join();
 let wanted = null; // the run that the user has asked for just now: { id, at, has, until }
+const starting = new Set(); // those that they have asked for, and the app has not answered yet
 /** Starts one now, because the user says so. They see its terminal then, as after Open in the dialog for a new agent,
  *  unless they have gone on to something else. One that has to wait says so in the list. */
 async function runSchedule(id) {
-  if (wanted?.id === id && performance.now() < wanted.until) return; // a second click
+  if (starting.has(id) || (wanted?.id === id && performance.now() < wanted.until)) return; // a second click
   const one = scheduleOf(id);
   const mine = wanted = { id, at: place(), has: document.activeElement, until: Infinity };
   trouble = null;
+  starting.add(id);
   render();
-  try {
-    await invoke("schedule_run", { id });
-    // That its terminal is there can be told a moment after the answer. What comes later is not what they wait for.
-    mine.until = performance.now() + 2000;
-  } catch (code) {
-    mine.until = 0;
-    scheduleFailed(one, code);
-  }
+  const code = await invoke("schedule_run", { id }).then(() => null, String);
+  starting.delete(id);
+  // That its terminal is there can be told a moment after the answer. What comes later is not what they wait for.
+  mine.until = code === null ? performance.now() + 2000 : 0;
+  if (code !== null) scheduleFailed(one, code);
   await readSchedules();
   if (scheduleOf(id)?.last?.how === "queued") mine.until = 0;
 }
@@ -717,7 +718,7 @@ function renderIdle() {
 }
 
 function render() {
-  const guarded = [[settle, "asks"], [settleLine, "queue"]].map(([place, id]) => [place, id, buttonsAt(id)]);
+  const guarded = [[settle, "asks"], [settleLine, "queue"], [settlePlans, "schedules"]].map(([place, id]) => [place, id, buttonsAt(id)]);
   document.documentElement.lang = t("htmlLang");
   for (const node of document.querySelectorAll("[data-t]")) put(node, t(node.dataset.t));
 
@@ -779,6 +780,9 @@ function render() {
   const cards = JSON.stringify([settingsOpen(), side.isOpen(), side.isWide(), notice, $("tool-filter").hidden, $("idle").hidden, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal]), auto.queue.map(({ id }) => id)]);
   moved(settle, cards);
   moved(settleLine, JSON.stringify([cards, !all.length, !groups.length, auto.queue.map(({ why }) => why), auto.held]));
+  // What has happened before this is drawn: the user has come to the list, or the panel has made it narrower. All else is
+  // seen at the end.
+  moved(settlePlans, JSON.stringify([sectionOpen("automation"), side.isOpen(), side.isWide()]));
   for (const known of [sent, read, reading]) for (const id of known.keys()) if (!all.some((s) => askId(s) === id)) known.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
   renderQueue();
@@ -907,7 +911,7 @@ function renderSettings() {
   // On a Mac the menu of the app says the shortcut. Windows has no such menu.
   button.title = [newer ? t("update.to", newer.version) : "", mac ? "" : withKeys(t("settings"), "settings")].filter(Boolean).join("\n");
   const tools = state?.tools.filter((tool) => tool.id !== SHELL);
-  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle, schedules, readSchedules, switchSchedule, runSchedule, removeSchedule, editSchedule: (id) => openEditor(scheduleOf(id)) });
+  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle, schedules, starting, isMeant: () => meant, readSchedules, switchSchedule, runSchedule, removeSchedule, editSchedule: (id) => openEditor(scheduleOf(id)) });
 }
 function showSettings(id) {
   openSettings(id);
@@ -919,9 +923,11 @@ function leaveSettings() {
 }
 $("open-settings").addEventListener("click", () => (settingsOpen() ? leaveSettings() : showSettings()));
 $("settings-done").addEventListener("click", leaveSettings);
+let meant = true; // whether the last click there was aimed at what it has reached
 // What went wrong there is over once the user does something else there. Heard before the button itself is.
-$("settings").addEventListener("click", ({ target }) => {
-  if (trouble?.key !== "settings" || !target.closest("button, input")) return;
+$("settings").addEventListener("click", (event) => {
+  meant = isMeant(settlePlans, event); // what goes now moves the list too, and that is no reason to take no click
+  if (trouble?.key !== "settings" || !event.target.closest("button, input")) return;
   trouble = null;
   render();
 }, true);

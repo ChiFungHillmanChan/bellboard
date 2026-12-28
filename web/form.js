@@ -4,12 +4,21 @@ import { el, put } from "./dom.js";
 import { shortPath } from "./format.js";
 import { sync } from "./sync.js";
 
+/** A card around an input that nobody sees, so the ring of the focus is around the card. A script says when: the oldest
+ *  WebKit that the app runs in has no `:has()`. */
+export function card(input) {
+  const node = el("label", "tool", input, el("span"));
+  input.addEventListener("focus", () => node.classList.toggle("focus", input.matches(":focus-visible")));
+  input.addEventListener("blur", () => node.classList.remove("focus"));
+  return node;
+}
+
 /** One of a few, as cards. `name`: of the group. `cards`: for each its value and its words. */
 export function drawCards(box, name, cards, chosen, onPick) {
   sync(box, cards, ([value]) => value, ([value]) => {
     const input = Object.assign(el("input"), { type: "radio", name, value });
     input.addEventListener("change", () => onPick(value));
-    return el("label", "tool", input, el("span"));
+    return card(input);
   }, (node, [value, words]) => {
     const [input, label] = node.children;
     input.checked = value === chosen;

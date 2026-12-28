@@ -185,8 +185,8 @@ const stays = ({ last, open }) => open && last && last.how !== "started" && last
 
 /** What the user has the app start at times of their own. */
 function drawSchedules(node, ctx) {
-  const { schedules, state, toolOf, t } = ctx;
-  if (!isNew(node, schedules, ctx)) return;
+  const { schedules, starting, state, toolOf, t } = ctx;
+  if (!isNew(node, schedules, ctx, [...starting].join())) return;
   const [title, about, rows, more, promise] = node.children;
   const any = Boolean(schedules?.length);
   put(title, t("plan.h"));
@@ -196,8 +196,10 @@ function drawSchedules(node, ctx) {
   about.hidden = more.hidden = !schedules; // the app has not said yet whether there are any
   rows.hidden = promise.hidden = !any;
   keepPlace(rows, () => more.firstChild, () => sync(rows, schedules ?? [], ({ id }) => String(id), ({ id }) => {
-    const on = toggle({ onChange: (on) => now.switchSchedule(id, on) });
-    const [run, edit, out] = [button("btn", (event) => { if (event.detail < 2) now.runSchedule(id); }), button("btn", () => now.editSchedule(id)), inList("btn", () => now.removeSchedule(id))];
+    // These two do something at once. The others open a dialog, which has the name of the schedule in it.
+    const on = toggle({ onChange: (on) => { if (now.isMeant()) now.switchSchedule(id, on); } });
+    const run = button("btn", (event) => { if (event.detail < 2 && now.isMeant()) now.runSchedule(id); });
+    const [edit, out] = [button("btn", () => now.editSchedule(id)), inList("btn", () => now.removeSchedule(id))];
     const first = el("span", "small");
     first.id = `plan-first-${id}`;
     const line = row({ control: el("div", "plan", el("div", "line", first, on), el("div", "pair", run, edit, out)) });
@@ -227,6 +229,8 @@ function drawSchedules(node, ctx) {
       put(node, t(words));
       node.setAttribute("aria-label", t("plan.of", t(words), name));
     }
+    // It is not disabled: whoever has pressed it with a key would lose their place.
+    run.setAttribute("aria-disabled", String(starting.has(id)));
   }));
 }
 
@@ -256,9 +260,10 @@ function timeOf(at, t) {
 }
 
 const written = new Map(); // a part, and what it was last drawn from
-/** Whether this list has to be drawn. It can be long and changes rarely, so that is not so each time the page is. */
-function isNew(node, list, { lang }) {
-  const from = [list, lang, new Date().toDateString()]; // "Today" is another day tomorrow
+/** Whether this list has to be drawn. It can be long and changes rarely, so that is not so each time the page is. `more`:
+ *  what else is said in it. */
+function isNew(node, list, { lang }, more) {
+  const from = [list, lang, new Date().toDateString(), more]; // "Today" is another day tomorrow
   if (written.get(node)?.every((one, i) => one === from[i])) return false;
   written.set(node, from);
   return true;
