@@ -3203,7 +3203,7 @@ try {
 
   await scene("about says how fresh the board is and what it costs", async () => {
     await run(`push(); on["settings-asked"]({ payload: "about" })`);
-    assert.match(await run(`await wait(50); return $$("#fresh")[0].textContent + $$("#cost")[0].textContent`), /Updated \d\d:\d\d:\d\d.*1 MB of memory/);
+    assert.match(await run(`await wait(50); return $$("#fresh")[0].textContent + $$("#cost")[0].textContent`), /Updated \d\d:\d\d:\d\d.*The part that watches uses 1 MB of memory and 1\.0% of one CPU core; each refresh takes 1\.0 ms\. The window itself and the tools' own programs are not counted\.$/);
     await run(`on.beat({ payload: { at: Date.now() - 9000, ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } })`);
     const said = await until(async () => {
       const text = await run(`return $$("#fresh.stale")[0]?.textContent`);
