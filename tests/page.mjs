@@ -52,6 +52,10 @@ window.ResizeObserver = class extends ResizeObserver { constructor(run) { super(
 // `calls`: what the page asked of the Rust side. `replies`: what that answers.
 const stub = `${lag ? later : ""}
 window.calls = []; window.on = {}; window.replies = {};
+// What the page has thrown, and nobody has caught. No scene may leave anything here.
+window.broken = [];
+addEventListener("error", (event) => broken.push("error: " + (event.error?.stack ?? event.message)));
+addEventListener("unhandledrejection", ({ reason }) => broken.push("rejection: " + (reason?.stack ?? reason)));
 // The Rust side knows a channel only by the number that it was made with.
 const channels = [];
 class Channel { onmessage = () => {}; id = channels.push(this) - 1; }
@@ -232,11 +236,18 @@ async function scene(name, play) {
   for (let i = 0; i < 100 && !(await run(`return Boolean(window.on?.["quit-asked"])`).catch(() => false)); i++) await new Promise((done) => setTimeout(done, 50));
   await until(async () => assert.ok(await run(`return document.hasFocus()`), `the page has the focus when this begins: ${name}`));
   await play();
+  assert.deepEqual(await run(`return window.broken`), [], `the page has thrown nothing: ${name}`);
   console.log(`ok  ${name}`);
 }
 
 let failed = null;
 try {
+  await scene("this test hears it when the page throws, also where nobody waits for that", async () => {
+    await run(`setTimeout(() => { throw new Error("thrown"); }); Promise.reject(new Error("rejected"))`);
+    await shows(() => run(`return (window.broken ?? []).map((text) => /thrown|rejected/.exec(text)?.[0]).sort()`), ["rejected", "thrown"]);
+    await run(`broken.length = 0`); // otherwise this scene would have failed
+  });
+
   await scene("a double click on Allow answers one question", async () => {
     await run(`push({ id: "A", job: "a" }, { id: "B", job: "b" }); await bring(0); await bring(1);
       show(0, "Bash command\\n npm test\\n1. Yes"); show(1, "Bash command\\n git push --force origin main\\n1. Yes"); await wait(50);

@@ -1251,10 +1251,16 @@ async function openOrAsk(what, about, line) {
   throw "failed";
 }
 
+/** Says in the dialog what is wrong. That can leave its upper part less room than it needs. */
+function refuseNew(words) {
+  put($("new-error"), words);
+  markEdge();
+}
+
 /** Opens what the dialog is about. `line`: what the user has answered when they were asked whether it waits in the line. */
 async function start(line = null) {
   if ($("new-start").disabled) return; // the app has not answered yet
-  if (!chosen) return put($("new-error"), t("launchError.noTool"));
+  if (!chosen) return refuseNew(t("launchError.noTool"));
   // All that is chosen now. The answers can take a while, and nobody who goes on clicking there means this agent.
   const [typed, mine, tool, picked, outside] = [$("folder").value.trim(), openings, chosen, byHand, goesOutside()];
   const [first, onPhone] = [hasFirst() && $("first").value.trim() ? $("first").value : null, phone && can(tool, "phone")];
@@ -1328,7 +1334,7 @@ async function start(line = null) {
     if (!$("new").open) $("new").showModal();
     render();
     if (code === "noFolder" || line !== null) $("folder").focus(); // most likely a typing error; and the buttons of the question are gone
-    put($("new-error"), wordsFor(code, "launchError", "error") ?? t("launchError.failed"));
+    refuseNew(wordsFor(code, "launchError", "error") ?? t("launchError.failed"));
   } finally {
     $("new-start").disabled = false;
   }
