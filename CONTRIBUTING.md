@@ -10,6 +10,29 @@ Bug reports and pull requests are welcome. For a larger change, please open an i
 - **It never reads secrets**: no key files, no login files of any tool. It does not write to a tool's folder or change its settings.
 - **It does not guess.** When it is not certain what a session is doing, it says so.
 - **Text from a session is never HTML.** It enters the page through `textContent` only.
+- **It starts nothing that the user has not set up.** By itself it starts an agent only for a schedule or from the line, and writes that into its log. It never answers a tool's question.
+- **It costs little to keep open.** See below.
+
+## The budget
+
+This is the most that the app may use, in percent of one core of an Apple-silicon laptop, in a release build and with the agents of `tests/demo-home.mjs`:
+
+| | App | Page | GPU |
+|---|---|---|---|
+| The window is in front, and nothing happens | 1.5 | 1.5 | 1 |
+| Six agents in the window write 100 lines a second each, none of them on the screen | | 1.5 | 1 |
+
+With the window hidden it is 1 for all of it together. A program that writes as fast as it can has limits too: 700 MB for the page with long lines and 550 MB with short ones, and all drawn within a second after its end or after Ctrl+C.
+
+If your change draws something, looks for something regularly or touches the terminals, please measure before and after it, on a Mac with an unlocked screen:
+
+```sh
+cargo build --release --locked -p bellboard
+node tests/cost.mjs --check                 # the window in front
+node tests/cost.mjs --check --case hidden   # also: busy, busy-shown, flood, flood-lines
+```
+
+It opens the app with made-up agents, waits, and prints what each part has used. On Windows it measures nothing.
 
 ## Add a tool
 
@@ -24,6 +47,6 @@ node tests/page.mjs                # needs Chrome
 node scripts/notices.mjs           # after a change to Cargo.lock
 ```
 
-GitHub runs the same tests on a Mac and on Windows. Please do not put real conversations, names or paths into tests; make them up, as `tests/demo-home.mjs` does.
+GitHub runs the same tests on a Mac and on Windows. `main` takes changes only through a pull request, and only when both builds are green. Please do not put real conversations, names or paths into tests; make them up, as `tests/demo-home.mjs` does.
 
 By contributing you agree that your work is under the [MIT License](LICENSE).
