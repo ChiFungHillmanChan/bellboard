@@ -6171,6 +6171,40 @@ try {
     assert.deepEqual(await moves(), [], "nor a cursor");
   });
 
+  /** `on`: the user has a contrast theme of Windows. */
+  const theme = async (on) => {
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }, { name: "forced-colors", value: on ? "active" : "none" }] });
+    await shows(() => run(`return matchMedia("(forced-colors: active)").matches`), on);
+  };
+  const themed = `${accounts} madeAccounts[1].limits = [limit(300, 75)]; settings.updates = false; window.counted = { working: 2, waiting: 1, idle: 1 }; push({ id: "A", status: "busy" }, { id: "B", status: "busy", account: "work" });`;
+  await scene("with a contrast theme of Windows a switch, a lamp and a bar still show how things are", async () => {
+    await run(`${themed} on["settings-asked"]({ payload: "calls" })`);
+    /** The colours of a switch that is off and of one that is on, of the lamps, and of the bars. */
+    const colours = () => run(`return ["#settings-body [role=switch]", "#counts .lamp", "#usage .meter b"].map((what, i) => $$(what).slice(0, i ? 3 : 2).map((n) => getComputedStyle(n).backgroundColor))`);
+    await theme(false);
+    const plain = await colours();
+    assert.deepEqual(plain.map((one) => new Set(one).size), [2, 3, 3], `each has its own: ${plain.join(" ")}`);
+    await theme(true);
+    await shows(colours, plain, "and keeps it");
+    await send("Emulation.setEmulatedMedia", { features: [] });
+  });
+
+  await scene("with a contrast theme of Windows what is chosen has the colours of the theme for that", async () => {
+    await run(`${themed} $$(".row .name")[0].click(); $$("#counts .chip")[0].click()`);
+    await theme(true);
+    /** Of each of these: whether it is chosen, and whether it and all its words look like that. */
+    const looks = (what) => run(`const probe = document.body.appendChild(document.createElement("i")); probe.style.cssText = "forced-color-adjust: none; background: Highlight; color: HighlightText";
+      const { backgroundColor, color } = getComputedStyle(probe); probe.remove();
+      return $$("${what}").map((n) => [n.matches(".chosen, [aria-pressed=true], [aria-current]"), getComputedStyle(n).backgroundColor === backgroundColor && [n, ...n.querySelectorAll("*")].filter((n) => n.textContent).every((n) => getComputedStyle(n).color === color)].join())`);
+    const [yes, no] = ["true,true", "false,false"];
+    await shows(() => looks("#counts .chip"), [yes, no, no]);
+    await shows(() => looks("#board .row"), [yes, no]);
+    await run(`on["settings-asked"]({ payload: "general" })`);
+    await shows(() => looks("#settings-nav button"), [yes, no, no, no, no, no, no]);
+    await shows(async () => [...new Set(await looks("#settings-body .seg button"))].sort(), [no, yes]);
+    await send("Emulation.setEmulatedMedia", { features: [] });
+  });
+
   await scene("text from a session is never HTML", async () => {
     const seen = await run(`const x = "<img src=x onerror=window.hacked=1><b>hi</b>";
       replies.talk = async () => [[1, 1], [{ who: "you", text: x, at: 1 }, { who: "agent", text: "a\\n\`\`\`\\n" + x + "\\n\`\`\`", at: 2 }, { who: "tool", text: x, at: 3 }]];

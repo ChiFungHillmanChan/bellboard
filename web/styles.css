@@ -544,3 +544,10 @@ dialog.narrow { width: min(440px, calc(100vw - 40px)); overflow-wrap: anywhere; 
   .bar, dialog, #side { background: var(--window); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (prefers-contrast: more) { :root { --second: var(--text); --line: currentColor; } }
+/* A contrast theme of Windows takes the colour out of every background. What shows its state with one keeps it, and what is
+   chosen has the colours of the theme for that, with all that stands in it. */
+@media (forced-colors: active) {
+  .switch, .lamp, .meter i { forced-color-adjust: none; }
+  .seg button[aria-pressed="true"], #settings-nav button[aria-current], .chip[aria-pressed="true"], .row.chosen { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .chip[aria-pressed="true"] b, .row.chosen :not(.lamp) { background: none; color: inherit; }
+}
