@@ -88,8 +88,9 @@ export function drawEditor(next) {
   drawCards($("plan-tools"), "plan-tool", tools().map(({ id, name }) => [id, name]), now.tool, (tool) => change({ tool, account: tool === old?.tool ? old.account ?? "" : ctx.chosenName(tool), byHand: false }));
   const rule = follows() ? ruleOf(now.tool, $("plan-folder").value.trim(), ctx.state.rules) : null;
   if (follows()) now.account = rule?.name ?? ctx.chosenName(now.tool);
-  putCut($("plan-account-why"), rule ? t("accounts.fromRule", shortPath(rule.folder, ctx.state.home)) : "");
   const list = accounts();
+  const unread = follows() && ctx.state.accountsUnread && list.length > 1;
+  putCut($("plan-account-why"), rule ? t("accounts.fromRule", shortPath(rule.folder, ctx.state.home)) : unread ? t("accounts.unreadRules") : "");
   $("plan-account-row").hidden = !can("accounts") || !list.length;
   drawOptions($("plan-account"), list, now.account);
   drawFolders($("plan-folders"), ctx.foldersBefore(), ctx.state.home, (folder) => { $("plan-folder").value = shortPath(folder, ctx.state.home); change({}, "plan-folder"); });

@@ -181,8 +181,9 @@ button.name { font-family: var(--ui); font-size: 14px; color: var(--text); paddi
 .tag { border-radius: 6px; padding: 1px 7px; font-size: 11.5px; font-weight: 500; background: var(--well); color: var(--second); white-space: nowrap; }
 .state { min-width: 4.2em; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; font-weight: 500; white-space: nowrap; color: var(--second); }
 .tag { flex: none; }
-/* The tool and the account. Beside a terminal there may be no room for both: the account is what differs. */
-.two { flex: 0 2 auto; min-width: 0; display: flex; }
+/* The tool and the account. Beside a terminal there is no room for all of a row: a short name can be read there, and of a
+   long one the tool gives way first, as the account is what differs. */
+.two { max-width: 45%; display: flex; }
 .two > * { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .two > :first-child { flex: 0 1000 auto; min-width: 2.4em; }
 .two > :last-child { min-width: 0; }

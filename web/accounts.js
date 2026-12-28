@@ -2,8 +2,8 @@
 // and the dialog for a new one of those. What an account is, and which folder is under a rule, is for the app to say
 // (core/src/accounts.rs). Names, e-mails and folders come from outside: they go in as text.
 import { inList, keepPlace } from "./auto.js";
-import { $, button, createMeter, el, put, putMeter } from "./dom.js";
-import { drawFolders, drawOptions } from "./form.js";
+import { $, button, createMeter, el, put, putCut, putMeter } from "./dom.js";
+import { createRuleOf, drawFolders, drawOptions } from "./form.js";
 import { shortPath, untilOf } from "./format.js";
 import { addSection, parts, row } from "./settings.js";
 import { sync } from "./sync.js";
@@ -23,10 +23,12 @@ addSection({
     const [about, tools, actions, rules] = parts(root, () => {
       const [add, again] = [button("btn", () => ctx.addAccount()), button("btn", () => ctx.lookAgain())];
       [add.id, again.id] = ["account-add", "accounts-again"];
-      return [el("div", "small", el("p"), el("p")), el("div"), el("div", "pair", add, again), createRules()];
+      return [el("div", "small", el("p", "wrong"), el("p"), el("p")), el("div"), el("div", "pair", add, again), createRules()];
     });
     const used = [...new Set(state.accounts.map((a) => a.tool))];
-    const [promise, pick] = about.children;
+    const [unread, promise, pick] = about.children;
+    put(unread, state.accountsUnread ? t("accounts.unread") : "");
+    unread.hidden = !unread.textContent;
     put(promise, t("accounts.promise"));
     promise.hidden = actions.hidden = !used.length;
     put(pick, used.some(several) ? t("accounts.pick") : used.length ? "" : t("accounts.empty"));
@@ -80,7 +82,7 @@ function updateAccount(node, a) {
   put(p.full, a.full ? t("accounts.isFull", until(a.until)) : "");
   const unknown = a.tool === "claude" ? "accounts.noneClaude" : state.settings.usage ? "accounts.none" : "accounts.off";
   put(p.at, a.signedIn === false ? t("accounts.signedOut") : a.limits.length ? t("accounts.at", span(Date.now() - a.at)) : t(unknown));
-  put(p.old, a.tooOld ? t("accounts.tooOld") : "");
+  put(p.old, a.tooOld ? t("accounts.tooOld") : a.unanswered ? t("accounts.unanswered") : "");
   for (const part of [p.plan, p.email, p.full, p.old]) part.hidden = !part.textContent;
 }
 
@@ -133,13 +135,24 @@ export function drawRule(next) {
   drawOptions($("rule-account"), choices(), $("rule-account").value);
   drawFolders($("rule-folders"), ctx.foldersBefore(), ctx.state.home, (folder) => {
     $("rule-folder").value = shortPath(folder, ctx.state.home);
-    put($("rule-error"), "");
+    changed();
   });
+  // A folder has one rule for each tool: a second one takes the place of the first.
+  const [account, folder] = typed();
+  const rule = account && folder ? ruleOf(account.tool, folder, ctx.state.rules) : null;
+  putCut($("rule-now"), rule ? ctx.t("accounts.ruleNow", ctx.accountName(rule), shortPath(rule.folder, ctx.state.home)) : "");
   $("rule-save").disabled = saving;
+}
+const ruleOf = createRuleOf(() => drawRule(ctx));
+/** The account and the folder that the dialog has now. */
+const typed = () => [ctx.state.accounts.find(({ id }) => id === $("rule-account").value), $("rule-folder").value.trim()];
+function changed() {
+  put($("rule-error"), "");
+  drawRule(ctx);
 }
 
 async function save() {
-  const [account, folder] = [ctx.state.accounts.find(({ id }) => id === $("rule-account").value), $("rule-folder").value.trim()];
+  const [account, folder] = typed();
   if (!account || saving) return;
   saving = true;
   drawRule(ctx);
@@ -152,7 +165,8 @@ async function save() {
   $("rule-folder").focus();
 }
 
-$("rule-folder").addEventListener("input", () => put($("rule-error"), ""));
+$("rule-folder").addEventListener("input", changed);
+$("rule-account").addEventListener("change", () => drawRule(ctx));
 $("rule-cancel").addEventListener("click", () => $("rule").close());
 $("rule-form").addEventListener("submit", (event) => {
   event.preventDefault();

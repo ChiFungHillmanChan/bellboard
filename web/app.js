@@ -40,11 +40,15 @@ const sessions = () => state?.groups.flatMap((g) => g.sessions) ?? [];
 /** The tool, and the account. The usual one is named only where there is another. `null`: it is not decided yet, as for a
  *  schedule without one, or there is none. */
 const toolOf = (one) => toolName(one.tool) + accountOf(one);
-const accountOf = ({ tool, account = "" }) => (account || (account === "" && accountsOf(tool).length > 1) ? ` · ${accountName({ name: account })}` : "");
-/** The same in a tag of two parts: where there is no room, the tool gives way before the account. */
+const accountOf = ({ tool, account = "" }, usual = "accounts.usual") => (account || (account === "" && accountsOf(tool).length > 1) ? ` · ${account || t(usual)}` : "");
+/** Where there is little room beside the name of an account. */
+const shortTool = (id) => toolName(id).replace("Claude Code", "Claude");
+/** The same in a tag of two parts, for a row: beside a terminal there is little room. With an account both have a shorter
+ *  word there, and the tool gives way before the account. */
 function putTool({ tag, tool, account }, one) {
-  put(tool, toolName(one.tool));
-  put(account, accountOf(one));
+  const its = accountOf(one, "accounts.usualShort");
+  put(tool, its ? shortTool(one.tool) : toolName(one.tool));
+  put(account, its);
   if (tag.title !== toolOf(one)) tag.title = toolOf(one);
 }
 function createTool() {
@@ -887,7 +891,7 @@ const chosenName = (tool) => accountsOf(tool).find((a) => a.chosen)?.name ?? "";
 function renderUsage() {
   const used = (state?.accounts ?? []).filter((a) => a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) })).sort((a, b) => b.most - a.most);
   // There is little room here, so the usual one has no name.
-  const name = (a) => [toolName(a.tool), a.name].filter(Boolean).join(" · ").replace("Claude Code", "Claude");
+  const name = (a) => [shortTool(a.tool), a.name].filter(Boolean).join(" · ");
   $("usage").hidden = !used.length;
   $("usage").title = [t("sections.accounts"), ...used.map((a) => `${name(a)} ${Math.round(a.most)}%`)].join("\n");
   sync($("usage"), used, (a) => a.id, () => createMeter(el("em")), (node, a) => {
@@ -1010,7 +1014,10 @@ function ruleFailed(folder, code) {
   trouble = { key: "settings", text: `${shortPath(folder, state.home)}: ${ruleReason(code)}` };
   render();
 }
-const removeRule = ({ tool, folder }) => invoke("rule_remove", { tool, folder }).catch((code) => ruleFailed(folder, code));
+async function removeRule({ tool, folder, name }) {
+  if (!(await confirmed({ title: t("accounts.removeH", shortPath(folder, state.home)), text: t("accounts.removeText", `${toolName(tool)} · ${accountName({ name })}`), yes: t("remove") }))) return;
+  await invoke("rule_remove", { tool, folder }).catch((code) => ruleFailed(folder, code));
+}
 
 /** What the section of the accounts and its dialog are drawn from. */
 const forAccounts = () => ({ state, t, span, toolName, accountName, foldersBefore, chooseAccount, addAccount, looking, lookAgain, keepRule, removeRule, ruleReason, ruleFailed, isMeant: () => meant });
@@ -1099,7 +1106,9 @@ function renderNew() {
   const accounts = accountsOf(chosen);
   const rule = byHand ? null : ruleOf(chosen, $("folder").value.trim(), state.rules);
   if (!byHand) account = rule?.name ?? chosenName(chosen);
-  putCut($("account-why"), rule ? t("accounts.fromRule", shortPath(rule.folder, state.home)) : "");
+  // The app has told of no rule then. Which account it is stands there, and that one is what the agent gets.
+  const unread = !byHand && state.accountsUnread && accounts.length > 1;
+  putCut($("account-why"), rule ? t("accounts.fromRule", shortPath(rule.folder, state.home)) : unread ? t("accounts.unreadRules") : "");
   $("account-row").hidden = !can(chosen, "accounts") || !accounts.length;
   drawOptions($("account"), [...accounts.map((a) => [a.name, accountWords(a)]), [ANOTHER, t("accounts.add")]], account);
   $("account-name").hidden = account !== ANOTHER;
@@ -1209,7 +1218,10 @@ async function openOrAsk(what, about, line) {
 async function start(line = null) {
   if ($("new-start").disabled) return; // the app has not answered yet
   if (!chosen) return put($("new-error"), t("launchError.noTool"));
-  const [typed, mine] = [$("folder").value.trim(), openings];
+  // All that is chosen now. The answers can take a while, and nobody who goes on clicking there means this agent.
+  const [typed, mine, tool, picked, outside] = [$("folder").value.trim(), openings, chosen, byHand, goesOutside()];
+  const [first, onPhone] = [hasFirst() && $("first").value.trim() ? $("first").value : null, phone && can(tool, "phone")];
+  let name = can(tool, "accounts") ? account : null;
   const stays = () => $("new").open && mine === openings; // the user has neither closed it nor begun anew
   // Closing the dialog does not call the agent back, and who goes nowhere else then sees it as always.
   const before = place();
@@ -1217,18 +1229,18 @@ async function start(line = null) {
   let undo = () => {};
   try {
     const folder = inFull(typed);
-    const own = can(chosen, "accounts");
-    // From now on it is there, also if the rest fails: the tool asks the user to sign in to it.
-    if (own && !byHand) account = await accountIn(chosen, typed, state.rules, chosenName);
-    if (own && account === ANOTHER) account = await invoke("add_account", { tool: chosen, name: $("account-name").value });
-    const name = own ? account : null;
-    if (goesOutside()) await invoke("launch", { tool: chosen, folder: typed, account: name });
+    if (name !== null && !picked) name = await accountIn(tool, typed, state.rules, chosenName);
+    if (name === ANOTHER) {
+      name = await invoke("add_account", { tool, name: $("account-name").value });
+      // From now on it is there, also if the rest fails: the tool asks the user to sign in to it.
+      if (mine === openings && chosen === tool && account === ANOTHER) account = name;
+    }
+    if (outside) await invoke("launch", { tool, folder: typed, account: name });
     else {
-      const about = { tool: chosen, account: name, folder };
-      const first = hasFirst() && $("first").value.trim() ? $("first").value : null;
-      const what = chosen === SHELL ? { shell: { folder: typed } } : { new: { tool: chosen, folder: typed, account: name, phone: phone && can(chosen, "phone"), first } };
+      const about = { tool, account: name, folder };
+      const what = tool === SHELL ? { shell: { folder: typed } } : { new: { tool, folder: typed, account: name, phone: onPhone, first } };
       // Where a question can come, nothing moves behind the dialog before it is clear that there is none.
-      const waits = chosen !== SHELL && (line ?? (state.settings.mostWorking > 0 || state.settings.holdBusy));
+      const waits = tool !== SHELL && (line ?? (state.settings.mostWorking > 0 || state.settings.holdBusy));
       if (!waits) {
         $("new").close(); // the terminal has to be visible to know its size
         const [settings, has] = [settingsOpen(), document.activeElement];
@@ -1271,7 +1283,7 @@ async function start(line = null) {
     }
     recent = [folder, ...recent.filter((f) => f !== folder)].slice(0, 6);
     localStorage.setItem("folders", JSON.stringify(recent));
-    localStorage.setItem("tool", chosen);
+    localStorage.setItem("tool", tool);
     if (stays()) $("new").close();
   } catch (code) {
     undo();

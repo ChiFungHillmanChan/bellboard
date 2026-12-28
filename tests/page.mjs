@@ -95,7 +95,7 @@ replies.schedules = async () => [];
 const beat = () => on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1, ...look } });
 const push = (...list) => {
   beat();
-  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [...Object.keys(names).map(tool), { ...tool("shell"), name: "shell", installed: true }], accounts: window.madeAccounts ?? [], rules: window.madeRules ?? [], events: window.events ?? [], source: "files", lastError: null } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [...Object.keys(names).map(tool), { ...tool("shell"), name: "shell", installed: true }], accounts: window.madeAccounts ?? [], rules: window.madeRules ?? [], accountsUnread: window.unread ?? false, events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -3194,7 +3194,7 @@ try {
       push({ id: "A", terminal: 1 }); on["terminal-ended"]({ payload: 1 }); push(); await till(() => !$$(".row").length); finish(); await till(() => $$(".term")[1]?.checkVisibility());
       push({ id: "A", key: "claude@work:A", account: "work", terminal: 2 })`);
     assert.deepEqual((await called("open_here"))[0].what, { continue: { key: "claude:A", account: "work" } });
-    await shows(() => run(`return [$$("#side-tool")[0].textContent, $$("#side-account")[0].value, $$(".row .tag")[0].textContent, $$("#terms > *").filter((n) => !n.hidden).length]`), ["Claude Code · work", "work", "Claude Code · work", 1]);
+    await shows(() => run(`return [$$("#side-tool")[0].textContent, $$("#side-account")[0].value, $$(".row .tag")[0].textContent, $$("#terms > *").filter((n) => !n.hidden).length]`), ["Claude Code · work", "work", "Claude · work", 1]);
     await terminalHasKeys();
     await press("x");
     await shows(async () => (await called("terminal_type")).at(-1), { id: 2, text: "x" });
@@ -3213,13 +3213,24 @@ try {
     const said = () => run(`return [$$(".row .tag:not(.kind)").map((n) => n.textContent), $$("#side-tool")[0].checkVisibility() ? $$("#side-tool")[0].textContent : null]`);
     const team = `{ id: "A" }, { id: "B", account: "work", key: "claude@work:B" }, { id: "C", tool: "codex", key: "codex:C" }`;
     await run(`${accounts} push(${team})`);
-    await shows(said, [["Claude Code · usual account", "Claude Code · work", "Codex"], null], "of Codex there is only one");
+    await shows(said, [["Claude · usual", "Claude · work", "Codex"], null], "of Codex there is only one");
+    assert.equal(await run(`return $$(".row .tag")[0].title`), "Claude Code · usual account", "a row has little room, so the words are shorter there");
     for (const [i, name] of [[0, "Claude Code · usual account"], [1, "Claude Code · work"], [2, "Codex"]]) {
       await run(`$$(".row .name")[${i}].click()`);
       await shows(async () => (await said())[1], name);
     }
     await run(`settings.lang = "zh"; push(${team})`);
-    await shows(async () => (await said())[0], ["Claude Code · 平時的帳戶", "Claude Code · work", "Codex"]);
+    await shows(async () => (await said())[0], ["Claude · 平時", "Claude · work", "Codex"]);
+    // Beside a terminal there is no room for all of the row. The account can be read, and that is what tells two agents apart.
+    for (const lang of ["en", "zh"]) for (const width of [861, 900]) {
+      await resize(width);
+      await run(`settings.lang = "${lang}"; const since = Date.now() - 95_000; push({ id: "A", name: "fix the login page", status: "busy", since }, { id: "B", name: "new checkout", account: "work", key: "claude@work:B", status: "busy", since }, { id: "C", tool: "codex", key: "codex:C" })`);
+      await shows(() => run(`return $$(".row .two").slice(0, 2).map((tag) => [...tag.children].every((n) => n.scrollWidth <= n.clientWidth))`), [true, true], `${width}, ${lang}`);
+      // The longest name that an account can have leaves the others their place.
+      await run(`push({ id: "A", name: "fix the login page", account: "a-long-name-of-24-letters", key: "claude@l:A", status: "waiting", since: Date.now() - 95_000 })`);
+      await shows(() => run(`const [line] = $$(".row .line"); return [line.scrollWidth <= line.clientWidth, ...[...line.querySelectorAll(".name, .two > :last-child, .state")].map((n) => n.clientWidth > 30)]`), [true, true, true, true], `${width}, ${lang}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
     await run(`settings.lang = "en"; madeAccounts.splice(1, 1); push({ id: "A" })`);
     await shows(async () => (await said())[0], ["Claude Code"], "with one there is nothing to tell apart");
     // One in the line has the account that its row says. A schedule without a name gets one only when it runs.
@@ -3250,7 +3261,11 @@ try {
     await shows(async () => (await seen()).slice(0, 2), [["usual account", "", "Not known yet. It shows after the first answer of a Claude Code that is opened here.", old], ["work", "max", "<b>me@example.com</b>", "", "At its limit.", "as of then"]]);
     await run(`madeAccounts[0].limits = [limit(300, 10)]; settings.lang = "zh"; push()`);
     await shows(async () => (await seen())[0].at(-1), "未有查詢誰已登入：這需要 Claude Code 2.1.317 或更新的版本。");
+    // One that has been asked, and takes its time.
+    await run(`Object.assign(madeAccounts[0], { tooOld: undefined, unanswered: true }); push()`);
+    await shows(async () => (await seen())[0].at(-1), "Claude Code 還未回答誰已登入。");
     await run(`settings.lang = "en"; push()`);
+    await shows(async () => (await seen())[0].at(-1), "Claude Code has not answered yet who is signed in.");
 
     // The promise, and with it the first account, without scrolling in the smallest window.
     const promise = "Bellboard never changes the account by itself and never touches a sign-in.";
@@ -3283,6 +3298,7 @@ try {
     const x = "<img src=x onerror=window.hacked=1>";
     await run(`${limits} madeAccounts[1].name = "${x}"; push({ id: "A" })`);
     await shows(part, []);
+    await run(`$$("#rule-add")[0].scrollIntoView({ block: "nearest" })`);
     await click("#rule-add");
     const dialog = () => run(`return [$$("#rule")[0].open, $$("#rule-account option").map((o) => o.textContent), $$("#rule-account")[0].selectedOptions[0]?.textContent, $$("#rule-folder")[0].value, document.activeElement.id, $$("#rule-error")[0].textContent]`);
     const both = ["Claude Code · usual account", `Claude Code · ${x}`];
@@ -3299,15 +3315,24 @@ try {
     await shows(part, [[`~/projects/${"a-long-name/".repeat(9)}shop`, says(x)], [`/w/${x}`, says("usual account")]]);
     assert.deepEqual(await run(`return [$$("#settings img").length, window.hacked ?? 0]`), [0, 0]);
 
-    // Taken away with the keyboard, one after the other. The focus stays in the list.
+    // Taken away with the keyboard, one after the other, each after a yes: there is no way back. The focus stays in the list.
+    const where = `Remove the rule for ~/projects/${"a-long-name/".repeat(9)}shop?`;
     await run(`replies.rule_remove = async ({ folder }) => { madeRules = madeRules.filter((one) => one.folder !== folder); push({ id: "A" }); }; $$("#account-rules .pref button")[0].focus(); $$("#account-rules .pref button")[0].click()`);
+    assert.deepEqual(await question(where), [`New agents there use ${both[1]} now. Without it, the rule of the nearest folder above counts, or else the account chosen for new agents.`, "Remove"]);
+    await decide(false);
+    assert.deepEqual([(await part()).length, await called("rule_remove")], [2, []], "Cancel means no");
+    await run(`$$("#account-rules .pref button")[0].click()`);
+    await question(where);
+    await decide(true);
     await shows(async () => (await part()).length, 1);
     assert.deepEqual([await run(`return document.activeElement === $$("#account-rules .pref button")[0]`), (await called("rule_remove")).map(({ tool, folder }) => [tool, folder.endsWith("/shop")])], [true, [["claude", true]]]);
     // A click right after the list has moved was aimed at the rule that stood there before.
     await run(`madeRules = [rule("/w/new", "", "claude"), ...madeRules]; calls.length = 0; push({ id: "A" }); $$("#account-rules .pref button")[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))`);
-    assert.deepEqual(await called("rule_remove"), []);
+    assert.deepEqual([await called("rule_remove"), await run(`return $$("dialog[open]").length`)], [[], 0]);
     await run(`replies.rule_remove = async () => { throw "failed"; }; ${calm}`);
     await click("#account-rules .pref button");
+    await question("Remove the rule for /w/new?");
+    await decide(true);
     await shows(() => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), "/w/new: That did not work. Please try again.");
     // A rule stays in the list while its tool has only this account: it can still be taken away.
     await run(`madeAccounts.splice(1, 1); push({ id: "A" })`);
@@ -3317,6 +3342,71 @@ try {
   /** What the app says of a folder: the rules here are for /h/shop and all below it. `~` and `..` are for the app to read. */
   const ruled = `${limits} window.under = ["~/shop", "~/shop/web", "~/x/../shop", "/h/shop"]; madeRules = [rule("/h/shop", "work")];
     replies.rule_for = async ({ tool, folder }) => (tool === "claude" && under.includes(folder) ? madeRules[0] : null);`;
+
+  await scene("the dialog for the account of a folder says which one is used there now, before another takes its place", async () => {
+    await run(`${ruled} madeAccounts.push({ ...madeAccounts[1], id: "claude@home", name: "home" }, { ...madeAccounts[1], id: "codex@work", tool: "codex" }); push({ id: "A" }, { id: "B", cwd: "/h/shop" }); ${inAccounts}; await till(() => $$("#rule-add")[0]?.checkVisibility()); $$("#rule-add")[0].click()`);
+    const now = () => run(`const node = $$("#rule-now")[0]; return node?.checkVisibility() ? node.textContent : ""`);
+    const type = (folder) => run(`const f = $$("#rule-folder")[0]; f.value = "${folder}"; f.dispatchEvent(new Event("input", { bubbles: true }))`);
+    const choose = (id) => run(`const a = $$("#rule-account")[0]; a.value = "${id}"; a.dispatchEvent(new Event("change", { bubbles: true }))`);
+    await choose("claude@home");
+    const buttons = () => run(`return $$("#rule-save, #rule-account").map((n) => { const { x, y } = n.getBoundingClientRect(); return [x, y]; })`);
+    const before = await buttons();
+    assert.deepEqual([await now(), await called("rule_for")], ["", []], "nobody has said which folder");
+    const works = "Now: work, from the rule for ~/shop";
+    await type("~/shop/web");
+    await shows(now, works);
+    assert.deepEqual(await buttons(), before, "nothing moves under who is about to click");
+    await run(`$$("#rule-folders button").find((n) => n.textContent === "/w/shop").click()`);
+    await shows(now, "", "no rule reaches there");
+    await type("~/shop");
+    await shows(now, works);
+    // The rule is one of Claude Code, and each tool has its own.
+    await choose("codex@work");
+    await shows(now, "");
+    await choose("claude@home");
+    await shows(now, works);
+    await run(`settings.lang = "zh"; push({ id: "A" })`);
+    await shows(now, "現時：work（規則：~/shop）");
+  });
+
+  await scene("while the accounts and rules cannot be read the page says so, changes nothing, and names no rule", async () => {
+    await run(`${ruled} madeRules = []; window.unread = true; replies.rule_for = async () => { throw "accountsUnread"; }; for (const what of ["choose_account", "rule_put", "add_account"]) replies[what] = async () => { throw "accountsUnread"; };
+      push({ id: "A" }); ${inAccounts}`);
+    const said = () => run(`return $$("#settings-body p.wrong").filter((n) => n.checkVisibility()).map((n) => n.textContent)`);
+    await shows(said, ["The accounts and the rules could not be read. Until they can be, nothing is changed here, and no rule counts."]);
+    // What is tried all the same is refused with the reason, and nothing looks as if it had been done.
+    const refused = "The accounts and the rules for folders could not be read, so nothing was done. Please try again in a moment.";
+    await run(`$$(".account input")[1].click()`);
+    await shows(() => run(`return [$$("#notice")[0].textContent, $$(".account input").map((n) => n.checked)]`), [refused, [true, false, true]]);
+    await run(`$$("#rule-add")[0].click(); $$("#rule-folder")[0].value = "~/shop"; $$("#rule-save")[0].click()`);
+    await shows(() => run(`return $$("#rule-error")[0].textContent`), refused);
+    await run(`$$("#rule-cancel")[0].click(); $$("#settings-done")[0].click(); $$("[data-new]")[0].click(); const f = $$("#folder")[0]; f.value = "~/shop"; f.dispatchEvent(new Event("input", { bubbles: true }))`);
+    // Beside the account that the dialog shows, and that is the one which the agent gets.
+    const seen = (id) => run(`const why = $$("#" + "${id}-why")[0]; return [$$("#${id}")[0].value, why.checkVisibility() ? why.textContent : ""]`);
+    const unread = "The rules for folders could not be read.";
+    await shows(() => seen("account"), ["", unread]);
+    await run(`await start()`);
+    assert.deepEqual((await called("open_here")).at(-1).what.new.account, "");
+    await run(`$$("[data-new]")[0].click(); const a = $$("#account")[0]; a.value = "work"; a.dispatchEvent(new Event("change", { bubbles: true }))`);
+    await shows(() => seen("account"), ["work", ""], "whoever picks one needs no rule");
+    await run(`$$("#new-cancel")[0].click(); ${planned} ${automation}; await till(() => $$("#schedule-add")[0]?.checkVisibility()); $$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    await shows(() => seen("plan-account"), ["", unread]);
+    await run(`$$("#plan-cancel")[0].click(); replies.activity = async () => [{ at: Date.now(), kind: "skipped", name: "", tool: "claude", folder: "/h/shop", why: "accountsUnread" }]; on.noted({ payload: null })`);
+    await shows(() => run(`return $$("#did .did p")[0]?.textContent`), '"shop" was not started. The accounts and the rules for folders could not be read, so its account was not certain.');
+    // It can be read again.
+    await run(`unread = false; madeRules = [rule("/h/shop", "work")]; push({ id: "A" }); ${inAccounts}`);
+    await shows(said, []);
+    await run(`settings.lang = "zh"; unread = true; push({ id: "A" })`);
+    await shows(said, ["未能讀取帳戶和規則的記錄。在可以讀取之前，這裏不會作任何改變，規則也不會生效。"]);
+  });
+
+  await scene("an answer that comes late changes nothing about the agent that was asked for", async () => {
+    await run(`${ruled} push({ id: "A" }); $$("[data-new]")[0].click(); const f = $$("#folder")[0]; f.value = "~/shop"; f.dispatchEvent(new Event("input", { bubbles: true })); await till(() => $$("#account-why")[0].textContent); $$("#first")[0].value = "go on";
+      const answer = replies.rule_for; replies.rule_for = (what) => new Promise((done) => { window.tell = () => done(answer(what)); }); $$("#new-start")[0].click(); await till(() => window.tell);
+      $$("#tools input")[1].click(); $$("#outside")[0].click(); tell(); await till(() => !$$("#new-start")[0].disabled)`);
+    assert.deepEqual([await called("launch"), (await called("open_here")).map(({ what }) => what.new)], [[], [{ tool: "claude", folder: "~/shop", account: "work", phone: false, first: "go on" }]], "Codex, or a window outside, was not chosen when it was started");
+  });
 
   await scene("a new agent gets the account of its folder, and the dialog says so before the click", async () => {
     await run(`${ruled} push({ id: "A" }, { id: "B", cwd: "/w/shop" }); $$("[data-new]")[0].click()`);
@@ -3350,6 +3440,11 @@ try {
     await run(`const a = $$("#account")[0]; a.value = ""; a.dispatchEvent(new Event("change", { bubbles: true }))`);
     await type("~/shop/web");
     await shows(seen, ["", ""]);
+    // It was picked for this tool. With another one, and also with this one again, nobody has picked any.
+    await run(`$$("#tools input")[1].click(); $$("#tools input")[0].click()`);
+    await shows(seen, ["work", from]);
+    await run(`const a = $$("#account")[0]; a.value = ""; a.dispatchEvent(new Event("change", { bubbles: true }))`);
+    await shows(seen, ["", ""]);
     await run(`await start()`);
     assert.deepEqual((await called("open_here")).at(-1).what.new, { tool: "claude", folder: "~/shop/web", account: "", phone: false, first: null });
     await run(`$$("[data-new]")[0].click()`);
@@ -3362,7 +3457,7 @@ try {
     // In Chinese, and with a folder that has no room: it is cut, and in full under the pointer.
     await run(`settings.lang = "zh"; madeRules = [rule("/h/shop/" + "a-long-name/".repeat(9), "work")]; push({ id: "A" }); $$("[data-new]")[0].click()`);
     await type("~/shop");
-    await shows(() => run(`const why = $$("#account-why")[0]; return [why.textContent.startsWith("根據 ~/shop/a-long-name/"), why.title === why.textContent, why.scrollWidth > why.clientWidth, why.getClientRects().length]`), [true, true, true, 1]);
+    await shows(() => run(`const why = $$("#account-why")[0]; return [why.textContent.startsWith("規則：~/shop/a-long-name/"), why.title === why.textContent, why.scrollWidth > why.clientWidth, why.getClientRects().length]`), [true, true, true, 1]);
   });
 
   await scene("a new schedule gets the account of its folder, and one that is saved keeps its own", async () => {
@@ -5991,15 +6086,22 @@ try {
     await run(`madeRules = [rule("/h/projects/shop", "work"), rule("/h/" + "a-folder-with-a-long-name/".repeat(5) + "shop", "")]; fill()`);
     await at("rules", `$$("#account-rules")[0].scrollIntoView()`);
     await at("rules-end", `$$("#settings-body")[0].scrollTop = 1e4`, [[560, 420]]);
+    await run(`${calm}; $$("#account-rules .pref button")[1].click()`);
+    await at("rule-remove");
+    await decide(false);
     await run(`$$("#rule-add")[0].click()`);
     await at("rule-dialog");
+    await run(`replies.rule_for = async () => madeRules[0]; const f = $$("#rule-folder")[0]; f.value = "~/projects/shop"; f.dispatchEvent(new Event("input", { bubbles: true })); await till(() => $$("#rule-now")[0].textContent)`);
+    await at("rule-now");
     await run(`replies.rule_put = async () => { throw "noFolder"; }; $$("#rule-folder")[0].value = "~/projects/shpo"; $$("#rule-save")[0].click(); await till(() => $$("#rule-error")[0].checkVisibility())`);
     await at("rule-wrong");
     await run(`$$("#rule-cancel")[0].click(); Object.assign(three[0], { signedIn: false, limits: [], email: "" }); isFull(1, at(0, 23, 59), null); fill()`);
     await at("signed-out-and-full", `$$("#settings-body")[0].scrollTop = 0`);
     await run(`Object.assign(three[0], { signedIn: undefined, plan: "", tooOld: true, email: "" }); fill()`);
     await at("too-old");
-    await run(`Object.assign(three[0], { signedIn: true, plan: "max", tooOld: undefined, email: "me@example.com" }); isFree(1); three[1].limits = [limit(300, 75)]; on["settings-asked"]({ payload: "calls" })`);
+    await run(`Object.assign(three[0], { tooOld: undefined, unanswered: true }); window.kept = madeRules; madeRules = []; window.unread = true; fill()`);
+    await at("unread");
+    await run(`unread = false; madeRules = kept; Object.assign(three[0], { signedIn: true, plan: "max", unanswered: undefined, email: "me@example.com" }); isFree(1); three[1].limits = [limit(300, 75)]; on["settings-asked"]({ payload: "calls" })`);
     await at("calls");
     // The dialogs, in a folder with a rule.
     await run(`replies.rule_for = async ({ folder }) => (folder.includes("shop") ? { ...madeRules[0], folder: folder.replace("~", "/h") } : null); $$("#settings-done")[0].click(); $$("[data-new]")[0].click(); const f = $$("#folder")[0]; f.value = "~/projects/shop"; f.dispatchEvent(new Event("input", { bubbles: true })); await till(() => $$("#account-why")[0].textContent)`);
@@ -6012,7 +6114,7 @@ try {
     await at("board");
     const [wide, middle, small] = [[1280, 820], [900, 600], [560, 420]];
     await run(`$$(".row .name")[0].click()`);
-    await at("panel", "", [wide, middle, small]);
+    await at("panel", "", [wide, middle, [861, 600], small]);
     await run(`isFull(0, at(0, 23, 59), "work"); fill()`);
     await at("card", "", [wide, middle, small]);
     // The low windows, where the terminal has few rows: with the line of the subagents, and while the agent asks.
