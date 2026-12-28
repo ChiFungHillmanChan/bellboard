@@ -2519,7 +2519,7 @@ try {
     const stays = "Its terminal is still open. Close it, and it can run again.";
     await shows(planList, [
       ["nightly", "Claude Code · work · ~/shop", "Every day at 09:00 · next: Today 14:00", "Last run: Today 03:00"],
-      [x, "On the phone", `Antigravity · /w/${x}`, "Every day at 09:00 · next: Tomorrow 09:00", "Missed: the computer was asleep (Today 03:00)"],
+      [x, "On the phone", `Antigravity · /w/${x}`, "Every day at 09:00 · next: Tomorrow 09:00", "Missed: the computer was asleep, or its clock was changed (Today 03:00)"],
       ["new", "Claude Code · ~/shop", "Monday to Friday at 08:30"],
       ["open", "Claude Code · ~/shop", `Every 6 hours from 09:05 · next: ${mon} 09:00`, "Last run: Today 03:00, still open"],
       ["some", "Claude Code · ~/shop", "Mon, Sat and Sun at 08:30", "Waits in line (Today 03:00)"],
@@ -2544,7 +2544,7 @@ try {
     // What another version of the app has written, without a reason or with one that has no words here, is a run that was missed.
     await run(`plans(plan({ on: true, next: day(1), phone: true, ...last("missed", "asleep") }), plan({ name: "二", when: { kind: "weekly", days: 0b0101010, at: 510 }, ...last("missed", "late") }), plan({ name: "三", when: { kind: "weekly", days: 0b1000001, at: 510 }, ...last("missed") }), plan({ name: "四", when: { kind: "every", hours: 1, from: 0 }, ...last("failed", "asking", { open: true }) }), plan({ name: "五", when: { kind: "every", hours: 2, from: 0 }, ...last("missed", "somethingNew") }))`);
     await shows(planList, [
-      ["nightly", "會連接手機", "Claude Code · ~/shop", "每日 09:00 · 下次：明日 09:00", "錯過了：當時電腦在睡眠（今日 03:00）"],
+      ["nightly", "會連接手機", "Claude Code · ~/shop", "每日 09:00 · 下次：明日 09:00", "錯過了：當時電腦在睡眠，或它的時鐘被更改過（今日 03:00）"],
       ["二", "Claude Code · ~/shop", "逢星期一、三、五 08:30", "錯過了：它需要的東西（例如資料夾）沒有及時回應（今日 03:00）"],
       ["三", "Claude Code · ~/shop", "逢星期六、日 08:30", "錯過了（今日 03:00）"],
       ["四", "Claude Code · ~/shop", "由 00:00 起每小時", "未能執行：第一則訊息沒有送出。當時 agent 正在提問。（今日 03:00）", "它的 Terminal 仍未關閉。關閉後便可再執行。"],
@@ -3108,11 +3108,11 @@ try {
       replies.activity = async () => [entry("started", "schedule"), entry("queued", "schedule"), entry("started", "queue"), entry("missed", "asleep"), entry("skipped", "open"), entry("skipped", "updating"), entry("skipped", "noFolder"), entry("missed", "late"), entry("unsent", "ended"), entry("skipped", "off"), entry("skipped", "coming")];
       push(); on.noted({ payload: null }); ${automation}`);
     const log = () => run(`return $$("#did .did").map((n) => n.querySelector("p").textContent)`);
-    await shows(log, ['"nightly" was started. It is one of your schedules.', '"nightly" had to wait in line. It is one of your schedules.', '"nightly" was started. It had waited in line until there was room.', '"nightly" was not started at its time. The computer was asleep.',
+    await shows(log, ['"nightly" was started. It is one of your schedules.', '"nightly" had to wait in line. It is one of your schedules.', '"nightly" was started. It had waited in line until there was room.', '"nightly" was not started at its time. The computer was asleep, or its clock was changed.',
       '"nightly" was not started. Its last run was still open or waited in line.', '"nightly" was not started. Bellboard was about to close.', '"nightly" was not started. Its folder was not there.',
       '"nightly" was not started at its time. Something that it needs, such as its folder, did not answer in time.', 'The first message for "nightly" was not sent. Its tool had ended before that.', '"nightly" was not started. You switched it off or changed it just before that.', '"nightly" was not started. Its last run had not begun yet. It may wait for its folder.']);
     await run(`settings.lang = "zh"; push()`);
-    await shows(log, ["開啟了「nightly」。這是你設定的排程。", "「nightly」要先輪候。這是你設定的排程。", "開啟了「nightly」。它一直輪候，直至有空位。", "「nightly」到了時間也沒有開啟。當時電腦在睡眠。", "沒有開啟「nightly」。它上一次的執行仍未關閉，或仍在輪候。", "沒有開啟「nightly」。當時 Bellboard 正準備關閉。", "沒有開啟「nightly」。當時找不到它的資料夾。",
+    await shows(log, ["開啟了「nightly」。這是你設定的排程。", "「nightly」要先輪候。這是你設定的排程。", "開啟了「nightly」。它一直輪候，直至有空位。", "「nightly」到了時間也沒有開啟。當時電腦在睡眠，或它的時鐘被更改過。", "沒有開啟「nightly」。它上一次的執行仍未關閉，或仍在輪候。", "沒有開啟「nightly」。當時 Bellboard 正準備關閉。", "沒有開啟「nightly」。當時找不到它的資料夾。",
       "「nightly」到了時間也沒有開啟。它需要的東西（例如資料夾）沒有及時回應。", "給「nightly」的第一則訊息沒有送出。它的工具在那之前已經結束。", "沒有開啟「nightly」。你在那之前剛把它關掉或修改了。", "沒有開啟「nightly」。它上一次的執行仍未開始，可能在等待它的資料夾。"]);
   });
 

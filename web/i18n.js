@@ -186,7 +186,7 @@ export const TEXT = {
         open: (at) => `上次執行：${at}，仍未關閉`,
         queued: (at) => `正在輪候（${at}）`,
         missed: {
-          asleep: (at) => `錯過了：當時電腦在睡眠（${at}）`,
+          asleep: (at) => `錯過了：當時電腦在睡眠，或它的時鐘被更改過（${at}）`,
           late: (at) => `錯過了：它需要的東西（例如資料夾）沒有及時回應（${at}）`,
           other: (at) => `錯過了（${at}）`,
         },
@@ -333,7 +333,7 @@ export const TEXT = {
       why: {
         queue: "它一直輪候，直至有空位。",
         schedule: "這是你設定的排程。",
-        asleep: "當時電腦在睡眠。",
+        asleep: "當時電腦在睡眠，或它的時鐘被更改過。",
         late: "它需要的東西（例如資料夾）沒有及時回應。",
         open: "它上一次的執行仍未關閉，或仍在輪候。",
         coming: "它上一次的執行仍未開始，可能在等待它的資料夾。",
@@ -616,7 +616,7 @@ export const TEXT = {
         open: (at) => `Last run: ${at}, still open`,
         queued: (at) => `Waits in line (${at})`,
         missed: {
-          asleep: (at) => `Missed: the computer was asleep (${at})`,
+          asleep: (at) => `Missed: the computer was asleep, or its clock was changed (${at})`,
           late: (at) => `Missed: something that it needs, such as its folder, did not answer in time (${at})`,
           other: (at) => `Missed (${at})`,
         },
@@ -763,7 +763,7 @@ export const TEXT = {
       why: {
         queue: "It had waited in line until there was room.",
         schedule: "It is one of your schedules.",
-        asleep: "The computer was asleep.",
+        asleep: "The computer was asleep, or its clock was changed.",
         late: "Something that it needs, such as its folder, did not answer in time.",
         open: "Its last run was still open or waited in line.",
         coming: "Its last run had not begun yet. It may wait for its folder.",
