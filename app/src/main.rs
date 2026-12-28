@@ -1767,6 +1767,11 @@ fn menu_chosen<R: Runtime>(app: &AppHandle<R>, id: &str) {
     }
 }
 
+/// The app's own folder. A test run can have one of its own.
+fn data_dir<R: Runtime>(app: &App<R>) -> tauri::Result<PathBuf> {
+    env_path("BELLBOARD_DATA_DIR").map_or_else(|| app.path().app_data_dir(), Ok)
+}
+
 /// Finds the folders, and starts the two threads that watch. This one is the window's, so nothing here takes long.
 fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>> {
     start_with(app, installed, auto::Around::default())
@@ -1777,7 +1782,7 @@ fn start<R: Runtime>(app: &mut App<R>) -> Result<(), Box<dyn std::error::Error>>
 /// for what the line has to know of the computer.
 fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInfo> + Send + 'static, around: auto::Around) -> Result<(), Box<dyn std::error::Error>> {
     let home = app.path().home_dir()?;
-    let data_dir = env_path("BELLBOARD_DATA_DIR").map_or_else(|| app.path().app_data_dir(), Ok)?;
+    let data_dir = data_dir(app)?;
 
     let programs = Arc::new(Mutex::new(Programs::new(&home, None)));
     let clis = {
@@ -1928,9 +1933,11 @@ fn main() {
         std::process::exit(status_line::run(args, now_ms()));
     }
     let (send, opened_again) = channel();
-    if !single::first("com.hillmanchan.bellboard", move || {
+    let again = move || {
         let _ = send.send(());
-    }) {
+    };
+    #[cfg(windows)]
+    if !single::first("com.hillmanchan.bellboard", again) {
         return;
     }
     let builder = with_hub(Builder::default()).setup(move |app| {
@@ -1950,6 +1957,11 @@ fn main() {
     let mut context = tauri::generate_context!();
     hide_at_start(context.config_mut(), env::var_os("BELLBOARD_HIDDEN").as_deref());
     let app = builder.build(context).expect("Bellboard could not start");
+    // Only the app knows where its folder is. Its window and all that `start` starts begin with `run`, so nothing has yet.
+    #[cfg(unix)]
+    if data_dir(&app).is_ok_and(|folder| !single::first(&folder, again)) {
+        return;
+    }
     app.run(|_app, _event| {
         // The Dock icon was clicked while the window was closed.
         #[cfg(target_os = "macos")]
