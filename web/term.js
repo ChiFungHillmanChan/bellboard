@@ -371,7 +371,7 @@ export async function openHere(what, about, line = null) {
   }
 }
 
-/** `takesKeys`: also from what has them now. If not, it gets them only when nothing else has. */
+/** `takesKeys`: also from what has them now. If false, it gets them only when nothing else has, and if null, not at all. */
 export function showTerminal(id, takesKeys = true) {
   shown = id;
   $("terms").hidden = id === null;
@@ -384,7 +384,7 @@ export function showTerminal(id, takesKeys = true) {
     // asks something, has the focus for one more moment.
     const has = document.activeElement;
     const typing = has?.matches("input, select, #say-text") && has.offsetWidth > 0 && !has.disabled;
-    if (shown === id && !settingsOpen() && !typing && (takesKeys || has === document.body)) terminals.get(id)?.term.focus();
+    if (shown === id && !settingsOpen() && !typing && takesKeys !== null && (takesKeys || has === document.body)) terminals.get(id)?.term.focus();
   });
 }
 

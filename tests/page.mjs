@@ -1766,26 +1766,65 @@ try {
     await run(`localStorage.clear()`);
   });
 
-  await scene("a terminal that opens by itself once the dialog is closed takes the keys from nothing that has them", async () => {
+  /** An agent that asks for something, and nothing in the panel. The app opens a new one only with `finish()`. */
+  const oneAsks = `${full}openedByApp(1); show(0, "npm test"); made = 1; replies.open_here = () => new Promise((done) => { window.finish = () => done(++made); });
+    window.card = () => push({ id: "A", since: 1, terminal: 1, ...asks("t" + performance.now(), "Bash", "npm test") })`;
+  const [toAllow, cardGoes] = [`$$(".ask .btn.go")[0].focus()`, `push({ id: "A", terminal: 1 })`];
+  /** The user starts an agent and closes the dialog, and then the agent comes. Something happens `before` the dialog opens,
+   *  `behind` it, and `after` it. Until the new terminal is on the screen and could have taken the keys. */
+  const leavesDialog = async ({ before = "", behind = "", after = "" }, width = 1280) => {
+    await resize(width);
+    await run(`calls.length = 0; window.finish = null; card(); ${before}`);
+    await opens();
+    await run(`await till(() => window.finish); ${behind}`);
+    await strike("Escape", 27);
+    await until(async () => assert.equal((await foot())[0], false));
+    // The answer of the app comes by itself, and not within what the page does for something else.
+    await run(`${after}; setTimeout(finish); await till(() => $$("#side")[0].checkVisibility()); await framed(); await framed()`);
+  };
+
+  await scene("a terminal that opens by itself once the dialog is closed takes the keys from nothing that has them, or had them until it went", async () => {
     // Enter or a space can be the answer to what its tool asks first.
-    await run(`${full}openedByApp(1); show(0, "npm test"); made = 1; push({ id: "A", since: 1, terminal: 1, ...asks("ta", "Bash", "npm test") }); replies.open_here = () => new Promise((done) => { window.finish = () => done(++made); })`);
+    await run(oneAsks);
     const space = async () => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: " ", code: "Space", windowsVirtualKeyCode: 32, ...(type === "keyDown" && { text: " " }) }); };
-    for (const [what, begin, has, key] of [
-      ["Allow once", "", ".ask .btn.go", pressEnter],
-      ["the name of a row", "", ".row .name", space],
-      ["a switch in Settings", `on["settings-asked"]({ payload: "automation" })`, "#limit [role=switch]", space],
+    const toName = `$$(".row .name")[0].focus()`;
+    // They were away for ten minutes, and "b" has finished. Its line can be pressed for as long as it is there.
+    const recap = `const real = Date.now, left = real() - 600_000; Date.now = () => left; dispatchEvent(new Event("blur")); Date.now = real;
+      window.events = [{ at: left + 500, kind: "finished", key: "claude:b", tool: "claude", name: "b", cwd: "/w", text: "" }]; push({ id: "A", terminal: 1 }, { id: "b" }); dispatchEvent(new Event("focus"))`;
+    for (const [what, steps, key, width] of [
+      ["Allow once", { after: toAllow }, pressEnter],
+      ["the name of a row", { after: toName }, space],
+      ["the name of a row, and the panel covers the board", { after: toName }, space, 860],
+      ["Allow once, and its card goes", { after: `${toAllow}; ${cardGoes}` }, pressEnter],
+      ["Allow once, and its card goes behind the dialog", { before: toAllow, behind: cardGoes }, pressEnter],
+      ["what has finished, and its agent goes", { before: recap, after: `$$(".recap-line")[0].focus(); ${cardGoes}; await till(() => document.activeElement === document.body)` }, pressEnter],
+      ["a switch in Settings", { before: `on["settings-asked"]({ payload: "automation" })`, after: `$$("#limit [role=switch]")[0].focus()` }, space],
     ]) {
-      await run(`calls.length = 0; window.finish = null; ${begin}`);
-      await opens();
-      await run(`await till(() => window.finish)`);
-      await strike("Escape", 27);
-      await until(async () => assert.equal((await foot())[0], false));
-      await run(`$$("${has}")[0].focus(); finish(); await till(() => $$("#side")[0].checkVisibility()); await framed(); await framed()`);
+      await leavesDialog(steps, width);
       await key();
       assert.deepEqual(await called("terminal_type"), [], what);
       await run(`$$("#side-close")[0].click()`);
     }
     await run(`localStorage.clear()`);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("who has closed the dialog and is at nothing has the keys in the new terminal, also in a narrow window", async () => {
+    await run(oneAsks);
+    for (const [what, steps, width] of [
+      ["they have done nothing", {}],
+      ["the panel covers the board", {}, 860],
+      ["they have left a button, and it is still there", { after: `$$(".bar [data-new]")[0].focus(); document.activeElement.blur()` }],
+      ["what had the keys went before the dialog came", { before: `${toAllow}; ${cardGoes}` }],
+    ]) {
+      await leavesDialog(steps, width);
+      await terminalHasKeys();
+      await press("a");
+      assert.deepEqual((await called("terminal_type")).map(({ id, text }) => [id, text]), [[await run(`return made`), "a"]], what);
+      await run(`$$("#side-close")[0].click(); await till(() => document.activeElement === document.body)`);
+    }
+    await run(`localStorage.clear()`);
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("who waits in the dialog has the new agent on the screen and the keys in its terminal, whatever was there before", async () => {

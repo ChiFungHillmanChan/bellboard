@@ -951,8 +951,15 @@ new ResizeObserver(() => {
   if ($("new-what").contains(document.activeElement)) document.activeElement.scrollIntoView({ block: "nearest" });
 }).observe($("new-what"));
 
+let hadKeys = document.body; // what had the keys last behind the dialogs, also when it has gone since, as an answered card has
+document.addEventListener("focusin", ({ target }) => { if (!target.closest("dialog")) hadKeys = target; });
+/** Whether the user is at nothing behind the dialogs. When what had the keys goes, the browser says that nothing has them,
+ *  but the next key can still be meant for it, or for what comes after it. */
+const atNothing = () => document.activeElement === document.body && hadKeys.offsetWidth > 0 && !hadKeys.disabled;
+
 function openNew(another = false) {
   if (!state || $("new").open) return;
+  hadKeys = document.activeElement; // what went before this has nothing to do with the new agent
   put($("new-error"), "");
   held = null;
   openings++;
@@ -1074,8 +1081,9 @@ async function start(line = null) {
         // Who has closed the dialog may be writing to the agent on the screen by now. That one stays there and keeps the
         // keys, and the new one is a tab beside it. Nor does its terminal take them from a button that they have gone to.
         if (shows && (there || !waits || !side.isOpen())) {
+          const free = atNothing(); // asked first: Settings close now, and in a narrow window the panel covers the board
           closeSettings();
-          side.open(null, id, there || !waits);
+          side.open(null, id, there || !waits || (free ? false : null));
         }
         render();
       }
