@@ -41,7 +41,7 @@ This version also brings everything of 0.3.0, which was never published. If you 
 
 **What it needs**
 
-- macOS 12.3 or later. Earlier versions named macOS 12, but on 12.0 to 12.2 the system has no way to open their dialogs.
+- macOS 13.3 or later. Earlier versions named macOS 12, but the terminal in their window already needed the WebKit that came with macOS 13.3.
 
 The Windows installer is not signed yet, so Windows shows a warning the first time: choose "More info", then "Run anyway".
 

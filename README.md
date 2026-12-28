@@ -14,7 +14,7 @@ It tells you when one needs you, also when the window is closed. It works with t
 
 | | Download | |
 |---|---|---|
-| **macOS** 12.3 or later, Apple silicon and Intel | [Bellboard-macOS.dmg](https://github.com/ChiFungHillmanChan/bellboard/releases/latest/download/Bellboard-macOS.dmg) | Signed, and checked by Apple. Open it and drag Bellboard to Applications. |
+| **macOS** 13.3 or later, Apple silicon and Intel | [Bellboard-macOS.dmg](https://github.com/ChiFungHillmanChan/bellboard/releases/latest/download/Bellboard-macOS.dmg) | Signed, and checked by Apple. Open it and drag Bellboard to Applications. |
 | **Windows** 10 or later | [Bellboard-Windows-Setup.exe](https://github.com/ChiFungHillmanChan/bellboard/releases/latest/download/Bellboard-Windows-Setup.exe) | Not signed yet, so Windows warns you: choose **More info**, then **Run anyway**. |
 
 You also need at least one of the [tools below](#tools). When a new version is out, the Settings button shows a mark, and "Update" stands in Settings and in the icon's menu. One click installs it, and it asks first when agents run in the window. (Versions before 0.4 do not have this yet: please download once more.)
@@ -127,6 +127,7 @@ All of them can be opened, used and stopped in Bellboard. Good to know:
 - First messages and schedules have been tried with the real Claude Code, and not yet with Codex or Antigravity. Also never tried: the line while memory is really short, and the card of an account at its limit with a real limit of Codex or Antigravity.
 - The tools in the last row were added by the name of their command, and most have not been tried with the real program yet. If one does not show up, please [tell us](../../issues/new/choose).
 - Agents that run inside Bellboard go on when you close its window, and end when you quit it. It asks first.
+- The Mac version is built and tested on macOS 26. It asks for 13.3 because the terminal in its window needs the WebKit that came with that version. We have not tried it on 13.3, or on any other macOS older than 26.
 - The Windows version is tested by GitHub on a real Windows machine at every change, but nobody has used it by hand with a real agent yet. That is so for the shortcuts, the line, the schedules and the accounts by folder too.
 - On Windows a program cannot be asked to end from outside, so Stop ends it at once. The conversation up to that point is kept.
 
@@ -164,7 +165,7 @@ Written in Rust with [Tauri](https://tauri.app); the terminal is [xterm.js](http
 
 ![Bellboard 示範：篩選、閱讀對話、開新 agent、一按回答問題、拒絕指令、移走已停滯的 session](media/demo-zh.gif)
 
-**安裝**：[macOS 版](https://github.com/ChiFungHillmanChan/bellboard/releases/latest/download/Bellboard-macOS.dmg)已簽名並經 Apple 檢查，需要 macOS 12.3 或更新的版本。[Windows 版](https://github.com/ChiFungHillmanChan/bellboard/releases/latest/download/Bellboard-Windows-Setup.exe)尚未簽名，第一次開啟時請選「其他資訊」，再選「仍要執行」。有新版本時，「設定」按鈕會有標記，設定和圖示的選單會出現「更新」，按一下便會安裝；如果視窗內有 agent 在執行，會先問你。（0.4 之前的版本未有這個功能，請再下載一次。）
+**安裝**：[macOS 版](https://github.com/ChiFungHillmanChan/bellboard/releases/latest/download/Bellboard-macOS.dmg)已簽名並經 Apple 檢查，需要 macOS 13.3 或更新的版本。[Windows 版](https://github.com/ChiFungHillmanChan/bellboard/releases/latest/download/Bellboard-Windows-Setup.exe)尚未簽名，第一次開啟時請選「其他資訊」，再選「仍要執行」。有新版本時，「設定」按鈕會有標記，設定和圖示的選單會出現「更新」，按一下便會安裝；如果視窗內有 agent 在執行，會先問你。（0.4 之前的版本未有這個功能，請再下載一次。）
 
 **使用方法**
 
@@ -201,7 +202,7 @@ Bellboard 只會執行各工具原本的程式，使用你自己的帳戶，不�
 
 **保持開啟的資源用量**：這個項目為自己定下上限，以 Apple 晶片手提電腦的一個處理器核心計算，沒有事情發生時，視窗在最前面的話，程式佔 1.5%、頁面佔 1.5%、繪圖佔 1%；視窗關閉後，全部合計 1%。在一部 Mac 上用本 repo 的示範 agent 量度，視窗在最前面時合計為 1.5% 至 1.8%，記憶體約 250 MB；視窗關閉後為 1%。這只是一部電腦的結果，不保證你的電腦也一樣。Agent 輸出大量文字時會用得較多。Windows 上從未量度過。在 Mac 上可以用 `node tests/cost.mjs` 自行量度，方法見上面的英文部分。
 
-**未試過的**：第一則訊息和排程只曾用真正的 Claude Code 試過，未用 Codex 或 Antigravity 試過。從未試過的還有：記憶體真正不足時的輪候，以及 Codex 或 Antigravity 真正達到上限時的那張卡。Windows 版每次修改都會在 GitHub 的真正 Windows 電腦上測試，但未有人用真正的 agent 親手試過，包括快速鍵、輪候、排程和按資料夾使用帳戶。
+**未試過的**：第一則訊息和排程只曾用真正的 Claude Code 試過，未用 Codex 或 Antigravity 試過。從未試過的還有：記憶體真正不足時的輪候，以及 Codex 或 Antigravity 真正達到上限時的那張卡。Mac 版在 macOS 26 上建置和測試；要求 13.3，是因為視窗內的 Terminal 需要隨該版本推出的 WebKit，但我們未曾在 13.3 或其他比 26 舊的 macOS 上試過。Windows 版每次修改都會在 GitHub 的真正 Windows 電腦上測試，但未有人用真正的 agent 親手試過，包括快速鍵、輪候、排程和按資料夾使用帳戶。
 
 **製作方式**：有很多程式碼是用 coding agent 寫成的。每次修改都會在 GitHub 的真正 Mac 和真正 Windows 電腦上測試。頁面顯示的 session 內容絕不會變成 HTML，只會當作純文字。
 
