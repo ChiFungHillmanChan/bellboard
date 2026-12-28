@@ -1730,11 +1730,13 @@ fn menu_chosen<R: Runtime>(app: &AppHandle<R>, id: &str) {
             if let Some(key) = id.strip_prefix(tray::GO) {
                 bring_up(app, Some(key));
             } else if let Some(account) = id.strip_prefix(tray::USE) {
-                if let Err(why) = accounts::choose_from_menu(&app.state::<Hub>(), account) {
-                    // A menu has no room for a reason, so the page says it, beside the accounts as they are.
+                // A menu has no room for a reason, so the page says it, beside the accounts as they are, and until a choice
+                // here has worked: it hears of that too.
+                let refused = accounts::choose_from_menu(&app.state::<Hub>(), account).err();
+                if refused.is_some() {
                     settings(Some("accounts"));
-                    let _ = app.emit("refused", why);
                 }
+                let _ = app.emit("refused", refused);
                 // The system has moved the mark itself already, also when nothing has changed.
                 *lock(&app.state::<Hub>().menu) = None;
                 refresh_tray(app);

@@ -4118,6 +4118,8 @@ fn while_nobody_knows_the_rules_no_account_is_chosen_silently() {
     fs::remove_file(work.join("account")).unwrap();
     open(json!({})).unwrap();
     assert_eq!(seen(), format!("{}\n", theirs.display()), "and the rule counts again");
+    menu_chosen(app.handle(), "use:claude");
+    assert_eq!(told.recv_timeout(Duration::from_secs(5)).as_deref(), Ok("null"), "a choice that has worked ends what was said of the last one, and brings nothing up");
     fs::create_dir(file.with_extension("json.new")).unwrap(); // in the way of the draft, as when the disk is full
     assert_eq!(refused(), ["\"accounts\"", "\"failed\""]);
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
