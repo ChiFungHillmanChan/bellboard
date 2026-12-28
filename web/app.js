@@ -570,7 +570,7 @@ async function askAuto() {
 }
 
 /** What one of the line is called: it has no name yet, and nothing tells it from the others but this. */
-const nameInLine = (one) => `${toolOf(one)}, ${shortPath(one.folder, state?.home ?? "")}`;
+const nameInLine = (one) => [one.schedule && t("queue.schedule", one.schedule), toolOf(one), shortPath(one.folder, state?.home ?? "")].filter(Boolean).join(", ");
 const inLine = (id) => auto.queue.find((one) => one.id === id);
 
 /** Starts one of the line now. Beside the button stands what it waits for, so there is no question. */
@@ -668,7 +668,7 @@ async function switchSchedule(id, on) {
 }
 async function removeSchedule(id) {
   const one = scheduleOf(id);
-  if (!(await confirmed({ title: t("plan.deleteH", one.name), text: t("plan.deleteText", beginning(one.first), one.open), yes: t("plan.delete") }))) return;
+  if (!(await confirmed({ title: t("plan.deleteH", one.name), text: t("plan.deleteText", beginning(one.first), one.open, one.open && one.last?.how === "queued"), yes: t("plan.delete") }))) return;
   trouble = null;
   await invoke("schedule_remove", { id }).catch((code) => scheduleFailed(one, code));
   await readSchedules();

@@ -2323,7 +2323,7 @@ try {
   const planNames = async () => (await planList()).map(([name]) => name);
   /** What stands above and under it. */
   const planWords = () => run(`return $$("#schedules > h3, #schedules > .small, #schedules > div:not(.rows) button").filter((n) => n.checkVisibility()).map((n) => n.textContent)`);
-  const alone = "Runs only while Bellboard is open and the computer is awake. A run that was missed is not started late.";
+  const alone = "Runs only while Bellboard is open and the computer is awake. A run that was missed is not started late. A run is skipped while the terminal of the last one is still open. Close it when you have read it.";
   const answersNothing = "Bellboard never answers a tool's questions: a run that asks something waits for you like any other agent.";
   /** The dialog is open, with this title. */
   const editorOpen = (title) => until(async () => assert.deepEqual(await run(`return [$$("#plan")[0].open, $$("#plan-h")[0].textContent]`), [true, title]));
@@ -2336,42 +2336,52 @@ try {
 
   await scene("with no schedule there is one sentence and the button for a new one", async () => {
     await run(`${planned} push(); ${automation}`);
-    await shows(planWords, ["Schedules", "Start an agent by itself, every day or at the hours that you choose.", "New schedule"]);
+    await shows(planWords, ["Schedules", "Let Bellboard start an agent for you, every day or at the times that you choose.", "New schedule"]);
     assert.deepEqual(await run(`return [$$("#schedules .rows")[0].checkVisibility(), $$("#settings-body .section > .project").map((n) => n.id)]`), [false, ["idle-list", "limit", "schedules", "did"]], "no empty table");
     await run(`settings.lang = "zh"; push()`);
-    await shows(planWords, ["排程", "讓 agent 每日或在你選擇的時間自行開啟。", "新增排程"]);
+    await shows(planWords, ["排程", "讓 Bellboard 每日或在你選擇的時間為你開啟 agent。", "新增排程"]);
   });
 
   await scene("a schedule says when it runs, when it is due next, and what became of it", async () => {
     const x = "<img src=x onerror=window.hacked=1>";
     await run(`${planned} push(); ${automation}; window.last = (how, why, more) => ({ tried: true, last: { at: day(0, 3), how, ...(why && { why }) }, ...more });
       const weekly = (days) => ({ when: { kind: "weekly", days, at: 510 } });
-      plans(plan({ account: "work", on: true, next: day(0, 14), ...last("started") }), plan({ name: "${x}", tool: "antigravity", folder: "/w/${x}", phone: true, on: true, next: day(1), ...last("missed") }),
+      plans(plan({ account: "work", on: true, next: day(0, 14), ...last("started") }), plan({ name: "${x}", tool: "antigravity", folder: "/w/${x}", phone: true, on: true, next: day(1), ...last("missed", "asleep") }),
         plan({ name: "new", ...weekly(0b0111110) }), plan({ name: "open", open: true, on: true, next: day(3), when: { kind: "every", hours: 6, from: 545 }, ...last("started") }), plan({ name: "some", ...weekly(0b1000011), ...last("queued", "", { open: true }) }), plan({ name: "all", ...weekly(0b1111111), ...last("skipped", "open") }),
-        plan({ name: "hourly", when: { kind: "every", hours: 1, from: 20 }, on: true, next: day(7), ...last("failed", "noFolder") }), plan({ name: "asked", ...weekly(1), ...last("failed", "asking") }))`);
+        plan({ name: "hourly", when: { kind: "every", hours: 1, from: 20 }, on: true, next: day(7), ...last("failed", "noFolder") }), plan({ name: "asked", ...weekly(1), ...last("failed", "asking", { open: true }) }), plan({ name: "again", ...weekly(0b1000001), ...last("skipped", "open", { open: true }) }), plan({ name: "ended", ...last("failed", "ended") }))`);
     const mon = await run(`return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(day(3)).getDay()]`);
     const date = await run(`return new Date(day(7)).toLocaleDateString("en", { month: "short", day: "numeric" })`);
+    const stays = "Its terminal is still open. Close it, and it can run again.";
     await shows(planList, [
       ["nightly", "Claude Code · work · ~/shop", "Every day at 09:00 · next: Today 14:00", "Last run: Today 03:00"],
       [x, "On the phone", `Antigravity · /w/${x}`, "Every day at 09:00 · next: Tomorrow 09:00", "Missed: the computer was asleep (Today 03:00)"],
       ["new", "Claude Code · ~/shop", "Monday to Friday at 08:30"],
       ["open", "Claude Code · ~/shop", `Every 6 hours from 09:05 · next: ${mon} 09:00`, "Last run: Today 03:00, still open"],
-      ["some", "Claude Code · ~/shop", "Sun, Mon and Sat at 08:30", "Waits in line (Today 03:00)"],
+      ["some", "Claude Code · ~/shop", "Mon, Sat and Sun at 08:30", "Waits in line (Today 03:00)"],
       ["all", "Claude Code · ~/shop", "Every day at 08:30", "Skipped: the last run was still open (Today 03:00)"],
       ["hourly", "Claude Code · ~/shop", `Every hour from 00:20 · next: ${date} 09:00`, "Failed: Its folder was not there. (Today 03:00)"],
-      ["asked", "Claude Code · ~/shop", "Sun at 08:30", "Failed: its first message was not sent. The agent was asking a question. (Today 03:00)"],
-    ]);
+      ["asked", "Claude Code · ~/shop", "Sun at 08:30", "Failed: its first message was not sent. The agent was asking a question. (Today 03:00)", stays],
+      ["again", "Claude Code · ~/shop", "Sat and Sun at 08:30", "Skipped: the last run was still open (Today 03:00)", stays],
+      ["ended", "Claude Code · ~/shop", "Every day at 09:00", "Failed: its first message was not sent. Its tool had ended before that. (Today 03:00)"],
+    ], "and why Run now cannot do anything for some of them");
     assert.deepEqual([await planWords(), await run(`return [$$("#schedules img").length, window.hacked ?? 0]`)], [["Schedules", alone, "New schedule", answersNothing], [0, 0]]);
     assert.deepEqual(await run(`return $$("#schedules .pref")[1].querySelectorAll("button").length + $$("#schedules .pref button").slice(0, 4).map((n) => " " + n.textContent + "/" + n.getAttribute("aria-label")).join()`), "4 /nightly, Run now/Run now: nightly, Edit/Edit: nightly, Delete/Delete: nightly", "for who cannot see the line");
-    assert.deepEqual(await run(`return $$("#schedules .pref").map((n) => n.querySelectorAll("button")[1].textContent)`), ["Run now", "Run now", "Try now", ...Array(5).fill("Run now")]);
+    assert.deepEqual(await run(`return $$("#schedules .pref").map((n) => n.querySelectorAll("button")[1].textContent)`), ["Run now", "Run now", "Try now", ...Array(7).fill("Run now")]);
     // Each of the others that can stand there has words too, in both languages.
-    for (const lang of ["en", "zh"]) for (const [how, whys] of [["skipped", ["open", "removed", "off", "closed", "updating"]], ["failed", ["noFolder", "notInstalled", "noAccount", "tooLong", "failed", "asking", "taken", "noLine", "unsent", "notIdle", "gone", "oneLine"]]]) {
+    for (const lang of ["en", "zh"]) for (const [how, whys] of [["missed", ["asleep", "late"]], ["skipped", ["open", "removed", "off", "closed", "updating"]], ["failed", ["noFolder", "notInstalled", "noAccount", "tooLong", "failed", "asking", "taken", "noLine", "unsent", "notIdle", "gone", "ended", "oneLine"]]]) {
       await run(`settings.lang = "${lang}"; push(); plans(...${JSON.stringify(whys)}.map((why) => plan({ name: why, ...last("${how}", why) })))`);
       const said = await until(async () => { const list = await planList(); assert.deepEqual([list.map(([name]) => name), list.every((one) => one.length === 4)], [whys, true]); return list.map((one) => one[3]); });
       assert.deepEqual([new Set(said).size, said.filter((text) => /undefined|\w\.\w|: \(/.test(text))], [whys.length, []], `${lang}, ${how}: ${said}`);
     }
-    await run(`plans(plan({ on: true, next: day(1), phone: true, ...last("missed") }), plan({ name: "二", when: { kind: "weekly", days: 0b0101010, at: 510 }, ...last("started") }))`);
-    await shows(planList, [["nightly", "會連接手機", "Claude Code · ~/shop", "每日 09:00 · 下次：明日 09:00", "錯過了：當時電腦在睡眠（今日 03:00）"], ["二", "Claude Code · ~/shop", "逢星期一、三和五 08:30", "上次執行：今日 03:00"]]);
+    // What another version of the app has written, without a reason or with one that has no words here, is a run that was missed.
+    await run(`plans(plan({ on: true, next: day(1), phone: true, ...last("missed", "asleep") }), plan({ name: "二", when: { kind: "weekly", days: 0b0101010, at: 510 }, ...last("missed", "late") }), plan({ name: "三", when: { kind: "weekly", days: 0b1000001, at: 510 }, ...last("missed") }), plan({ name: "四", when: { kind: "every", hours: 1, from: 0 }, ...last("failed", "asking", { open: true }) }), plan({ name: "五", when: { kind: "every", hours: 2, from: 0 }, ...last("missed", "somethingNew") }))`);
+    await shows(planList, [
+      ["nightly", "會連接手機", "Claude Code · ~/shop", "每日 09:00 · 下次：明日 09:00", "錯過了：當時電腦在睡眠（今日 03:00）"],
+      ["二", "Claude Code · ~/shop", "逢星期一、三、五 08:30", "錯過了：它需要的東西（例如資料夾）沒有及時回應（今日 03:00）"],
+      ["三", "Claude Code · ~/shop", "逢星期六、日 08:30", "錯過了（今日 03:00）"],
+      ["四", "Claude Code · ~/shop", "由 00:00 起每小時", "未能執行：第一則訊息沒有送出。當時 agent 正在提問。（今日 03:00）", "它的 Terminal 仍未關閉。關閉後便可再執行。"],
+      ["五", "Claude Code · ~/shop", "由 00:00 起每 2 小時", "錯過了（今日 03:00）"],
+    ]);
   });
 
   await scene("the list of schedules stays as it is under the mouse, and is asked for only when something has happened", async () => {
@@ -2518,7 +2528,7 @@ try {
     await editorOpen("Edit schedule");
     const value = (id) => run(`return $$("#plan-${id}")[0].value`);
     assert.deepEqual(await run(`return ["name", "folder", "first", "time", "account"].map((id) => $$("#plan-" + id)[0].value).concat($$("#plan-days input").map((n) => Number(n.checked)).join(""), $$("#plan-phone")[0].checked)`), ["nightly", "~/shop", "one\ntwo", "01:15", "", "1000001", true]);
-    const off = "This schedule is on. When you save this, it is switched off until you have tried it once again.";
+    const off = "This schedule is on. Saving this switches it off. Try it once again, then switch it back on.";
     const warns = () => run(`const node = $$("#plan-off")[0]; return node.checkVisibility() ? node.textContent : null`);
     assert.equal(await warns(), null);
     await fill({ name: "nights", time: "02:00", first: "three" });
@@ -2537,9 +2547,16 @@ try {
     await run(`press("nights", "Edit")`);
     await editorOpen("Edit schedule");
     await fill({ folder: "~/other" });
+    await run(`settings.lang = "zh"; push()`);
+    await shows(warns, "這個排程正在使用。儲存後它會關掉；請再試一次，然後重新開啟。");
+    await run(`settings.lang = "en"; push()`);
     await saves();
     await editorGone();
-    await shows(() => run(`const node = at("nights").querySelector("[role=switch]"); return [node.disabled, node.getAttribute("aria-checked")]`), [true, "false"]);
+    const knob = () => run(`const node = at("nights").querySelector("[role=switch]"); return [node.disabled, node.getAttribute("aria-checked")]`);
+    await shows(knob, [true, "false"]);
+    // A try switches nothing on. It is as the warning says: the user does.
+    await run(`changes(1, { tried: true })`);
+    await shows(knob, [false, "false"]);
     // One that is off already loses nothing that has to be said.
     await run(`press("off", "Edit")`);
     await editorOpen("Edit schedule");
@@ -2570,9 +2587,11 @@ try {
     assert.deepEqual([await run(`return $$("#settings")[0].hidden`), await called("schedule_run")], [true, [{ id: 1 }]]);
     // There is never a second one beside it.
     await run(`on["terminal-ended"]({ payload: shown }); replies.schedule_run = async () => { throw "open"; }; ${automation}; press("nightly", "Run now")`);
-    await shows(() => run(`return [$$("#settings")[0].hidden, $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent]`), [false, "nightly: Its last run is still open. Close it first, or go on with it."]);
-    await run(`replies.schedule_run = async () => { throw "noFolder"; }; press("nightly", "Run now")`);
-    await shows(() => run(`return $$("#notice")[0].textContent`), "nightly: Its folder was not found.");
+    await shows(() => run(`return [$$("#settings")[0].hidden, $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent]`), [false, "nightly: Its last run is still open or waits in line. It can run again once you have closed that or taken it out of the line."]);
+    for (const [code, words] of [["noFolder", "Its folder was not found."], ["off", "It was changed at that moment, so it was not started. Please try again."]]) {
+      await run(`replies.schedule_run = async () => { throw "${code}"; }; press("nightly", "Run now")`);
+      await shows(() => run(`return $$("#notice")[0].textContent`), `nightly: ${words}`);
+    }
     // Whoever has gone on to something else stays there.
     const slowly = `let go; replies.schedule_run = ({ id }) => new Promise((done) => { window.opens = () => { runs(id); done(null); }; }); window.opens = null; press("nightly", "Run now"); await till(() => window.opens)`;
     for (const [away, stays] of [[`$$("#schedule-add")[0].click(); $$("#plan-name")[0].focus()`, "plan-name"], [`$$("#settings-nav button")[0].focus()`, ""], [`$$("#settings-done")[0].click(); $$("#search")[0].focus()`, "search"]]) {
@@ -2599,6 +2618,7 @@ try {
     assert.deepEqual([await run(`return $$("#settings")[0].hidden`), await barSays()], [false, "2 in line"], "the user stays there");
     await run(`$$("#settings-done")[0].click()`);
     await shows(async () => (await inLine()).map(([, tags]) => tags), [["Claude Code", "Schedule: <b>nightly</b>"], ["Claude Code"]]);
+    assert.deepEqual(await run(`return $$("#queue button").map((n) => n.getAttribute("aria-label"))`), ["Start now: number 1, Schedule: <b>nightly</b>, Claude Code, ~/shop", "Remove: number 1, Schedule: <b>nightly</b>, Claude Code, ~/shop", "Start now: number 2, Claude Code, /w/x", "Remove: number 2, Claude Code, /w/x"], "two of them can be for one folder");
     // It can run again whenever the user wants, so nothing is lost with it.
     await run(`$$("#queue button")[1].click()`);
     assert.deepEqual([await called("queue_remove"), await run(`return $$("dialog[open]").length`)], [[{ id: 1 }], 0]);
@@ -2608,10 +2628,11 @@ try {
     assert.deepEqual(await run(`await framed(); return [$$("#settings")[0].hidden, $$(".term").some((n) => n.checkVisibility())]`), [false, false]);
     await run(`settings.lang = "zh"; news({ queue: [waiting(["/h/shop", { schedule: "nightly" }])] }); $$("#settings-done")[0].click(); push()`);
     await shows(async () => (await inLine())[0][1], ["Claude Code", "排程：nightly"]);
+    assert.equal(await run(`return $$("#queue button")[0].getAttribute("aria-label")`), "立即開啟：第 1 個，排程：nightly, Claude Code, ~/shop");
   });
 
   await scene("a schedule is deleted only after a yes, and who goes through them with the keyboard goes on from the next one", async () => {
-    await run(`${planned} push(); ${automation}; plans(plan({ name: "a", first: ${JSON.stringify("mend the <i>login</i> page\n".repeat(9))} }), plan({ name: "b", open: true }), plan({ name: "c" }))`);
+    await run(`${planned} push(); ${automation}; plans(plan({ name: "a", first: ${JSON.stringify("mend the <i>login</i> page\n".repeat(9))} }), plan({ name: "b", open: true, last: { at: day(0, 3), how: "started" } }), plan({ name: "c", open: true, last: { at: day(0, 3), how: "queued" } }))`);
     await shows(planNames, ["a", "b", "c"]);
     const at = () => run(`const has = document.activeElement; return has === document.body ? "nowhere" : has.getAttribute("aria-label") ?? has.textContent`);
     await run(`$$("#schedules .pref")[0].querySelectorAll("button")[3].focus()`);
@@ -2625,7 +2646,7 @@ try {
     for (const [name, next] of [["a", "Delete: b"], ["b", "Delete: c"], ["c", "New schedule"]]) {
       await pressEnter();
       const [text] = await question(`Delete "${name}"?`);
-      assert.equal(text.includes("Its last run is not closed"), name === "b", text);
+      assert.equal(/”(.*)$/.exec(text)[1], { a: "", b: ". Its last run stays open.", c: ". It waits in line now, and will not start then." }[name], "what becomes of its last run");
       await run(`$$("#confirm-yes")[0].focus()`);
       await closes(() => pressEnter());
       await shows(at, next);
@@ -2671,7 +2692,7 @@ try {
   await scene("a long name, a long folder and a long message break nothing in the list of schedules", async () => {
     const marked = [`「${"資料夾".repeat(19)}」`, `“${"n".repeat(58)}”`];
     await run(`${planned} openedByApp(9); push({ id: "beside", terminal: 9 }); ${automation}; window.last = { at: day(0, 3), how: "failed", why: "unsent" };
-      window.named = (name) => plans(plan({ name, folder: "/w/" + name.repeat(4) + "/shop", account: name, first: "word\\n".repeat(900), phone: true, on: true, tried: true, next: day(1), last }), plan({ name: "b", folder: "/w/" + name }), plan({ name: "c", tried: true, last: { ...last, how: "missed", why: "" } }))`);
+      window.named = (name) => plans(plan({ name, folder: "/w/" + name.repeat(4) + "/shop", account: name, first: "word\\n".repeat(900), phone: true, on: true, tried: true, next: day(1), open: true, last }), plan({ name: "b", folder: "/w/" + name }), plan({ name: "c", tried: true, last: { ...last, how: "missed", why: "late" } }))`);
     for (const beside of [false, true]) {
       if (beside) await run(`$$("#settings-done")[0].click(); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].checkVisibility()); ${automation}`);
       for (const width of beside ? [861, 900, 1280] : [560, 861, 1280]) for (const lang of ["en", "zh"]) {
@@ -2694,13 +2715,15 @@ try {
 
   await scene("the log says of a schedule that it ran, waited, was missed or was left out", async () => {
     await run(`window.entry = (kind, why) => ({ at: Date.now(), kind, name: "nightly", tool: "claude", folder: "/h/shop", why });
-      replies.activity = async () => [entry("started", "schedule"), entry("queued", "schedule"), entry("started", "queue"), entry("missed", "asleep"), entry("skipped", "open"), entry("skipped", "updating"), entry("skipped", "noFolder")];
+      replies.activity = async () => [entry("started", "schedule"), entry("queued", "schedule"), entry("started", "queue"), entry("missed", "asleep"), entry("skipped", "open"), entry("skipped", "updating"), entry("skipped", "noFolder"), entry("missed", "late"), entry("unsent", "ended"), entry("skipped", "off")];
       push(); on.noted({ payload: null }); ${automation}`);
     const log = () => run(`return $$("#did .did").map((n) => n.querySelector("p").textContent)`);
     await shows(log, ['"nightly" was started. It is one of your schedules.', '"nightly" had to wait in line. It is one of your schedules.', '"nightly" was started. It had waited in line until there was room.', '"nightly" was not started at its time. The computer was asleep.',
-      '"nightly" was not started. Its last run was still open.', '"nightly" was not started. Bellboard was about to close.', '"nightly" was not started. Its folder was not there.']);
+      '"nightly" was not started. Its last run was still open or waited in line.', '"nightly" was not started. Bellboard was about to close.', '"nightly" was not started. Its folder was not there.',
+      '"nightly" was not started at its time. Something that it needs, such as its folder, did not answer in time.', 'The first message for "nightly" was not sent. Its tool had ended before that.', '"nightly" was not started. You switched it off or changed it just before that.']);
     await run(`settings.lang = "zh"; push()`);
-    await shows(log, ["開啟了「nightly」。這是你設定的排程。", "「nightly」要先輪候。這是你設定的排程。", "開啟了「nightly」。它一直輪候，直至有空位。", "「nightly」到了時間也沒有開啟。當時電腦在睡眠。", "沒有開啟「nightly」。它上一次的執行仍未關閉。", "沒有開啟「nightly」。當時 Bellboard 正準備關閉。", "沒有開啟「nightly」。當時找不到它的資料夾。"]);
+    await shows(log, ["開啟了「nightly」。這是你設定的排程。", "「nightly」要先輪候。這是你設定的排程。", "開啟了「nightly」。它一直輪候，直至有空位。", "「nightly」到了時間也沒有開啟。當時電腦在睡眠。", "沒有開啟「nightly」。它上一次的執行仍未關閉，或仍在輪候。", "沒有開啟「nightly」。當時 Bellboard 正準備關閉。", "沒有開啟「nightly」。當時找不到它的資料夾。",
+      "「nightly」到了時間也沒有開啟。它需要的東西（例如資料夾）沒有及時回應。", "給「nightly」的第一則訊息沒有送出。它的工具在那之前已經結束。", "沒有開啟「nightly」。你在那之前剛把它關掉或修改了。"]);
   });
 
   await scene("whoever ends the app hears that those in the line will not start", async () => {
@@ -5032,13 +5055,14 @@ try {
     await at("schedules-none", top);
     await run(`window.last = (how, why = "", more = {}) => ({ tried: true, last: { at: day(0, 3), how, why }, ...more });
       window.one = plan({ name: ${JSON.stringify(zh ? "每晚執行測試" : "Run the tests")}, folder: "/h/projects/shop", first: "Run all the tests and say what fails." });
-      window.many = [{ ...one, on: true, next: day(1, 3), when: { kind: "daily", at: 180 }, ...last("started") }, plan({ name: ${JSON.stringify(zh ? "整理筆記" : "Tidy the notes")}, folder: "/h/projects/notes", tool: "antigravity", phone: true, on: true, next: day(1, 8), when: { kind: "weekly", days: 0b0111110, at: 480 }, ...last("missed") }),
+      window.many = [{ ...one, on: true, next: day(1, 3), when: { kind: "daily", at: 180 }, ...last("started") }, plan({ name: ${JSON.stringify(zh ? "整理筆記" : "Tidy the notes")}, folder: "/h/projects/notes", tool: "antigravity", phone: true, on: true, next: day(1, 8), when: { kind: "weekly", days: 0b0111110, at: 480 }, ...last("missed", "asleep") }),
         plan({ name: ${JSON.stringify(zh ? "一個名稱很長的排程，它的名稱長得在小視窗裏一行放不下，所以要換行" : "a schedule with a name so long that it has no room on one")}, folder: "/h/" + "a-folder-with-a-long-name/".repeat(5) + "shop", account: "work", phone: true, when: { kind: "every", hours: 6, from: 180 }, on: true, next: day(0, 15), ...last("failed", "noFolder") }),
-        plan({ name: ${JSON.stringify(zh ? "檢查記錄" : "Read the logs")}, tool: "codex", folder: "/h/projects/shop", when: { kind: "weekly", days: 0b0101010, at: 1080 } }), plan({ name: ${JSON.stringify(zh ? "更新套件" : "Update packages")}, folder: "/h/projects/shop", open: true, on: true, next: day(1), ...last("skipped", "open") })];
+        plan({ name: ${JSON.stringify(zh ? "檢查記錄" : "Read the logs")}, tool: "codex", folder: "/h/projects/shop", when: { kind: "weekly", days: 0b0101010, at: 1080 } }), plan({ name: ${JSON.stringify(zh ? "更新套件" : "Update packages")}, folder: "/h/projects/shop", open: true, on: true, next: day(1), ...last("skipped", "open") }),
+        plan({ name: ${JSON.stringify(zh ? "檢查連結" : "Check the links")}, folder: "/h/projects/shop", when: { kind: "every", hours: 1, from: 0 }, open: true, on: true, next: day(0, 16), ...last("failed", "asking") }), plan({ name: ${JSON.stringify(zh ? "備份" : "Back up")}, folder: "/h/projects/notes", when: { kind: "weekly", days: 0b1000001, at: 180 }, on: true, next: day(6, 3), ...last("missed", "late") })];
       plans(one)`);
     await at("schedules-new", top);
     await run(`plans(...many)`);
-    await shows(async () => (await planNames()).length, 5);
+    await shows(async () => (await planNames()).length, 7);
     await at("schedules-many", top, [[1280, 820], [900, 600], [560, 420]]);
     await at("schedules-many-end", `$$("#schedules > .small")[1].scrollIntoView({ block: "end" })`, [[560, 420]]);
     await run(`$$("#schedules [role=switch]")[1].focus()`);

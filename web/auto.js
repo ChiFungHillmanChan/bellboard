@@ -150,10 +150,10 @@ function drawLimit(node, { auto, state, set, t }) {
   put(promise, t("limit.promise"));
 }
 
-/** The days on which it runs, as people say it. */
+/** The days on which it runs, as people say it: Sunday comes last then. */
 function daysOf(days, t) {
   if (days === WORKDAYS) return t("plan.workdays");
-  const names = DAYS.filter((day) => days & (1 << day)).map((day) => t(`plan.day.${day}`));
+  const names = [...DAYS.slice(1), 0].filter((day) => days & (1 << day)).map((day) => t(`plan.day.${day}`));
   return names.length === DAYS.length ? "" : t("plan.on", ...names);
 }
 
@@ -174,10 +174,14 @@ function lastOf({ last, open }, ctx) {
   const at = whole(timeOf(last.at, t));
   if (last.how === "started") return t(open ? "plan.last.open" : "plan.last.started", at);
   if (last.how === "failed") return t(NOT_STARTED.includes(last.why) ? "plan.last.failed" : "plan.last.unsent", whyOf(last, ctx), at);
-  const key = last.how === "skipped" ? `plan.last.skipped.${last.why}` : `plan.last.${last.how}`;
+  if (last.how === "queued") return t("plan.last.queued", at);
+  const [key, other] = [last.why, "other"].map((why) => `plan.last.${last.how}.${why}`);
   const words = t(key, at);
-  return words === key ? at : words; // another version of the app has written that
+  return words === key ? t(other, at) : words; // another version of the app has written that
 }
+
+/** Whether a terminal is in the way of the next run, and the line above does not say so already. */
+const stays = ({ last, open }) => open && last && last.how !== "started" && last.how !== "queued";
 
 /** What the user has the app start at times of their own. */
 function drawSchedules(node, ctx) {
@@ -197,13 +201,13 @@ function drawSchedules(node, ctx) {
     const first = el("span", "small");
     first.id = `plan-first-${id}`;
     const line = row({ control: el("div", "plan", el("div", "line", first, on), el("div", "pair", run, edit, out)) });
-    line.parts = { on, run, edit, out, first, phone: el("span", "tag"), when: el("span"), next: el("span", "next"), last: el("p", "small") };
+    line.parts = { on, run, edit, out, first, phone: el("span", "tag"), when: el("span"), next: el("span", "next"), last: el("p", "small"), still: el("p", "small") };
     const words = line.firstElementChild;
     words.prepend(el("div", "line", words.firstElementChild, line.parts.phone));
-    words.append(el("p", "", line.parts.when, line.parts.next), line.parts.last);
+    words.append(el("p", "", line.parts.when, line.parts.next), line.parts.last, line.parts.still);
     return line;
   }, (line, one) => {
-    const { on, run, edit, out, first, phone, when, next, last } = line.parts;
+    const { on, run, edit, out, first, phone, when, next, last, still } = line.parts;
     const { id, name, tried } = one;
     line.update({ label: name, facts: `${toolOf(one)} · ${shortPath(one.folder, state.home)}` });
     line.querySelector("b").title = one.folder;
@@ -213,6 +217,7 @@ function drawSchedules(node, ctx) {
     put(next, one.next ? t("plan.next", timeOf(one.next, t)) : "");
     put(last, lastOf(one, ctx));
     last.classList.toggle("wrong", one.last?.how === "failed" || one.last?.how === "missed");
+    put(still, stays(one) ? t("plan.stays") : "");
     on.update({ on: one.on, label: name, disabled: !tried });
     put(first, t("plan.tryFirst"));
     first.hidden = tried;
