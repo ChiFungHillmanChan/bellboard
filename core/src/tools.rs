@@ -43,7 +43,7 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 /// Tools whose state, questions, conversation and use this app reads. Of the others it knows that they are open.
-const IS_READ: &[&str] = &[CLAUDE, CODEX, ANTIGRAVITY];
+pub const IS_READ: &[&str] = &[CLAUDE, CODEX, ANTIGRAVITY];
 /// Tools whose makers let a session go on in their own phone app. This app opens no way in itself.
 pub const HAS_PHONE: &[&str] = &[CLAUDE, ANTIGRAVITY];
 
