@@ -26,7 +26,7 @@ This version also brings everything of 0.3.0, which was never published. If you 
 - Several accounts for Claude Code and Codex, each in a folder of its own, through the tool's own setting for it. You sign in on the tool's own screen. A Claude Code conversation can go on with another account, after you say yes.
 - An account for a folder: new agents in it and below use that one. The dialog shows which account an agent gets, and why, before it starts.
 - A card when the account of an agent is at its limit: go on with another account that has room, start a new agent with it, or wait. Nothing happens until you click.
-- When the file with your accounts and rules cannot be read, Bellboard says so, changes nothing in it, and does not guess an account.
+- When the file with your accounts and rules cannot be read, Bellboard says so and changes nothing in it. Until it can be read, no rule counts, and the dialog shows which account a new agent gets. An earlier conversation of Claude Code then goes on only with an account that you choose yourself.
 
 **What goes out**
 
