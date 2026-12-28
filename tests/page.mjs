@@ -1353,6 +1353,19 @@ try {
     }
   });
 
+  await scene("that an agent did not end by itself is said also when another question is open by then", async () => {
+    await run(`push({ id: "A", job: "a" }, { id: "B", job: "b" }); replies.stop = () => new Promise((_, no) => { window.late = () => no("stillRunning"); }); $$(".row .end")[0].click()`);
+    await question('Stop "A"?');
+    await decide(true);
+    await run(`await till(() => window.late); $$(".row .end")[1].click()`);
+    await question('Stop "B"?');
+    await run(`late()`);
+    await until(async () => assert.match(await run(`return $$("#notice")[0].checkVisibility() ? $$("#notice")[0].textContent : ""`), /It is still running and could not be ended\.$/));
+    await question('Stop "B"?');
+    await decide(false);
+    assert.deepEqual((await called("stop")).map(({ key, force }) => [key, force]), [["claude:A", false]], "and nobody was forced to end");
+  });
+
   await scene("of two idle agents with the same name the list and the question say which is which", async () => {
     const x = "/h/<img src=x onerror=window.hacked=1>/shop";
     await run(`${resting} for (let id = 1; id <= 5; id++) openedByApp(id);

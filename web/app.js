@@ -124,7 +124,8 @@ async function end(what, failed) {
   try {
     return await run(false);
   } catch (error) {
-    if (error !== "stillRunning") return not(error);
+    // There is no room for the second question while another one is open.
+    if (error !== "stillRunning" || $("confirm").open) return not(error);
     if (!(await confirmed({ title: t("confirm.forceH"), text: t("confirm.force", runs), yes: t("confirm.forceYes") }))) return false;
     return run(true).catch((error) => not(error === "changed" ? "worksAgain" : error)); // it was asked to end already
   }
