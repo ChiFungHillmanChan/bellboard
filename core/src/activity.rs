@@ -16,7 +16,7 @@ pub enum Kind {
     Started,
     /// It waits in line to be started.
     Queued,
-    /// It should have been started, and the computer was asleep.
+    /// It should have been started, and the computer was asleep, or what it needs did not answer in time.
     Missed,
     /// It should have been started, and was not.
     Skipped,

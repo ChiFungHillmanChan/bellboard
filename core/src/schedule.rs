@@ -65,7 +65,7 @@ pub struct Schedule {
 /// What became of it the last time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ran {
-    /// Milliseconds since 1970.
+    /// Milliseconds since 1970. Of a run that was missed it is the minute at which it was due, and not when that was found.
     pub at: i64,
     pub how: How,
     /// The code of what went wrong. The page has the sentence for it.
@@ -79,7 +79,7 @@ pub enum How {
     Started,
     /// It waits in the line for new agents.
     Queued,
-    /// The computer was asleep.
+    /// The computer was asleep, or what it needs did not answer in time.
     Missed,
     Skipped,
     Failed,
@@ -265,10 +265,11 @@ impl Schedules {
     }
 }
 
+/// Each with the minute at which it was due, in seconds since 1970.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
-    Run(u64),
-    Missed(u64),
+    Run(u64, i64),
+    Missed(u64, i64),
 }
 
 /// One that was due while the computer had only just woken up.
@@ -300,10 +301,21 @@ impl Watch {
         Watch { last: now, awake: now, waits: vec![], had: vec![] }
     }
 
+    /// Whether the computer has slept since the last look.
+    pub fn has_slept(&self, now: i64) -> bool {
+        now - self.last > GAP
+    }
+
+    /// Since when the computer is awake, or the app is open, as the last look has found it.
+    pub fn awake(&self) -> i64 {
+        self.awake
+    }
+
     /// Whom to run now, and who has missed a run. `now`: seconds since 1970. A sleep that was longer than `FAR` is
     /// looked at from its end as far as that and no further: each schedule is due in that time, and only once is said
     /// of each that it has missed something.
     pub fn look(&mut self, now: i64, schedules: &[Schedule], local: impl Fn(i64) -> Local) -> Vec<Call> {
+        let slept = self.has_slept(now);
         let last = std::mem::replace(&mut self.last, now);
         if now < last {
             // The clock was set back. What was so many seconds ago still is.
@@ -311,7 +323,6 @@ impl Watch {
             self.waits.iter_mut().for_each(|one| one.at += now - last);
             return vec![];
         }
-        let slept = now - last > GAP;
         if slept {
             self.awake = now;
         }
@@ -335,7 +346,7 @@ impl Watch {
         let mut calls = vec![];
         if slept {
             self.waits.retain(|one| !found.iter().any(|new| new.id == one.id)); // that one is older, and is said with it
-            calls.extend(found.iter().map(|one| Call::Missed(one.id)));
+            calls.extend(found.iter().map(|one| Call::Missed(one.id, one.at)));
         } else {
             self.waits.append(&mut found);
         }
@@ -344,8 +355,8 @@ impl Watch {
             let still = schedules.iter().any(|s| s.id == one.id && s.on && due(&s.when, one.name));
             let call = match now - one.at {
                 _ if !still => return false,
-                late if late > LATE => Call::Missed(one.id),
-                _ if now - self.awake >= AWAKE => Call::Run(one.id),
+                late if late > LATE => Call::Missed(one.id, one.at),
+                _ if now - self.awake >= AWAKE => Call::Run(one.id, one.at),
                 _ => return true,
             };
             calls.push(call);
@@ -664,18 +675,18 @@ mod tests {
             let start = on(0, 8, 50) + early;
             let mut watch = Watch::new(start);
             let calls = looks(&mut watch, start, on(0, 9, 30), &nine, here);
-            assert!(matches!(calls[..], [(after, Call::Run(7))] if (0..20).contains(&(start + after - on(0, 9, 0)))), "{early}: {calls:?}");
+            assert!(matches!(calls[..], [(after, Call::Run(7, due))] if due == on(0, 9, 0) && (0..20).contains(&(start + after - due))), "{early}: {calls:?}");
         }
         let start = on(0, 8, 50);
         let mut watch = Watch::new(start);
         assert_eq!(looks(&mut watch, start, on(3, 0, 0), &nine, here).len(), 3, "and so every day");
         let both = [running(1, Every { hours: 1, from: 0 }), running(2, Daily { at: at(9, 0) }), Schedule { on: false, ..running(3, Daily { at: at(9, 0) }) }];
-        assert_eq!(looks(&mut Watch::new(start), start, on(0, 9, 10), &both, here), [(600, Call::Run(1)), (600, Call::Run(2))]);
+        assert_eq!(looks(&mut Watch::new(start), start, on(0, 9, 10), &both, here), [1, 2].map(|id| (600, Call::Run(id, on(0, 9, 0)))));
         // Two looks at the same second, and two in the same minute.
         let mut watch = Watch::new(on(0, 8, 58) - 120);
         looks(&mut watch, on(0, 8, 58) - 120, on(0, 8, 59) + 40, &nine, here);
         let calls: Vec<_> = [0, 0, 5, 59].map(|after| watch.look(on(0, 9, 0) + after, &nine, here)).concat();
-        assert_eq!(calls, [Call::Run(7)]);
+        assert_eq!(calls, [Call::Run(7, on(0, 9, 0))]);
     }
 
     #[test]
@@ -684,12 +695,17 @@ mod tests {
         let start = on(0, 8, 50);
         let mut watch = Watch::new(start);
         assert_eq!(looks(&mut watch, start, on(0, 8, 59), &all, here), []);
-        assert_eq!(watch.look(on(0, 9, 9), &all, here), [Call::Missed(1)], "ten minutes later");
-        assert_eq!(looks(&mut watch, on(0, 9, 9), on(0, 9, 30), &all, here), [(180, Call::Run(2)), (360, Call::Run(4))], "it has been awake for long enough only then");
+        assert_eq!((watch.has_slept(on(0, 9, 9)), watch.awake()), (true, start));
+        assert_eq!(watch.look(on(0, 9, 9), &all, here), [Call::Missed(1, on(0, 9, 0))], "ten minutes later, and it says when it was due");
+        assert_eq!((watch.has_slept(on(0, 9, 9)), watch.awake()), (false, on(0, 9, 9)));
+        let calls = [(180, Call::Run(2, on(0, 9, 10))), (360, Call::Run(4, on(0, 9, 15)))];
+        assert_eq!(looks(&mut watch, on(0, 9, 9), on(0, 9, 30), &all, here), calls, "it has been awake for long enough only then");
         // The edge: 90 seconds are no sleep yet.
-        for (gap, call) in [(GAP, Call::Run(1)), (GAP + 1, Call::Missed(1))] {
+        let due = on(0, 9, 0);
+        for (gap, slept, call) in [(GAP, false, Call::Run(1, due)), (GAP + 1, true, Call::Missed(1, due))] {
             let mut watch = Watch::new(on(0, 8, 50));
             looks(&mut watch, on(0, 8, 50), on(0, 8, 59), &all, here);
+            assert_eq!(watch.has_slept(on(0, 8, 59) + gap), slept);
             assert_eq!(watch.look(on(0, 8, 59) + gap, &all, here), [call], "{gap}");
         }
     }
@@ -703,17 +719,18 @@ mod tests {
         assert_eq!(watch.look(on(0, 9, 0), &nine, here), [], "it is due 60 seconds after waking");
         assert_eq!(watch.look(on(0, 9, 1), &nine, here), []);
         assert_eq!(watch.look(on(0, 8, 59) + AWAKE - 1, &nine, here), []);
-        assert_eq!(watch.look(on(0, 8, 59) + AWAKE, &nine, here), [Call::Run(1)]);
+        assert_eq!(watch.look(on(0, 8, 59) + AWAKE, &nine, here), [Call::Run(1, on(0, 9, 0))]);
         assert_eq!(looks(&mut watch, on(0, 9, 2), on(0, 9, 30), &nine, here), [], "once");
         // The app has just been opened: the same.
         let mut watch = Watch::new(on(0, 8, 59));
-        assert_eq!(looks(&mut watch, on(0, 8, 59), on(0, 9, 30), &nine, here), [(AWAKE, Call::Run(1))]);
+        assert_eq!(looks(&mut watch, on(0, 8, 59), on(0, 9, 30), &nine, here), [(AWAKE, Call::Run(1, on(0, 9, 0)))]);
     }
 
     /// It is due, and then the computer sleeps again for a moment, so it is awake for long enough only later.
     #[test]
     fn what_would_start_too_late_is_missed() {
-        for (awake, calls) in [(LATE, [Call::Run(1)]), (LATE + 1, [Call::Missed(1)])] {
+        let due = on(0, 9, 0);
+        for (awake, calls) in [(LATE, [Call::Run(1, due)]), (LATE + 1, [Call::Missed(1, due)])] {
             let nine = [running(1, Daily { at: at(9, 0) })];
             let mut watch = Watch::new(on(0, 8, 59) + 50);
             assert_eq!(watch.look(on(0, 9, 0), &nine, here), []);
@@ -744,18 +761,19 @@ mod tests {
             let mut watch = Watch::new(on(0, 12, 0));
             let mut calls = watch.look(on(days, 12, 0), &all, |secs| { asked.set(asked.get() + 1); here(secs) });
             calls.sort_by_key(|call| format!("{call:?}"));
-            assert_eq!(calls, [Call::Missed(1), Call::Missed(2), Call::Missed(3)], "{days} days");
+            let sunday = days - (days + 1) % 7;
+            assert_eq!(calls, [Call::Missed(1, on(days, 12, 0)), Call::Missed(2, on(sunday, 0, 5)), Call::Missed(3, on(days, 9, 0))], "{days} days: the last time of each");
             assert!(asked.get() < 8 * 24 * 60 + 100, "{} times", asked.get());
             assert_eq!(looks(&mut watch, on(days, 12, 0), on(days, 12, 50), &all, here), []);
         }
         // One of it can be due while it waits for the computer to be awake, and another one in a sleep right after it.
         let mut watch = Watch::new(on(0, 8, 59));
         assert_eq!(watch.look(on(0, 9, 0), &all[..1], here), []);
-        assert_eq!(watch.look(on(0, 10, 30), &all[..1], here), [Call::Missed(1)]);
+        assert_eq!(watch.look(on(0, 10, 30), &all[..1], here), [Call::Missed(1, on(0, 10, 0))]);
         // And one that is late by the end of a sleep without another time of its own.
         let mut watch = Watch::new(on(0, 8, 59));
         assert_eq!(watch.look(on(0, 9, 0), &all[2..], here), []);
-        assert_eq!(watch.look(on(0, 10, 30), &all[2..], here), [Call::Missed(3)]);
+        assert_eq!(watch.look(on(0, 10, 30), &all[2..], here), [Call::Missed(3, on(0, 9, 0))]);
     }
 
     #[test]
@@ -763,7 +781,8 @@ mod tests {
         let all = [running(1, Daily { at: at(1, 30) }), running(2, Every { hours: 1, from: 0 })];
         let start = AUTUMN - 80 * 60; // 00:40
         let calls = looks(&mut Watch::new(start), start, AUTUMN + 2 * HOUR + 60, &all, london);
-        assert_eq!(calls, [(1200, Call::Run(2)), (3000, Call::Run(1)), (80 * 60 + HOUR, Call::Run(2)), (80 * 60 + 2 * HOUR, Call::Run(2))], "at 01:00, 01:30, 02:00 and 03:00");
+        let runs = [(1200, 2), (3000, 1), (80 * 60 + HOUR, 2), (80 * 60 + 2 * HOUR, 2)];
+        assert_eq!(calls, runs.map(|(after, id)| (after, Call::Run(id, start + after))), "at 01:00, 01:30, 02:00 and 03:00");
         // Whoever opens the app between the two was not there for the first one.
         let start = AUTUMN + 60;
         assert_eq!(looks(&mut Watch::new(start), start, AUTUMN + 59 * 60, &all, london), []);
@@ -783,22 +802,22 @@ mod tests {
     fn a_clock_that_was_set_back_calls_nobody() {
         let nine = [running(1, Daily { at: at(9, 0) }), running(2, Daily { at: at(8, 30) })];
         let start = on(0, 8, 50);
+        let who = |calls: Vec<(i64, Call)>| calls.into_iter().map(|(_, call)| if let Call::Run(id, _) = call { id } else { 0 }).collect::<Vec<_>>();
         // After its run: by an hour, and by a year. The first gives the same minute again, and that has had its run.
-        for (back, calls) in [(HOUR, vec![Call::Run(2)]), (365 * 86_400, vec![Call::Run(2), Call::Run(1)])] {
+        for (back, runs) in [(HOUR, vec![2]), (365 * 86_400, vec![2, 1])] {
             let mut watch = Watch::new(start);
-            assert_eq!(looks(&mut watch, start, on(0, 9, 10), &nine, here), [(600, Call::Run(1))]);
+            assert_eq!(looks(&mut watch, start, on(0, 9, 10), &nine, here), [(600, Call::Run(1, on(0, 9, 0)))]);
             let now = on(0, 9, 10) - back;
             assert_eq!(watch.look(now, &nine, here), []);
-            let day = looks(&mut watch, now, now + 86_400, &nine, here);
-            assert_eq!(day.into_iter().map(|(_, call)| call).collect::<Vec<_>>(), calls, "{back}");
+            assert_eq!(who(looks(&mut watch, now, now + 86_400, &nine, here)), runs, "{back}");
         }
         // Before its run, by a few seconds, as when the computer asks for the right time after waking up: it still runs, once.
         let mut watch = Watch::new(on(0, 8, 59));
         assert_eq!(watch.look(on(0, 9, 0) + 1, &nine, here), []);
         assert_eq!(watch.look(on(0, 8, 59) + 58, &nine, here), []);
         let calls = looks(&mut watch, on(0, 9, 0), on(0, 9, 30), &nine, here);
-        assert_eq!(calls.iter().map(|(_, call)| *call).collect::<Vec<_>>(), [Call::Run(1)]);
         assert!((AWAKE - 60 - 20..=AWAKE).contains(&calls[0].0), "{calls:?}");
+        assert_eq!(who(calls), [1]);
     }
 
     #[test]
@@ -806,7 +825,7 @@ mod tests {
         let nine = [running(1, Daily { at: at(9, 0) })];
         let start = on(0, 8, 50);
         let mut watch = Watch::new(start);
-        assert_eq!(looks(&mut watch, start, on(0, 9, 10), &nine, here), [(600, Call::Run(1))]);
+        assert_eq!(looks(&mut watch, start, on(0, 9, 10), &nine, here), [(600, Call::Run(1, on(0, 9, 0)))]);
         // The clock shows the time of London from now on, where it becomes 09:00 of the same day 8 hours later.
         assert_eq!(looks(&mut watch, on(0, 9, 10), on(0, 20, 0), &nine, london), []);
         assert_eq!(looks(&mut watch, on(0, 20, 0), on(1, 20, 0), &nine, london).len(), 1, "and the next day");

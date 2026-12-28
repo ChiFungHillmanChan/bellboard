@@ -551,7 +551,7 @@ impl Hub {
             Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => self.home.join(rest.trim_start_matches(['/', '\\'])),
             _ => PathBuf::from(typed),
         };
-        if folder.is_absolute() && folder.is_dir() { Ok(folder) } else { Err("noFolder") }
+        if folder.is_absolute() && (self.around.is_dir)(&folder) { Ok(folder) } else { Err("noFolder") }
     }
 }
 
@@ -627,20 +627,21 @@ fn open_here<R: Runtime>(app: AppHandle<R>, what: What, cols: u16, rows: u16, ou
                 if line.is_none() {
                     return Err("held");
                 }
-                auto::wait(&app, new, By::User, why)?;
+                auto::wait(&app, new, By::User, why, &|| Ok(()))?;
                 return Err("queued");
             }
             new.into()
         }
         what => what,
     };
-    open(&app, what, cols, rows, Some(output), By::User)
+    open(&app, what, cols, rows, Some(output), By::User, &|| Ok(()))
 }
 
 /// Opens a terminal of this app and returns its number. `output`: the page that asked for it and
 /// shows it. Without one the app opens it by itself, and the page is told that it is there. No limit holds it here:
-/// see `auto::room`.
-fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output: Option<Channel<InvokeResponseBody>>, by: By) -> Result<u32, &'static str> {
+/// see `auto::room`. `ready`: whether it may still start, asked when all that it needs has been found, which can take hours
+/// on a disk that does not answer.
+fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output: Option<Channel<InvokeResponseBody>>, by: By, ready: auto::Ready) -> Result<u32, &'static str> {
     let hub = app.state::<Hub>();
     let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
     let (mut conversation, mut first) = (None, None);
@@ -710,6 +711,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     if hub.leaves() {
         return Err("updating");
     }
+    ready()?;
     let id = terminals.last + 1;
     let plain = tool == SHELL;
     let settings = account.as_ref().filter(|_| ours).and_then(|account| hub.claude_settings(account, &folder));
@@ -753,13 +755,19 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let on_end = Box::new(move || {
         let hub = handle.state::<Hub>();
         let mut terminals = lock(&hub.terminals);
-        let (mut missed, mut alone) = (false, None);
+        let (mut missed, mut alone, mut unsent) = (false, None, None);
         if let Some(open) = terminals.open.remove(&id) {
             let written = lock(&open.written);
             missed = written.missed;
             // One that was closed from here did not end by itself.
-            if open.unseen && !written.closing {
-                alone = Some((open.written.clone(), open.tool, open.folder));
+            if !written.closing {
+                // Its first message goes with it. A schedule that has opened it has done nothing then.
+                if open.first.is_some() && open.by != By::User {
+                    unsent = Some((open.by, open.tool.clone(), open.folder.clone()));
+                }
+                if open.unseen {
+                    alone = Some((open.written.clone(), open.tool, open.folder));
+                }
             }
             drop(written);
             terminals.ended.push_back((id, open.written));
@@ -773,6 +781,10 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         }
         let _ = handle.emit("terminal-ended", id);
         hub.refresh_now();
+        if let Some((by, tool, folder)) = unsent {
+            auto::unsent(&hub, by, "ended");
+            auto::note(&handle, Kind::Unsent, String::new(), tool, folder.to_string_lossy().into_owned(), "ended");
+        }
         if let Some((written, tool, folder)) = alone {
             // The last of it can still be on its way. A program that it has left behind can keep the terminal open.
             let _ = read.recv_timeout(LAST_ARRIVES);
@@ -1486,7 +1498,7 @@ fn open_asked<R: Runtime>(app: &AppHandle<R>, file: &Path) {
     }
     let list: Vec<Asked> = std::fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
     for Asked { what, show } in list {
-        let Some(id) = open(app, what, 100, 30, None, By::User).ok().filter(|_| show) else { continue };
+        let Some(id) = open(app, what, 100, 30, None, By::User, &|| Ok(())).ok().filter(|_| show) else { continue };
         let app = app.clone();
         std::thread::spawn(move || {
             let hub = app.state::<Hub>();
