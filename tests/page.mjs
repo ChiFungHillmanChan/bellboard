@@ -3278,6 +3278,34 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
+  await scene("a click on a count leads to these agents on the board, wherever the user is", async () => {
+    await run(`window.counted = { waiting: 1 }; push({ id: "A", status: "waiting" }, { id: "B" })`);
+    const waits = "#counts [data-state=waiting]";
+    /** What is on the screen: the list of Past, the names on the board, the panel. And whether the count is chosen. */
+    const seen = () => run(`const [past, board, side] = ["#past", "#board", "#side"].map((what) => $$(what)[0].checkVisibility()); return [past, board && $$("#board .name").map((n) => n.textContent), side, $$("${waits}")[0].getAttribute("aria-pressed")]`);
+    for (const why of ["it is not chosen yet", "it is chosen already, and stays so"]) {
+      await click("#past-toggle");
+      assert.equal((await seen())[0], true);
+      await click(waits);
+      await shows(seen, [false, ["A"], false, "true"], why);
+    }
+    await click(waits);
+    await shows(seen, [false, ["A", "B"], false, "false"], "on the board it turns the filter on and off");
+    // In a narrow window the panel covers the board.
+    await resize(800);
+    for (const why of ["it is not chosen yet", "it is chosen already, and stays so"]) {
+      await run(`$$(".row .name")[0].click()`);
+      await shows(async () => (await seen()).slice(0, 3), [false, false, true]);
+      await click(waits);
+      await shows(seen, [false, ["A"], false, "true"], `narrow: ${why}`);
+    }
+    await resize(1280);
+    await run(`$$(".row .name")[0].click()`);
+    await click(waits);
+    await shows(seen, [false, ["A", "B"], true, "false"], "beside the board the panel stays");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await scene("a terminal that opens does not take the keys from Settings", async () => {
     await run(`push({ id: "T", job: "t" }); replies.open_here = () => new Promise((done) => { window.finish = () => done(1); }); await goOn(0); on["settings-asked"]({ payload: null }); await wait(50); document.activeElement.blur(); finish(); await wait(200)`); // on a Mac a click on a button leaves the focus nowhere
     await strike("Escape", 27);

@@ -789,12 +789,14 @@ function render() {
   const shown = Object.keys(TEXT.en.count).filter((k) => (k !== "stalled" && k !== "open") || counts[k] > 0 || filter.chosen.has(k));
   sync($("counts"), state ? shown : [], (k) => k, (k) => {
     const chip = button("chip", () => {
-      // Over the settings it is a way back to the board, and to these agents on it.
-      // The same when a terminal has the whole window.
-      if (settingsOpen() || side.isWide()) filter.chosen.add(k);
+      // Over the settings it is a way back to the board, and to these agents on it. The same from the conversations of
+      // before, when a terminal has the whole window, and in a narrow window, where the panel covers the board.
+      if (settingsOpen() || showsPast || side.isWide() || !$("home").offsetWidth) filter.chosen.add(k);
       else if (!filter.chosen.delete(k)) filter.chosen.add(k);
       closeSettings();
+      showsPast = false;
       side.widen(false);
+      if (!$("home").offsetWidth) side.close();
       filterChanged();
     });
     chip.append(el("span", "lamp"), el("b"), el("span"));
