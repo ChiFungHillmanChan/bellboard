@@ -621,23 +621,20 @@ mod tests {
     }
 
     /// Another program can hold it for a moment, and no schedule must be lost for that.
-    #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_read_now_is_not_an_empty_one() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = there(&dir);
         let new = with(Daily { at: 0 });
         let one = Schedules::open(path.clone()).put(new.clone()).unwrap();
         let written = fs::read_to_string(&path).unwrap();
-        let readable = |yes: bool| fs::set_permissions(&path, fs::Permissions::from_mode(if yes { 0o600 } else { 0 })).unwrap();
-        readable(false);
+        let again = crate::file::held(&path);
         let mut kept = Schedules::open(path.clone());
         assert_eq!(kept.put(new.clone()), Err("failed"), "nobody can say what would be lost");
         assert_eq!(kept.remove(1), Err("failed"));
         kept.look_again();
         assert_eq!((kept.list(), kept.is_empty()), (vec![], false));
-        readable(true);
+        again();
         assert_eq!(fs::read_to_string(&path).unwrap(), written);
         kept.look_again();
         assert_eq!((kept.list(), kept.is_empty()), (vec![one], false));

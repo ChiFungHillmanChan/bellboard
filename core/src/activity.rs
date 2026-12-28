@@ -183,23 +183,20 @@ mod tests {
     }
 
     /// Another program can hold it for a moment, and what is in it must not be lost for that.
-    #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_read_now_is_not_an_empty_one() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("activity.json");
         let mut before = Activities::open(path.clone());
         (1..=3).for_each(|at| before.add(entry(at)));
         let written = fs::read_to_string(&path).unwrap();
-        let readable = |yes: bool| fs::set_permissions(&path, fs::Permissions::from_mode(if yes { 0o600 } else { 0 })).unwrap();
 
-        readable(false);
+        let again = crate::file::held(&path);
         let mut kept = Activities::open(path.clone());
         kept.add(entry(4));
         assert_eq!(times(&kept), [4], "the user sees what is known");
-        readable(true);
-        assert_eq!(fs::read_to_string(&path).unwrap(), written, "nothing is written over what nobody could read");
+        again();
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
         kept.add(entry(5));
         assert_eq!(times(&kept), [5, 4, 3, 2, 1]);
         assert_eq!(times(&Activities::open(path)), [5, 4, 3, 2, 1], "in the file too");

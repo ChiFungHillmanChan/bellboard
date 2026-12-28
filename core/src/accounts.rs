@@ -763,10 +763,8 @@ mod tests {
     }
 
     /// Another program can hold it for a moment, and nothing that is in it must be lost for that.
-    #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_read_now_is_not_an_empty_one() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data/accounts.json");
         let mut before = with_two(&dir);
@@ -776,9 +774,8 @@ mod tests {
         before.moved("a", Some("work"));
         before.moved("b", Some("work"));
         let written = fs::read_to_string(&path).unwrap();
-        let readable = |yes: bool| fs::set_permissions(&path, fs::Permissions::from_mode(if yes { 0o600 } else { 0 })).unwrap();
 
-        readable(false);
+        let again = file::held(&path);
         let mut accounts = there(&dir);
         let unread = Err("accountsUnread");
         assert_eq!((accounts.rule(CLAUDE, "~/x", Some("home")), accounts.rule(CLAUDE, "~/w", None), accounts.choose(&list, CLAUDE, "home")), (unread, unread, unread), "nobody can say what would be lost");
@@ -788,8 +785,8 @@ mod tests {
         accounts.moved("c", Some("home"));
         let moved = |accounts: &Accounts| ["a", "b", "c"].map(|id| accounts.moved_to(&list, CLAUDE, id).map(|a| a.name.clone()));
         assert_eq!(moved(&accounts), [None, None, Some("home".into())]);
-        readable(true);
-        assert_eq!(fs::read_to_string(&path).unwrap(), written, "nothing is written over what nobody could read");
+        again();
+        assert_eq!(fs::read_to_string(&path).unwrap(), written);
 
         accounts.rule(CLAUDE, "~/x", Some("home")).unwrap();
         for accounts in [&accounts, &there(&dir)] {

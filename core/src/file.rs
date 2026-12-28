@@ -22,6 +22,21 @@ pub fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&draft, file)
 }
 
+/// For a test: another program holds this file. A folder is in its place, and nobody can read that as a file, root neither:
+/// for `read` that is the same. Whoever calls what comes back has the file again as it was, and knows that nobody has tried
+/// to write over it.
+#[cfg(test)]
+pub(crate) fn held(file: &Path) -> impl FnOnce() {
+    let (file, aside) = (file.to_path_buf(), file.with_extension("aside"));
+    fs::rename(&file, &aside).unwrap();
+    fs::create_dir(&file).unwrap();
+    move || {
+        assert!(!file.with_extension("json.new").exists(), "nothing is written over what nobody could read");
+        fs::remove_dir(&file).unwrap();
+        fs::rename(aside, file).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
