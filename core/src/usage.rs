@@ -12,9 +12,11 @@ use crate::cli::{answer_within, behind, stop_all};
 use crate::tools::Programs;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
@@ -49,6 +51,9 @@ pub struct Usage {
     /// A Claude Code that is not asked who is signed in: see `ask_claude`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub too_old: bool,
+    /// It has been asked who is signed in and has not ended yet. The rest is what was known before.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered: bool,
 }
 
 impl Usage {
@@ -132,15 +137,88 @@ fn is_new_enough(said: &str) -> bool {
     numbers.collect::<Option<Vec<u64>>>().is_some_and(|version| version.len() == 3 && version[..] >= ASKED_SAFELY[..])
 }
 
-/// Who is signed in. The limits come from the status line. It says its version first, each time: it can have been put
-/// back to an older one since. That question is for the program alone and not for an account of it.
-pub fn ask_claude(claude: &Path, programs: &Programs, home: &Path, account: &Account) -> Option<Usage> {
-    let ask = |words: &[&str]| answer_within(command(claude, programs, home, Some(account), words), TIMEOUT).ok();
-    let (good, said) = ask(&["--version"])?;
-    if !good || !is_new_enough(&said) {
-        return Some(Usage { too_old: true, ..Usage::default() });
+/// `claude auth status`, from its start until it has ended. It can be renewing the sign-in of the user, and one that is
+/// ended before it has saved that can cost them the sign-in. So this app never ends it. Nobody has to wait for it either:
+/// whoever has this looks now and then. When this is dropped, or the app ends, it goes on and ends by itself.
+pub struct Question {
+    asks: Child,
+    /// It writes into a file that has no name any more. Into a pipe it could not write once the app has ended, and that
+    /// could end it too.
+    said: File,
+}
+
+/// What came of asking Claude Code who is signed in.
+pub enum Said {
+    Known(Usage),
+    /// It has not ended yet.
+    NotYet(Question),
+    /// Nothing that anybody understands, or it did not start. What was known stands.
+    Nothing,
+}
+
+impl Question {
+    fn new(mut command: Command, drafts: &Path) -> io::Result<Self> {
+        let said = nameless(drafts)?;
+        let asks = command.stdout(said.try_clone()?).spawn()?;
+        Ok(Question { asks, said })
     }
-    claude_account(&ask(&["auth", "status"])?.1)
+
+    /// Nothing while it goes on. It waits for nothing, and once it has ended the system can forget it.
+    pub fn ended(&mut self) -> Option<Said> {
+        if matches!(self.asks.try_wait(), Ok(None)) {
+            return None;
+        }
+        let mut said = String::new();
+        let read = self.said.rewind().and_then(|()| self.said.read_to_string(&mut said));
+        Some(read.ok().and_then(|_| claude_account(&said)).map_or(Said::Nothing, Said::Known))
+    }
+
+    fn within(mut self, longest: Duration) -> Said {
+        let deadline = Instant::now() + longest;
+        loop {
+            match self.ended() {
+                Some(said) => return said,
+                None if Instant::now() >= deadline => return Said::NotYet(self),
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+}
+
+/// A new file in this folder that nobody finds by a name, and that is gone once the last program has closed it.
+fn nameless(folder: &Path) -> io::Result<File> {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    fs::create_dir_all(folder)?;
+    let file = folder.join(format!("said-{}-{}", std::process::id(), LAST.fetch_add(1, Ordering::Relaxed)));
+    let mut options = File::options();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = fs::remove_file(&file); // from an app of this number that ended in the middle of this
+        let opened = options.mode(0o600).open(&file)?;
+        fs::remove_file(&file)?;
+        Ok(opened)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        const TEMPORARY: u32 = 0x0100; // it stays in the memory where that is possible
+        options.share_mode(0).custom_flags(DELETE_ON_CLOSE | TEMPORARY).open(file)
+    }
+}
+
+/// Who is signed in. The limits come from the status line. It says its version first, each time: it can have been put
+/// back to an older one since. That question can be ended when it takes too long, and the one about the sign-in never:
+/// after `longest` whoever asks goes on without the answer. `drafts`: where the app may write.
+pub fn ask_claude(claude: &Path, programs: &Programs, home: &Path, account: &Account, drafts: &Path, longest: Duration) -> Said {
+    let command = |words: &[&str]| command(claude, programs, home, Some(account), words);
+    match answer_within(command(&["--version"]), TIMEOUT) {
+        Ok((good, said)) if !good || !is_new_enough(&said) => Said::Known(Usage { too_old: true, ..Usage::default() }),
+        Ok(_) => Question::new(command(&["auth", "status"]), drafts).map_or(Said::Nothing, |question| question.within(longest)),
+        Err(_) => Said::Nothing,
+    }
 }
 
 pub fn ask_antigravity(agy: &Path, programs: &Programs, home: &Path, now: i64) -> Option<Usage> {
@@ -217,26 +295,33 @@ mod tests {
         }
     }
 
+    /// Asks a stand-in in this folder, in the name of an account that has a folder there too.
+    #[cfg(unix)]
+    fn ask_stand_in(dir: &Path, script: &str, longest: Duration) -> Said {
+        use std::os::unix::fs::PermissionsExt;
+        let claude = dir.join("claude");
+        fs::write(&claude, script).unwrap();
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+        let programs = Programs::from_dirs(vec!["/usr/bin".into(), "/bin".into()]);
+        let account = Account { tool: crate::tools::CLAUDE, name: "work".into(), folder: dir.join(".claude-work"), told: false };
+        ask_claude(&claude, &programs, dir, &account, &dir.join("data/usage"), longest)
+    }
+
+    #[cfg(unix)]
+    fn known(said: Said) -> Option<Usage> {
+        if let Said::Known(usage) = said { Some(usage) } else { None }
+    }
+
     /// It writes down all that it is asked.
     #[cfg(unix)]
     #[test]
     fn an_old_claude_is_not_asked_who_is_signed_in() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let claude = dir.path().join("claude");
-        let programs = Programs::from_dirs(vec!["/usr/bin".into(), "/bin".into()]);
-        let account = Account { tool: crate::tools::CLAUDE, name: "work".into(), folder: dir.path().join(".claude-work"), told: false };
-        let script = r#"#!/bin/sh
-echo "$*, ${CLAUDE_CONFIG_DIR##*/}" >> asked
-case "$1" in --version) . ./version ;; auth) echo '{"loggedIn":true,"email":"me@example.com"}' ;; esac
-"#;
-        std::fs::write(&claude, script).unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         let ask = |version: &str| {
-            std::fs::write(dir.path().join("version"), version).unwrap();
-            let _ = std::fs::remove_file(dir.path().join("asked"));
-            let usage = ask_claude(&claude, &programs, dir.path(), &account);
-            (usage, std::fs::read_to_string(dir.path().join("asked")).unwrap())
+            let script = format!("#!/bin/sh\necho \"$*, ${{CLAUDE_CONFIG_DIR##*/}}\" >> asked\ncase \"$1\" in --version) {version} ;; auth) echo '{{\"loggedIn\":true,\"email\":\"me@example.com\"}}' ;; esac\n");
+            let _ = fs::remove_file(dir.path().join("asked"));
+            let usage = known(ask_stand_in(dir.path(), &script, TIMEOUT));
+            (usage, fs::read_to_string(dir.path().join("asked")).unwrap())
         };
         let old = Usage { too_old: true, ..Usage::default() };
         for version in ["echo '2.1.316 (Claude Code)'", "echo hello", "echo '2.1.400 (Claude Code)'; exit 1", "exit 0"] {
@@ -244,7 +329,65 @@ case "$1" in --version) . ./version ;; auth) echo '{"loggedIn":true,"email":"me@
         }
         let (usage, asked) = ask("echo '2.1.317 (Claude Code)'");
         assert_eq!((usage.unwrap().signed_in, asked.as_str()), (Some(true), "--version, .claude-work\nauth status, .claude-work\n"));
-        assert_eq!(ask_claude(&dir.path().join("gone"), &programs, dir.path(), &account), None, "it said nothing, so what is known stands");
+        assert_eq!(fs::read_dir(dir.path().join("data/usage")).unwrap().count(), 0, "nothing of the answer is left on the disk");
+        assert!(matches!(ask_stand_in(dir.path(), "#!/nowhere\n", TIMEOUT), Said::Nothing), "it said nothing, so what is known stands");
+    }
+
+    /// The real one can be renewing a sign-in meanwhile, and saves that before it ends.
+    #[cfg(unix)]
+    #[test]
+    fn who_is_signed_in_is_waited_for_and_never_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+        let until = |what: &str, look: &mut dyn FnMut() -> bool| {
+            let began = Instant::now();
+            while !look() {
+                assert!(began.elapsed() < Duration::from_secs(20), "never happened: {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let script = r#"#!/bin/sh
+[ "$1" = --version ] && { echo '2.1.400 (Claude Code)'; exit; }
+tries=0; while [ ! -e go ] && [ $tries -lt 600 ]; do tries=$((tries + 1)); sleep 0.05; done
+echo '{"loggedIn":true,"email":"me@example.com"}' && echo saved >> saved
+"#;
+        let ask = || match ask_stand_in(dir.path(), script, Duration::from_millis(300)) {
+            Said::NotYet(question) => question,
+            _ => panic!("it has not answered"),
+        };
+        let mut question = ask();
+        assert!(question.ended().is_none());
+        fs::write(dir.path().join("go"), "").unwrap();
+        let mut said = None;
+        until("it ends", &mut || {
+            said = question.ended();
+            said.is_some()
+        });
+        assert_eq!(said.and_then(known).map(|usage| usage.email).as_deref(), Some("me@example.com"), "what it says late is an answer too");
+        assert_eq!(there("saved"), "saved\n");
+
+        // As when the app ends: nobody has the question any more, and nobody reads what it says.
+        fs::remove_file(dir.path().join("go")).unwrap();
+        drop(ask());
+        fs::write(dir.path().join("go"), "").unwrap();
+        until("it has saved all the same", &mut || there("saved") == "saved\nsaved\n");
+    }
+
+    #[test]
+    fn a_file_without_a_name_is_gone_when_it_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = [nameless(dir.path()).unwrap(), nameless(dir.path()).unwrap()];
+        for (file, text) in files.iter_mut().zip(["one", "two"]) {
+            file.try_clone().unwrap().write_all(text.as_bytes()).unwrap();
+        }
+        let read = files.map(|mut file| {
+            let mut text = String::new();
+            file.rewind().unwrap();
+            file.read_to_string(&mut text).unwrap();
+            text
+        });
+        assert_eq!(read, ["one", "two"]);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -300,7 +443,7 @@ sleep 60
         let account = Account { tool: crate::tools::CODEX, name: "lab".into(), folder: dir.path().join(".codex-lab"), told: false };
         let started = Instant::now();
         let usage = ask_codex(&codex, &programs, dir.path(), &account, 77).unwrap();
-        assert_eq!(usage, Usage { signed_in: Some(true), plan: "pro".into(), email: ".codex-lab".into(), limits: vec![limit("", 300, 7.0, Some(9))], at: Some(77), too_old: false });
+        assert_eq!(usage, Usage { signed_in: Some(true), plan: "pro".into(), email: ".codex-lab".into(), limits: vec![limit("", 300, 7.0, Some(9))], at: Some(77), ..Usage::default() });
         assert!(started.elapsed() < Duration::from_secs(10), "it does not wait for the program to end");
     }
 }

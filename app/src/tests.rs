@@ -296,6 +296,7 @@ fn uses(accounts: &[(&'static str, &str, bool, &[f64])]) -> Snapshot {
         tools: vec![],
         accounts: accounts.iter().map(account).collect(),
         rules: vec![],
+        accounts_unread: false,
         events: vec![],
         source: bellboard_core::types::Source::Files,
         last_error: None,
@@ -3953,6 +3954,135 @@ fn claude_code_is_asked_who_is_signed_in_once_in_a_pause_and_an_old_one_never() 
     let before = asked().len();
     assert_eq!(call(&window, "ask_accounts", json!({})), Ok(Value::Null));
     assert!(asked().len() > before, "at once when the user wants it");
+}
+
+/// Who is signed in to the account "slow" it says only once there is a file "go", or after two minutes. Before it ends
+/// it saves something, as the real one does with a sign-in that it has renewed.
+const SLOW_STAND_IN: &str = r#"#!/bin/sh
+case "$1" in
+agents) echo '[]' ;;
+--version) echo '2.1.317 (Claude Code)' ;;
+auth)
+	case "$CLAUDE_CONFIG_DIR" in *-slow) ;; *) echo '{"loggedIn":true,"email":"usual@example.com"}'; exit ;; esac
+	echo $$ >> "$0-asked"
+	tries=0; while [ ! -e "$0-go" ] && [ $tries -lt 1200 ]; do tries=$((tries + 1)); sleep 0.1; done
+	echo '{"loggedIn":true,"email":"slow@example.com"}' && echo saved >> "$0-saved" ;;
+esac
+"#;
+
+/// One that is ended while it renews a sign-in can cost the user that sign-in.
+#[test]
+fn the_question_who_is_signed_in_is_never_ended_and_never_asked_twice_at_once() {
+    let place = place(SLOW_STAND_IN);
+    let file = |name: &str| fs::read_to_string(place.base.join(format!("claude-{name}"))).unwrap_or_default();
+    let (_app, window) = started();
+    let account = |id: &str| {
+        let state = call(&window, "get_state", json!({})).unwrap();
+        state[0]["accounts"].as_array().and_then(|all| all.iter().find(|a| a["id"] == id).cloned())
+    };
+    assert_eq!(call(&window, "add_account", json!({ "tool": "claude", "name": "slow" })), Ok(json!("slow")));
+    let slow: u32 = until("it is asked", || file("asked").lines().next().and_then(|pid| pid.parse().ok()));
+    let alone = || {
+        assert!(running(&[slow]).contains_key(&slow), "nobody ends it");
+        assert_eq!(file("asked").lines().count(), 1, "and nobody asks once more");
+    };
+    // The first time that the user wants it asked can come while it has only just begun.
+    assert_eq!(call(&window, "ask_accounts", json!({})), Ok(Value::Null));
+    alone();
+    assert_eq!(until("the page can say so", || account("claude@slow").filter(|a| a["unanswered"] == true))["signedIn"], Value::Null);
+    let began = Instant::now();
+    assert_eq!(call(&window, "ask_accounts", json!({})), Ok(Value::Null));
+    assert!(began.elapsed() < Duration::from_secs(10), "nor does anybody wait for it");
+    assert_eq!(until("the others are asked", || account("claude").filter(|a| a["email"] != ""))["unanswered"], Value::Null);
+    alone();
+    // Without the switch nothing is asked. What has been asked before that still goes on.
+    let switch = |on: bool| call(&window, "set_settings", json!({ "patch": { "usage": on } })).unwrap();
+    switch(false);
+    until("nothing is known any more", || account("claude").filter(|a| a["email"] == ""));
+    switch(true);
+    until("it is asked again", || account("claude").filter(|a| a["email"] != ""));
+    until("and the slow one has still not answered", || account("claude@slow").filter(|a| a["unanswered"] == true));
+    alone();
+
+    fs::write(place.base.join("claude-go"), "").unwrap();
+    let said = until("what it says at last counts", || account("claude@slow").filter(|a| a["email"] == "slow@example.com"));
+    assert_eq!((&said["signedIn"], &said["unanswered"], file("saved").as_str()), (&json!(true), &Value::Null, "saved\n"));
+    until("and it is asked again after its pause, as any other", || (file("asked").lines().count() == 2).then_some(()));
+}
+
+/// Two looks can go on at the same time, and the one that began first can end last. What it has seen is older then.
+#[test]
+fn an_older_look_does_not_take_the_place_of_a_newer_one() {
+    let place = place(RESTING_STAND_IN);
+    let (app, window) = started();
+    let hub: &Hub = &app.state::<Hub>();
+    until("the board has been drawn", || lock(&hub.latest).0.is_some().then_some(()));
+    hub.find_accounts_with(|folders| {
+        assert_eq!(call(&window, "add_account", json!({ "tool": "claude", "name": "work" })), Ok(json!("work")));
+        folders.list()
+    });
+    assert_eq!(hub.account(CLAUDE, "work").map(|account| account.name), Ok("work".to_string()), "the page has just been told that it is there");
+
+    let look = |history: &mut History, accounts: &[Account]| history.list(accounts, &antigravity_dir(&hub.home));
+    let has = |list: &[Past]| list.iter().any(|one| one.key == "past:claude:new-1");
+    let older = past_with(hub, |history, accounts| {
+        let list = look(history, accounts);
+        let record = place.base.join("config/projects/any/new-1.jsonl");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, json!({ "type": "user", "cwd": place.base, "entrypoint": "cli", "message": { "content": "please" } }).to_string()).unwrap();
+        assert!(has(&past_with(hub, look)));
+        list
+    });
+    assert!(hub.session_or_past("past:claude:new-1").is_some(), "the page has it in its list, and can go on with it");
+    assert!(has(&older), "and whoever has asked before gets the newer one too");
+}
+
+/// Another program can hold the file for a moment. Nobody knows then which account a folder has.
+#[test]
+fn while_nobody_knows_the_rules_no_account_is_chosen_silently() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = place(RESTING_STAND_IN);
+    let (file, work, theirs) = (place.base.join("data/accounts.json"), place.base.join("work"), place.base.join("home/.claude-work"));
+    for folder in [&work, &theirs.join("sessions"), &file.parent().unwrap().to_path_buf()] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(theirs.join(".claude.json"), "{}").unwrap();
+    let saved = json!({ "added": ["claude@work"], "chosen": {}, "moved": [], "rules": [{ "tool": "claude", "folder": work, "name": "work" }] }).to_string();
+    fs::write(&file, &saved).unwrap();
+    let readable = |yes: bool| fs::set_permissions(&file, fs::Permissions::from_mode(if yes { 0o600 } else { 0 })).unwrap();
+    readable(false);
+
+    let (app, window) = started();
+    let hub: &Hub = &app.state::<Hub>();
+    let board = |key: &str| call(&window, "get_state", json!({})).unwrap()[0][key].clone();
+    until("the page can say so", || (board("accountsUnread") == true).then_some(()));
+    let open = |more: Value| {
+        let mut new = json!({ "tool": "claude", "folder": work });
+        new.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        call(&window, "open_here", json!({ "what": { "new": new }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }))
+    };
+    let unread = Err(json!("accountsUnread"));
+    assert_eq!(open(json!({})), unread, "nobody has said which one");
+    for (command, what) in [("rule_put", json!({ "tool": "claude", "folder": work, "name": "" })), ("rule_remove", json!({ "tool": "claude", "folder": work })), ("choose_account", json!({ "tool": "claude", "name": "work" })), ("add_account", json!({ "tool": "claude", "name": "lab" }))] {
+        assert_eq!(call(&window, command, what), unread, "{command}");
+    }
+    assert!(!place.base.join("home/.claude-lab").exists(), "nothing of that has happened");
+    assert_eq!(call(&window, "rule_for", json!({ "tool": "claude", "folder": work })), Ok(Value::Null));
+    // What the user has picked is certain, and a tool with one account has no rules.
+    let seen = || until("it starts", || fs::read_to_string(work.join("account")).ok().filter(|text| text.ends_with('\n')));
+    open(json!({ "account": "work" })).unwrap();
+    assert_eq!(seen(), format!("{}\n", theirs.display()));
+
+    readable(true);
+    assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+    hub.find_accounts();
+    hub.refresh_now();
+    until("the board has them", || (board("rules")[0]["name"] == "work" && board("accountsUnread") == false).then_some(()));
+    fs::remove_file(work.join("account")).unwrap();
+    open(json!({})).unwrap();
+    assert_eq!(seen(), format!("{}\n", theirs.display()), "and the rule counts again");
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
 /// A disk that does not answer until the sender is dropped, or for two minutes. The accounts and the conversations from

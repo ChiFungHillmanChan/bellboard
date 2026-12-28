@@ -147,6 +147,8 @@ pub struct Monitor {
     pub folder: String,
     /// Which account new agents use in which folder.
     pub rules: Vec<Rule>,
+    /// Nobody could read them yet.
+    pub accounts_unread: bool,
     roots: HashMap<String, (String, i64)>,
     /// The terminal that a process runs in, and how far below it. Looked up once.
     owners: HashMap<u32, Option<(u32, usize)>>,
@@ -163,7 +165,7 @@ pub struct Monitor {
 impl Monitor {
     pub fn new(adapters: Vec<Box<dyn AgentAdapter>>, home: PathBuf, folder: &Path) -> Self {
         let folder = folder.to_string_lossy().into_owned();
-        Monitor { adapters, home, folder, rules: vec![], roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], opened: HashMap::new(), vitals: Vitals::default(), attention: Attention::default(), news: vec![], snapshot: None }
+        Monitor { adapters, home, folder, rules: vec![], accounts_unread: false, roots: HashMap::new(), owners: HashMap::new(), terminals: vec![], opened: HashMap::new(), vitals: Vitals::default(), attention: Attention::default(), news: vec![], snapshot: None }
     }
 
     fn find_terminals(&mut self, now: i64, sessions: &mut [Session], terminals: &[Terminal]) {
@@ -252,6 +254,7 @@ impl Monitor {
             tools: tools.to_vec(),
             accounts: self.newest_limits(accounts, now),
             rules: self.rules.clone(),
+            accounts_unread: self.accounts_unread,
             events: self.attention.events().cloned().collect(),
             source: worst.as_ref().map_or(Source::None, |h| h.source),
             last_error: worst.and_then(|h| h.last_error),
@@ -270,10 +273,10 @@ impl Monitor {
                 (account.usage.at, account.usage.limits) = (Some(at), limits);
             }
         }
+        see_limits(&mut accounts, now);
         for account in &mut accounts {
             account.usage = std::mem::take(&mut account.usage).at_this_moment(now);
         }
-        see_limits(&mut accounts, now);
         accounts
     }
 
@@ -292,6 +295,7 @@ impl Monitor {
 mod tests {
     use super::*;
     use crate::sessions::session_from;
+    use crate::usage::Usage;
     use serde_json::json;
 
     fn s(id: &str, cwd: &str, status: &str, pid: Option<u32>, started: Option<i64>) -> Session {
@@ -376,6 +380,20 @@ mod tests {
         assert_eq!(board.rules.len(), 1, "the page has the rules with it");
         assert_eq!(look(31_000), None);
         assert_eq!(seen(&look(60_000).unwrap()), [(false, None, Some("work".into())), (false, None, Some("".into()))], "it is free again");
+    }
+
+    /// The board shows no limit that has started again. That its kind of model has room is known all the same.
+    #[test]
+    fn a_kind_of_model_whose_limits_are_over_has_room() {
+        let limit = |models: &str, resets_at| Limit { models: models.into(), minutes: 300, percent: 99.0, resets_at: Some(resets_at) };
+        let usage = Usage { at: Some(10_000), limits: vec![limit("Claude and GPT", 90), limit("Gemini", 40)], ..Usage::default() };
+        let info = AccountInfo { id: "antigravity".into(), tool: "antigravity", usage, ..AccountInfo::default() };
+        let mut m = Monitor::new(vec![], "/h".into(), Path::new("/h/.claude"));
+        let mut look = |now| m.refresh(now, Settings::default(), &[], vec![info.clone()], &[]).unwrap().accounts[0].clone();
+        let full = look(30_000);
+        assert_eq!((full.full, full.until, full.usage.limits.len()), (true, Some(40), 2));
+        let free = look(40_000);
+        assert_eq!((free.full, free.until, free.usage.limits.len()), (false, None, 1));
     }
 
     #[cfg(unix)]

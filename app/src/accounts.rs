@@ -2,13 +2,13 @@
 //! accounts, and what it never does, is in `bellboard_core::accounts`.
 
 use crate::{lock, now_ms, Hub};
-use bellboard_core::accounts::{id, Account, Folders, Rule};
+use bellboard_core::accounts::{can_have_several, id, Account, Folders, Rule};
 use bellboard_core::claude::session_settings;
 use bellboard_core::project::typed_folder;
 use bellboard_core::status_line;
 use bellboard_core::tools::{by_id, ANTIGRAVITY, CLAUDE, CODEX};
 use bellboard_core::types::AccountInfo;
-use bellboard_core::usage::{ask_antigravity, ask_claude, ask_codex, Usage};
+use bellboard_core::usage::{ask_antigravity, ask_claude, ask_codex, Question, Said, Usage};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
@@ -21,6 +21,9 @@ const ASK_AGAIN: Duration = Duration::from_secs(300);
 const ASK_CLAUDE_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 * 60 });
 /// How often it is looked whether there is something to ask.
 const LOOK_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// For so long Claude Code is waited for. If it takes longer to say who is signed in, its answer is taken at one of the
+/// next looks, whenever that is: it is never ended.
+const ANSWERS_AT_ONCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// For so long the page waits for the answers after "Look again".
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 
@@ -49,6 +52,30 @@ impl Again {
     }
 }
 
+/// Two can look at the same thing at once, and the one that began first can end last. What it has seen is older then, and
+/// must not take the place of what the other one has seen.
+#[derive(Default)]
+pub struct Looks {
+    begun: u64,
+    /// The newest one that has ended.
+    ended: u64,
+}
+
+impl Looks {
+    /// The number of a look that begins now.
+    pub fn begins(&mut self) -> u64 {
+        self.begun += 1;
+        self.begun
+    }
+
+    /// This one has ended. Says whether it is newer than all that have ended before.
+    pub fn ends(&mut self, look: u64) -> bool {
+        let newer = look > self.ended;
+        self.ended = self.ended.max(look);
+        newer
+    }
+}
+
 /// When the accounts were asked.
 #[derive(Default)]
 struct Asked {
@@ -56,6 +83,31 @@ struct Asked {
     others: Option<Instant>,
     /// Those of Claude Code, each for itself, by its id.
     claude: HashMap<String, AskedClaude>,
+    /// Those that were asked and have not ended yet. There is one for an account at most, and it is kept until it has
+    /// ended, whatever else happens.
+    open: HashMap<String, Open>,
+}
+
+struct Open {
+    /// As it was when it was asked.
+    account: Account,
+    early: bool,
+    question: Question,
+}
+
+impl Asked {
+    /// Takes out those that have ended by now.
+    fn ended(&mut self) -> Vec<(Account, bool, Said)> {
+        let mut ended = vec![];
+        self.open.retain(|_, one| match one.question.ended() {
+            Some(said) => {
+                ended.push((one.account.clone(), one.early, said));
+                false
+            }
+            None => true,
+        });
+        ended
+    }
 }
 
 struct AskedClaude {
@@ -87,9 +139,20 @@ impl Hub {
     /// `look` is `Folders::list`, except in a test: that has one that it can hold, as a disk does that does not answer.
     /// Nothing is locked meanwhile.
     pub fn find_accounts_with(&self, look: impl FnOnce(&Folders) -> Vec<Account>) {
-        let folders = lock(&self.accounts).folders();
+        let (mine, folders) = {
+            let mut accounts = lock(&self.accounts);
+            accounts.look_again();
+            // Together: a newer look knows of every account that was added before an older one began.
+            let mine = lock(&self.found).begins();
+            (mine, accounts.folders())
+        };
         let list = look(&folders);
+        let mut found = lock(&self.found);
+        if !found.ends(mine) {
+            return;
+        }
         let before = std::mem::replace(&mut *lock(&self.shared), list.clone());
+        drop(found);
         // What a tool has said counts for that folder only, and now it can be another one.
         lock(&self.usages).retain(|id, _| before.iter().filter(|a| a.id() == *id).all(|a| list.contains(a)));
     }
@@ -104,7 +167,8 @@ impl Hub {
     }
 
     /// For a new agent in this folder: the named one, or that of the folder's rule, or the one that the user has chosen
-    /// for this tool. Whether one of them is full does not matter here: only the user goes on with another one.
+    /// for this tool. Whether one of them is full does not matter here: only the user goes on with another one. While
+    /// nobody knows the rules only a named one is certain, and no other is taken in its place.
     pub fn account_for(&self, tool: &str, name: Option<&str>, folder: &Path) -> Result<Account, &'static str> {
         if let Some(name) = name {
             return self.account(tool, name);
@@ -112,6 +176,9 @@ impl Hub {
         let list = lock(&self.shared).clone();
         let account = {
             let accounts = lock(&self.accounts);
+            if can_have_several(tool) && !accounts.is_known() {
+                return Err("accountsUnread");
+            }
             accounts.for_folder(&list, tool, folder).or_else(|| accounts.chosen(&list, tool)).cloned()
         };
         account.map_or_else(|| self.account(tool, ""), Ok)
@@ -175,16 +242,48 @@ impl Hub {
         sessions.any(|s| s.terminal.is_some() && s.tool == account.tool && s.account == account.name)
     }
 
+    /// What came of asking this account of Claude Code. With an answer its pause begins, however late that comes.
+    fn has_said(&self, asked: &mut Asked, account: &Account, early: bool, said: Said) {
+        let id = account.id();
+        let mut usages = lock(&self.usages);
+        // What it said before stands, with its time.
+        let usage = usages.entry(id.clone()).or_default();
+        (usage.unanswered, usage.too_old) = (false, usage.too_old && matches!(said, Said::Nothing));
+        match said {
+            Said::NotYet(question) => {
+                usage.unanswered = true;
+                asked.open.insert(id, Open { account: account.clone(), early, question });
+                return;
+            }
+            Said::Known(said) => *usage = said,
+            Said::Nothing => {}
+        }
+        let email = usage.email.clone();
+        drop(usages);
+        asked.claude.insert(id, AskedClaude { since: Instant::now(), at: now_ms(), early });
+        if !email.is_empty() {
+            status_line::signed_in(&self.notes(&account.name), &email);
+        }
+    }
+
     /// `again`: the user wants to know it now.
     fn ask_usage(&self, asked: &mut Asked, again: bool) {
         let programs = self.programs();
         let mut accounts = lock(&self.shared).clone();
+        // What was asked about another folder than the account has now says nothing about it.
+        for (account, early, said) in asked.ended().into_iter().filter(|(account, ..)| accounts.contains(account)) {
+            self.has_said(asked, &account, early, said);
+        }
         accounts.extend(self.account(ANTIGRAVITY, ""));
         let others = again || asked.others.is_none_or(|at| at.elapsed() >= ASK_AGAIN);
         if others {
             asked.others = Some(Instant::now());
         }
         for account in accounts {
+            if asked.open.contains_key(&account.id()) {
+                lock(&self.usages).entry(account.id()).or_default().unanswered = true;
+                continue;
+            }
             let known = lock(&self.usages).get(&account.id()).cloned();
             let due = if account.tool == CLAUDE {
                 let noted = || Some(status_line::read(&self.notes(&account.name))?.0);
@@ -195,16 +294,14 @@ impl Hub {
             };
             let (Some(early), Some(program)) = (due, self.program(account.tool)) else { continue };
             let usage = match account.tool {
-                CLAUDE => ask_claude(&program, &programs, &self.home, &account),
+                CLAUDE => {
+                    let said = ask_claude(&program, &programs, &self.home, &account, &self.scratch.with_file_name("usage"), ANSWERS_AT_ONCE);
+                    self.has_said(asked, &account, early, said);
+                    continue;
+                }
                 CODEX => ask_codex(&program, &programs, &self.home, &account, now_ms()),
                 _ => ask_antigravity(&program, &programs, &self.home, now_ms()),
             };
-            if account.tool == CLAUDE {
-                asked.claude.insert(account.id(), AskedClaude { since: Instant::now(), at: now_ms(), early });
-            }
-            if let Some(usage) = usage.as_ref().filter(|u| account.tool == CLAUDE && !u.email.is_empty()) {
-                status_line::signed_in(&self.notes(&account.name), &usage.email);
-            }
             let mut usages = lock(&self.usages);
             match usage {
                 Some(usage) => drop(usages.insert(account.id(), usage)),
@@ -223,7 +320,8 @@ pub fn watch<R: Runtime>(app: AppHandle<R>) {
         if lock(&hub.settings).get().usage {
             hub.ask_usage(&mut asked, wanted > done);
         } else {
-            asked = Asked::default();
+            asked = Asked { open: asked.open, ..Asked::default() };
+            asked.ended(); // nobody wants to know what they say
             lock(&hub.usages).clear();
         }
         if wanted > done {
@@ -257,7 +355,11 @@ pub fn choose_account(hub: State<Hub>, tool: &str, name: &str) -> Result<(), &'s
 pub fn add_account(hub: State<Hub>, tool: &str, name: &str) -> Result<String, &'static str> {
     let folders = lock(&hub.accounts).folders();
     let account = folders.make(tool, name)?;
-    lock(&hub.accounts).added(&account)?;
+    if let Err(why) = lock(&hub.accounts).added(&account) {
+        // It has just been made, and only an empty one goes this way. Left there, it would be in the way of the next try.
+        let _ = std::fs::remove_dir(&account.folder);
+        return Err(why);
+    }
     hub.find_accounts();
     hub.refresh_now();
     Ok(account.name)

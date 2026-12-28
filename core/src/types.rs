@@ -142,7 +142,8 @@ pub struct AccountInfo {
     pub chosen: bool,
     #[serde(flatten)]
     pub usage: Usage,
-    /// It is at one of its limits. This and the two below are filled in by `accounts::see_limits`.
+    /// It is at one of its limits. One whose limits are each for some kinds of models only is full when no kind has room.
+    /// This and the two below are filled in by `accounts::see_limits`.
     pub full: bool,
     /// When it is free again, in seconds, if that is known.
     pub until: Option<i64>,
@@ -327,6 +328,8 @@ pub struct Snapshot {
     pub accounts: Vec<AccountInfo>,
     /// Which account new agents use in a folder, and below it.
     pub rules: Vec<Rule>,
+    /// The rules, the choice and the accounts that were added could not be read. So there can be more than stands here.
+    pub accounts_unread: bool,
     /// What happened lately, oldest first.
     pub events: Vec<Event>,
     pub source: Source,

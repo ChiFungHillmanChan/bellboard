@@ -398,13 +398,15 @@ struct Hub {
     accounts: Mutex<Accounts>,
     /// The accounts that were there at the last look.
     shared: Shared,
+    /// The looks that `shared` comes from. It is held while that is changed.
+    found: Mutex<accounts::Looks>,
     /// What the tools have said about their accounts, by the id of the account.
     usages: Mutex<HashMap<String, Usage>>,
     /// The user wants them asked now.
     again: accounts::Again,
     clis: Arc<Clis>,
-    /// Conversations from before, as they were last listed.
-    past: Mutex<(History, Vec<Past>)>,
+    /// Conversations from before, as they were last listed, and the looks that they come from.
+    past: Mutex<(History, Vec<Past>, accounts::Looks)>,
     /// The terminals inside this window, by their number.
     terminals: Mutex<Terminals>,
     /// The language of the page. Nothing until the page has started.
@@ -1027,10 +1029,13 @@ fn past(hub: State<Hub>) -> Vec<Past> {
 
 /// `look` is `History::list`, except in a test: that has one that it can hold, as a disk does that does not answer. Nothing
 /// is locked meanwhile, and the conversations of the last look can still be read. One who looks at the same time begins
-/// without what this one remembers of the files, and reads them all once more.
+/// without what this one remembers of the files, and reads them all once more. Whoever began first and ends last gets what
+/// the newer one has seen.
 fn past_with(hub: &Hub, look: impl FnOnce(&mut History, &[Account]) -> Vec<Past>) -> Vec<Past> {
-    let accounts = lock(&hub.shared).clone();
-    let mut history = std::mem::take(&mut lock(&hub.past).0);
+    let (mine, accounts, mut history) = {
+        let mut past = lock(&hub.past);
+        (past.2.begins(), lock(&hub.shared).clone(), std::mem::take(&mut past.0))
+    };
     let mut list = look(&mut history, &accounts);
     {
         let known = lock(&hub.accounts);
@@ -1040,8 +1045,11 @@ fn past_with(hub: &Hub, look: impl FnOnce(&mut History, &[Account]) -> Vec<Past>
             }
         }
     }
-    *lock(&hub.past) = (history, list.clone());
-    list
+    let mut past = lock(&hub.past);
+    if past.2.ends(mine) {
+        (past.0, past.1) = (history, list);
+    }
+    past.1.clone()
 }
 
 #[derive(Deserialize)]
@@ -1632,6 +1640,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
             terminals.sort_by_key(|t| t.id);
             monitor.folder = hub.account(CLAUDE, "").map(|a| a.folder.to_string_lossy().into_owned()).unwrap_or_default();
             monitor.rules = hub.rules();
+            monitor.accounts_unread = !lock(&hub.accounts).is_known();
             monitor.refresh(now_ms(), settings, &tools, hub.account_info(), &terminals)
         };
         let window = app.get_webview_window("main");
@@ -1775,6 +1784,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         home: home.clone(),
         accounts: Mutex::new(accounts),
         shared,
+        found: Mutex::default(),
         usages: Mutex::default(),
         again: Default::default(),
         clis,
