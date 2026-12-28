@@ -2483,6 +2483,8 @@ try {
   const planWords = () => run(`return $$("#schedules > h3, #schedules > .small, #schedules > div:not(.rows) button").filter((n) => n.checkVisibility()).map((n) => n.textContent)`);
   const alone = "Runs only while Bellboard is open and the computer is awake. A run that was missed is not started late. A run is skipped while the terminal of the last one is still open. Close it when you have read it.";
   const answersNothing = "Bellboard never answers a tool's questions: a run that asks something waits for you like any other agent.";
+  /** Why nothing is kept while the app cannot read their file. */
+  const unread = { en: "The schedules could not be read, so nothing was changed. Please try again in a moment.", zh: "未能讀取排程的記錄，所以沒有作任何改變。請稍後再試。" };
   /** The dialog is open, with this title. */
   const editorOpen = (title) => until(async () => assert.deepEqual(await run(`return [$$("#plan")[0].open, $$("#plan-h")[0].textContent]`), [true, title]));
   const editorGone = () => until(async () => assert.equal(await run(`return $$("#plan")[0].open`), false));
@@ -2713,6 +2715,12 @@ try {
     await run(`$$("#plan-days input")[2].click()`);
     await saves();
     await shows(async () => (await says())[0], [["plan-save", "That did not work. Please try again."]], "what is about none of them stands above the buttons");
+    for (const [lang, words] of Object.entries(unread)) {
+      await run(`settings.lang = "${lang}"; push(); replies.schedule_put = async () => { throw "schedulesUnread"; }`);
+      await saves();
+      await shows(async () => (await says())[0], [["plan-save", words]], lang);
+    }
+    await run(`settings.lang = "en"; push()`);
     // Without a time there is none to send.
     await run(`replies.schedule_put = async () => { throw "badWhen"; }`);
     await fill({ time: "" });
@@ -3031,10 +3039,12 @@ try {
       await shows(at, next);
     }
     assert.deepEqual((await called("schedule_remove")).map(({ id }) => id), [1, 2, 3]);
-    await run(`plans(plan()); replies.schedule_remove = async () => { throw "failed"; }; press("nightly", "Delete")`);
-    await question('Delete "nightly"?');
-    await decide(true);
-    await shows(() => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), "nightly: That did not work. Please try again.");
+    for (const [code, why] of [["failed", "That did not work. Please try again."], ["schedulesUnread", unread.en]]) {
+      await run(`plans(plan()); replies.schedule_remove = async () => { throw "${code}"; }; press("nightly", "Delete")`);
+      await question('Delete "nightly"?');
+      await decide(true);
+      await shows(() => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), `nightly: ${why}`);
+    }
     assert.deepEqual(await planNames(), ["nightly"]);
   });
 

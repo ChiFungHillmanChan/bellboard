@@ -210,7 +210,7 @@ impl Schedules {
         check(&s)?;
         self.look_again();
         if !self.known {
-            return Err("failed");
+            return Err("schedulesUnread");
         }
         let mut s = Schedule { name: s.name.trim().into(), folder: s.folder.trim().into(), tried: false, last: None, ..s };
         let mut list = self.list.clone();
@@ -239,7 +239,7 @@ impl Schedules {
     pub fn remove(&mut self, id: u64) -> Result<(), &'static str> {
         self.look_again();
         if !self.known {
-            return Err("failed");
+            return Err("schedulesUnread");
         }
         let mut list = self.list.clone();
         list.retain(|one| one.id != id);
@@ -630,8 +630,8 @@ mod tests {
         let written = fs::read_to_string(&path).unwrap();
         let again = crate::file::held(&path);
         let mut kept = Schedules::open(path.clone());
-        assert_eq!(kept.put(new.clone()), Err("failed"), "nobody can say what would be lost");
-        assert_eq!(kept.remove(1), Err("failed"));
+        assert_eq!(kept.put(new.clone()), Err("schedulesUnread"), "nobody can say what would be lost");
+        assert_eq!(kept.remove(1), Err("schedulesUnread"));
         kept.look_again();
         assert_eq!((kept.list(), kept.is_empty()), (vec![], false));
         again();
