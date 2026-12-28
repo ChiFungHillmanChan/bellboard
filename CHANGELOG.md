@@ -6,17 +6,19 @@ This version also brings everything of 0.3.0, which was never published. If you 
 
 **Work in the window**
 
-- A message box under each agent's terminal. Bellboard types your text on the tool's own input line and presses Enter only when it sees the text alone there. A new agent of Claude Code, Codex or Antigravity can get a first message in the same way.
+- A message box under each agent's terminal. Bellboard types your text on the tool's own input line and presses Enter only when it sees the text alone there, also when it is a long one of many rows. A new agent of Claude Code, Codex or Antigravity can get a first message in the same way.
 - The subagents of Claude Code and Codex stand above the terminal, and a click shows the conversation of one.
 - Plain terminals with your own shell, a strip with every terminal of the window, and a button that gives a terminal the whole window.
 - Keyboard shortcuts for the terminals, the message box and Settings, where they are listed. On Windows, Ctrl+N alone no longer opens the dialog for a new agent: it is Ctrl+Shift+T or Ctrl+Shift+N now.
 - Settings open in place of the board, in seven parts: general, agents, accounts, automation, phone, what Bellboard may call, about. The bar at the top has less in it.
 - The dialog for a new agent says on its button which tool it opens. In a low window it leaves out the tools that are not installed.
+- With a contrast theme of Windows you see which switch is on, what is chosen, and the colour of each lamp. The counts at the top have a name also in a narrow window, where there is no room for the word.
 
 **Agents that start by themselves, if you want that**
 
 - The line: say how many agents may work at once, or ask for a warning while memory or the processor is nearly full. A new agent then waits in line or starts anyway, as you choose. Both are off until you turn them on.
 - Schedules: start an agent with your own first message every day, on chosen days of the week, or every few hours. A schedule is off until you have tried it once and switched it on. It runs only while Bellboard runs and the computer is awake, and a missed run is not started late.
+- When a run did not happen, you get a notification while you are not looking at the window, and Settings says why, also when Bellboard was not open at that time.
 - Settings, under Automation, says what Bellboard did by itself, and why.
 - It still never answers a question for you, and never changes accounts by itself.
 
@@ -25,8 +27,8 @@ This version also brings everything of 0.3.0, which was never published. If you 
 - The icon's menu and the window show the limits of your plans in Claude Code, Codex and Antigravity, and the window also says when they start again.
 - Several accounts for Claude Code and Codex, each in a folder of its own, through the tool's own setting for it. You sign in on the tool's own screen. A Claude Code conversation can go on with another account, after you say yes.
 - An account for a folder: new agents in it and below use that one. The dialog shows which account an agent gets, and why, before it starts.
-- A card when the account of an agent is at its limit: go on with another account that has room, start a new agent with it, or wait. Nothing happens until you click.
-- When the file with your accounts and rules cannot be read, Bellboard says so and changes nothing in it. Until it can be read, no rule counts, and the dialog shows which account a new agent gets. An earlier conversation of Claude Code then goes on only with an account that you choose yourself.
+- A card when the account of an agent is at its limit, which begins at 98 percent (what you may pay for beyond your plan, Bellboard does not know): go on with another account that has room, start a new agent with it, or wait. Nothing happens until you click.
+- When the file with your accounts and rules cannot be read, Bellboard says so and changes nothing in it. Until it can be read, no rule counts, and the dialog shows which account a new agent gets. An earlier conversation of Claude Code then goes on only with an account that you choose yourself. The same with the file of your settings: until it can be read, nothing in it is changed, and Bellboard asks neither GitHub nor the tools.
 
 **What goes out**
 
@@ -38,6 +40,7 @@ This version also brings everything of 0.3.0, which was never published. If you 
 - A terminal that writes faster than the window can draw no longer fills the memory, and it still answers Ctrl+C.
 - Settings lists the agents in the window that have been idle for 10 minutes or more, with the memory they hold and a button to close each. Bellboard closes none by itself.
 - A terminal that opens by itself takes the keys from nothing that you are doing, and one press of Enter does one thing.
+- On a Mac too, only one copy of Bellboard runs at a time: a second one brings the first to the front and ends.
 
 **What it needs**
 
