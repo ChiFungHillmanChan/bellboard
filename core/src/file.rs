@@ -12,7 +12,8 @@ pub fn read(file: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Written beside the real file and moved into place, so a crash cannot leave half a file. Makes its folder too.
+/// Written beside the real file and moved into place, so that no half of it is left when the app crashes. Nothing waits for
+/// the disk: a loss of power can leave an empty file, which then counts as a damaged one. Makes its folder too.
 pub fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;

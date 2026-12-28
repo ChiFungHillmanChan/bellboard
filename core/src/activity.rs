@@ -41,7 +41,8 @@ pub struct Activity {
     /// entry does not know that, as one of an older version. Which one its folder has now says nothing about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
-    /// A code. The page has the sentence for it, in the user's language.
+    /// A code. The page has the sentence for it, in the user's language. Of one that has `Ended` it is the last that stood in
+    /// its terminal.
     pub why: String,
 }
 
@@ -176,7 +177,7 @@ mod tests {
         let said = [with(json!("work")), with(json!("")), old.clone()];
         fs::write(&path, json!(said).to_string()).unwrap();
         let mut kept = Activities::open(path.clone());
-        assert_eq!(json!(kept.list()), json!(said), "the usual one has no name, and 0.3 has written none at all");
+        assert_eq!(json!(kept.list()), json!(said), "the usual one has no name, and an entry without one stays like that");
         kept.add(entry(9));
         let written: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(written.as_array().unwrap()[1..], said);
