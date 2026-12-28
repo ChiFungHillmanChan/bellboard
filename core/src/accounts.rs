@@ -166,14 +166,17 @@ struct Saved {
 
 impl Saved {
     /// What is in the file. What is not there means nothing, and one thing that this version cannot read is left out by
-    /// itself: it must not take all the others with it.
+    /// itself: it must not take all the others with it. The same for a rule whose folder is no whole path: an empty one
+    /// would count everywhere.
     fn read(bytes: &[u8]) -> Self {
         fn each<T: DeserializeOwned>(list: &Value) -> Vec<T> {
             list.as_array().into_iter().flatten().filter_map(|one| T::deserialize(one).ok()).collect()
         }
         let v: Value = serde_json::from_slice(bytes).unwrap_or_default();
         let chosen = v["chosen"].as_object().into_iter().flatten().filter_map(|(tool, name)| Some((tool.clone(), name.as_str()?.into())));
-        Saved { added: each(&v["added"]), chosen: chosen.collect(), moved: each(&v["moved"]), rules: each(&v["rules"]) }
+        let mut rules: Vec<Rule> = each(&v["rules"]);
+        rules.retain(|rule| Path::new(&rule.folder).is_absolute());
+        Saved { added: each(&v["added"]), chosen: chosen.collect(), moved: each(&v["moved"]), rules }
     }
 
     fn goes_on(&mut self, conversation: &str, account: Option<&str>) {
@@ -804,12 +807,13 @@ mod tests {
         }
         let file = dir.path().join("data/accounts.json");
         fs::create_dir(file.parent().unwrap()).unwrap();
-        let of = |folder: &str, name: &str| serde_json::json!({ "tool": CLAUDE, "folder": folder, "name": name });
+        let whole = |folder: &str| if cfg!(windows) { format!("C:{folder}") } else { folder.to_string() };
+        let of = |folder: &str, name: &str| serde_json::json!({ "tool": CLAUDE, "folder": whole(folder), "name": name });
         let mut later = of("/w/later", "work");
         later["only"] = serde_json::json!(["a"]);
         let saved = serde_json::json!({
             "added": ["claude@work", 7, "claude@home"], "chosen": { "claude": "work", "codex": ["work"] }, "moved": [["a", "home"], ["b"], "c"],
-            "rules": [of("/w/a", "work"), { "tool": CLAUDE, "folder": "/w/usual" }, 7, { "tool": CLAUDE, "name": "work" }, { "tool": CLAUDE, "folder": "/w/b", "name": ["work"] }, later],
+            "rules": [of("/w/a", "work"), { "tool": CLAUDE, "folder": whole("/w/usual") }, 7, { "tool": CLAUDE, "name": "work" }, { "tool": CLAUDE, "folder": whole("/w/b"), "name": ["work"] }, later],
         });
         fs::write(&file, saved.to_string()).unwrap();
         let accounts = there(&dir);
@@ -818,7 +822,7 @@ mod tests {
         assert_eq!(accounts.chosen(&list, CLAUDE).map(Account::id).as_deref(), Some("claude@work"));
         assert_eq!(accounts.moved_to(&list, CLAUDE, "a").map(Account::id).as_deref(), Some("claude@home"));
         let rules: Vec<_> = accounts.rules().into_iter().map(|rule| (rule.folder, rule.name)).collect();
-        assert_eq!(rules, [("/w/a", "work"), ("/w/usual", ""), ("/w/later", "work")].map(|(folder, name)| (folder.to_string(), name.to_string())), "a rule without a name is for the usual account, and one without a folder is none");
+        assert_eq!(rules, [("/w/a", "work"), ("/w/usual", ""), ("/w/later", "work")].map(|(folder, name)| (whole(folder), name.to_string())), "a rule without a name is for the usual account, and one without a folder is none");
 
         // A damaged one is empty, and stays as it is until something changes.
         for damaged in ["{half", "", "[1]", "null"] {
@@ -830,6 +834,25 @@ mod tests {
             accounts.rule(CLAUDE, "~/w", Some("work")).unwrap();
             assert_eq!(there(&dir).rules().len(), 1, "{damaged:?}");
         }
+    }
+
+    /// Written by hand. An empty folder has no parts, and so every folder would be below it.
+    #[test]
+    fn a_rule_of_the_file_counts_only_with_a_whole_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let shop = dir.path().join("shop");
+        let file = dir.path().join("data/accounts.json");
+        let mut accounts = with_two(&dir);
+        accounts.rule(CLAUDE, shop.to_str().unwrap(), Some("home")).unwrap();
+        let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        for folder in ["", "w/shop", "~/w"] {
+            saved["rules"].as_array_mut().unwrap().insert(0, serde_json::json!({ "tool": CLAUDE, "folder": folder, "name": "work" }));
+        }
+        fs::write(&file, saved.to_string()).unwrap();
+        let accounts = there(&dir);
+        let gets = |folder: &Path| accounts.for_folder(&accounts.list(), CLAUDE, folder).map(Account::id);
+        assert_eq!((gets(dir.path()), gets(&shop).as_deref()), (None, Some("claude@home")));
+        assert_eq!(accounts.rules(), [rule(CLAUDE, &shop, "home")]);
     }
 
     #[test]
