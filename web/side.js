@@ -218,8 +218,8 @@ function drawSubHead(session, t) {
   put($("side-sub-state"), now ? t(`subState.${now.state}`) : ""); // without news nobody knows it
 }
 
-/** The agents whose user waits until their account is free: for each key the id of the account, and until when it was full
- *  then. Only this page knows that. */
+/** The agents whose user waits until their account is free: for each key the id of the account, until when it was full then,
+ *  and whether another one was `offered`. Only this page knows that. */
 const waits = new Map();
 
 /** The account of this agent if it is full, and the user has not said that they wait for it. */
@@ -227,14 +227,15 @@ export function fullOf(session, accounts) {
   const full = accounts.find((a) => a.full && a.tool === session.tool && a.name === (session.account ?? ""));
   return full?.id === waits.get(session.key)?.id ? undefined : full;
 }
-export const wait = (session, { id, until }) => waits.set(session.key, { id, until });
+export const wait = (session, { id, until, next }) => waits.set(session.key, { id, until, offered: next !== null });
 
 /** What the app says of the accounts now, also while nobody looks: an account that was free since, or that is full for
- *  longer than the user has agreed to, is news. The same time is not always told to the second. */
+ *  longer than the user has agreed to, is news. The same time is not always told to the second. So is another account with
+ *  room where there was none: the user has only read that, and had nothing to choose. */
 export function hearFull(accounts) {
-  for (const [key, { id, until }] of waits) {
+  for (const [key, { id, until, offered }] of waits) {
     const now = accounts.find((a) => a.id === id);
-    if (!now?.full || now.until > (until ?? Infinity) + 60) waits.delete(key);
+    if (!now?.full || now.until > (until ?? Infinity) + 60 || (!offered && now.next !== null)) waits.delete(key);
   }
 }
 

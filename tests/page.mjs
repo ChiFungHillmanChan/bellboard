@@ -761,26 +761,39 @@ try {
     assert.deepEqual(await settingsAt(), [true, "accounts"]);
   });
 
+  await scene("an account that the page cannot read costs only itself, and never the rest", async () => {
+    await run(`${accounts} const [first] = madeAccounts, without = (what) => ({ ...first, id: "claude@" + what, name: what, [what]: undefined });
+      madeAccounts = [null, "claude", {}, without("tool"), without("limits"), without("name"), { ...first, id: undefined, name: "id" }, ...madeAccounts]; push({ id: "A" }, { id: "B", account: "work" })`);
+    await shows(() => run(`return [$$(".row .name").map((n) => n.textContent), $$("#usage .meter").map((m) => m.textContent)]`), [["A", "B"], ["Claude91%", "Codex14%"]], "the board and the bar");
+    await run(`$$(".row .name")[1].click()`);
+    await shows(() => run(`return [$$("#side-name")[0].textContent, $$("#side-account option").map((o) => o.textContent)]`), ["B", ["Account: usual account", "Account: work"]], "the panel");
+    await run(`on["settings-asked"]({ payload: "accounts" })`);
+    await shows(() => run(`return $$(".account b").map((n) => n.textContent).filter(Boolean)`), ["usual account", "work", "usual account"], "and Settings");
+  });
+
   await scene("in a narrow window the bar shows what fits, and never half of it", async () => {
     await run(`${accounts} madeAccounts[1].limits = [limit(300, 75)]; window.counted = { working: 3, waiting: 1, idle: 2, open: 1, stalled: 1 }; push()`);
     // With twelve in line there is less room for the accounts, and in a narrow window there may be none.
     for (const [width, least, inLine] of [[1280, 3, 0], [900, 2, 0], [560, 1, 0], [560, 0, 12], [900, 0, 12], [1280, 1, 12]]) {
       await resize(width);
       await run(`on.auto({ payload: { idle: [], queue: Array.from({ length: ${inLine} }, (_, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account: null, since: Date.now(), why: "most", schedule: null, phone: false })), load: null, held: null, working: 0 } })`);
-      const [over, whole, half] = await run(`await wait(100); const bar = $$(".bar")[0], box = $$("#usage")[0].getBoundingClientRect();
-        const inside = (n, r = n.getBoundingClientRect()) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.bottom <= box.bottom + 0.5;
-        const seen = $$("#usage .meter").filter((m) => m.getBoundingClientRect().top < box.bottom);
-        const whole = seen.filter((m) => inside(m) && inside(m.lastElementChild) && m.firstElementChild.clientWidth > 10).length;
-        return [bar.scrollWidth - bar.clientWidth, whole, seen.length - whole]`);
-      assert.equal(await run(`return $$("#in-line")[0].checkVisibility() && $$("#in-line")[0].textContent`), inLine ? "12 in line" : false);
-      assert.ok(over <= 0 && whole >= least && half === 0, `${width}: ${[over, whole, half]}`);
+      await shows(() => run(`return $$("#in-line")[0].checkVisibility() && $$("#in-line")[0].textContent`), inLine ? "12 in line" : false);
+      // The words of the button beside them are chosen anew with the frame in which the window has its new size.
+      await until(async () => {
+        const [over, whole, half] = await run(`const bar = $$(".bar")[0], box = $$("#usage")[0].getBoundingClientRect();
+          const inside = (n, r = n.getBoundingClientRect()) => r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.bottom <= box.bottom + 0.5;
+          const seen = $$("#usage .meter").filter((m) => m.getBoundingClientRect().top < box.bottom);
+          const whole = seen.filter((m) => inside(m) && inside(m.lastElementChild) && m.firstElementChild.clientWidth > 10).length;
+          return [bar.scrollWidth - bar.clientWidth, whole, seen.length - whole]`);
+        assert.ok(over <= 0 && whole >= least && half === 0, `${width}, ${inLine} in line: ${[over, whole, half]}`);
+      });
     }
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("the bar says in full what can be opened, where nothing has to give way for that", async () => {
     const TEXTS = { en: ["New agent", "New agent or terminal"], zh: ["開新 Agent", "開新 Agent 或 Terminal"] };
-    await run(`${accounts} window.of = (count) => Array.from({ length: count }, (_, i) => ({ ...madeAccounts[0], id: "claude@" + i, name: i ? "work" + i : "", limits: [limit(300, 90 - i)] })); window.counted = { working: 3, waiting: 1, idle: 2 };
+    await run(`${accounts} const [first] = madeAccounts; window.of = (count) => Array.from({ length: count }, (_, i) => ({ ...first, id: "claude@" + i, name: i ? "work" + i : "", limits: [limit(300, 90 - i)] })); window.counted = { working: 3, waiting: 1, idle: 2 };
       window.waitsFor = (count) => on.auto({ payload: { idle: [], queue: Array.from({ length: count }, (_, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account: null, since: Date.now(), why: "most", schedule: null, phone: false })), load: null, held: null, working: 0 } })`);
     /** Whether the bar has its order, and whether the long words are there exactly if they move and cut nothing:
      *  both are tried here. */
@@ -3367,6 +3380,14 @@ try {
     await shows(now, works);
     await run(`settings.lang = "zh"; push({ id: "A" })`);
     await shows(now, "現時：work（規則：~/shop）");
+    // The end of a folder tells it from the others. It is there also in the smallest window, and nothing of the line is cut.
+    await resize(560, 420);
+    for (const lang of ["en", "zh"]) for (const folder of ["projects/shop", `projects/${"a-long-name/".repeat(9)}shop`]) {
+      await run(`settings.lang = "${lang}"; under = ["~/${folder}"]; madeRules = [rule("/h/${folder}", "work")]; push({ id: "A" })`);
+      await type(`~/${folder}`);
+      await shows(() => run(`const node = $$("#rule-now")[0]; return [/\\/shop）?$/.test(node.textContent), node.scrollHeight - node.clientHeight < 7 && node.offsetHeight === 32 && node.scrollWidth <= node.clientWidth, node.title.includes("~/${folder}")]`), [true, true, true], `${lang}, ${folder}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("while the accounts and rules cannot be read the page says so, changes nothing, and names no rule", async () => {
@@ -3383,8 +3404,22 @@ try {
     await run(`$$("#rule-cancel")[0].click(); $$("#settings-done")[0].click(); $$("[data-new]")[0].click(); const f = $$("#folder")[0]; f.value = "~/shop"; f.dispatchEvent(new Event("input", { bubbles: true }))`);
     // Beside the account that the dialog shows, and that is the one which the agent gets.
     const seen = (id) => run(`const why = $$("#" + "${id}-why")[0]; return [$$("#${id}")[0].value, why.checkVisibility() ? why.textContent : ""]`);
-    const unread = "The rules for folders could not be read.";
+    const unread = "The accounts and the rules could not be read.";
     await shows(() => seen("account"), ["", unread]);
+    // Also where only one account is known: the others can be such that only the file knows of them. In the smallest window
+    // and in both languages it is whole. Some fonts are a little higher than a line, so only half a line more is one that is cut.
+    const whole = async (id) => {
+      await resize(560, 420);
+      for (const [lang, words] of [["zh", "未能讀取帳戶和規則的記錄。"], ["en", unread]]) {
+        await run(`settings.lang = "${lang}"; push({ id: "A" })`);
+        await shows(() => seen(id), ["", words]);
+        assert.deepEqual(await run(`const why = $$("#${id}-why")[0]; return [why.scrollHeight - why.clientHeight < 7 && why.scrollWidth <= why.clientWidth, why.parentElement.offsetHeight === $$("#${id}")[0].offsetHeight]`), [true, true], `${id}, ${lang}: it is whole, and what is under it stays where it is`);
+      }
+      await send("Emulation.clearDeviceMetricsOverride");
+    };
+    await run(`window.all = madeAccounts; madeAccounts = all.filter((a) => a.id !== "claude@work"); push({ id: "A" })`);
+    await whole("account");
+    await run(`madeAccounts = all; push({ id: "A" })`);
     await run(`await start()`);
     assert.deepEqual((await called("open_here")).at(-1).what.new.account, "");
     await run(`$$("[data-new]")[0].click(); const a = $$("#account")[0]; a.value = "work"; a.dispatchEvent(new Event("change", { bubbles: true }))`);
@@ -3392,13 +3427,33 @@ try {
     await run(`$$("#new-cancel")[0].click(); ${planned} ${automation}; await till(() => $$("#schedule-add")[0]?.checkVisibility()); $$("#schedule-add")[0].click()`);
     await editorOpen("New schedule");
     await shows(() => seen("plan-account"), ["", unread]);
-    await run(`$$("#plan-cancel")[0].click(); replies.activity = async () => [{ at: Date.now(), kind: "skipped", name: "", tool: "claude", folder: "/h/shop", why: "accountsUnread" }]; on.noted({ payload: null })`);
+    await run(`madeAccounts = all.filter((a) => a.id !== "claude@work"); push({ id: "A" })`);
+    await whole("plan-account");
+    await run(`madeAccounts = all; push({ id: "A" }); $$("#plan-cancel")[0].click(); replies.activity = async () => [{ at: Date.now(), kind: "skipped", name: "", tool: "claude", folder: "/h/shop", why: "accountsUnread" }]; on.noted({ payload: null })`);
     await shows(() => run(`return $$("#did .did p")[0]?.textContent`), '"shop" was not started. The accounts and the rules for folders could not be read, so its account was not certain.');
     // It can be read again.
     await run(`unread = false; madeRules = [rule("/h/shop", "work")]; push({ id: "A" }); ${inAccounts}`);
     await shows(said, []);
     await run(`settings.lang = "zh"; unread = true; push({ id: "A" })`);
     await shows(said, ["未能讀取帳戶和規則的記錄。在可以讀取之前，這裏不會作任何改變，規則也不會生效。"]);
+    // A choice in the icon's menu is refused too. That has no room for a reason, so the app asks for this section and says it.
+    await run(`settings.lang = "en"; push({ id: "A" }); $$("#settings-done")[0].click(); ${inAccounts}; on.refused({ payload: "accountsUnread" })`);
+    await shows(async () => [await run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), (await said()).length], [refused, 1]);
+  });
+
+  await scene("a conversation from before goes on only once it is known with which account, and the page says why not", async () => {
+    await run(`${limits} window.unread = true; window.its = {}; replies.past = async () => [{ key: "past:claude:old", tool: "claude", sessionId: "old", name: "an old one", cwd: "/w/shop", at: Date.now(), ...its }]; replies.open_here = async () => { throw "accountsUnread"; };
+      push(); $$("#past-toggle")[0].click(); await till(() => $$("#past .name").length); $$("#past .name")[0].click(); await till(() => $$("#side-here")[0].checkVisibility()); ${calm}`);
+    await click("#side-here");
+    const seen = () => run(`return [$$("#side-name")[0].textContent, $$("#side-tool")[0].textContent, $$("#side-error")[0].textContent, $$("#side-here")[0].checkVisibility()]`);
+    const why = "The accounts and the rules for folders could not be read, so nothing was done. Please try again in a moment.";
+    await shows(seen, ["an old one", "Claude Code · usual account", why, true], "where the user has clicked, and they can try it again");
+    // The list was made while nobody knew more. Once that is known it is made again, without a click.
+    await run(`its = { account: "work" }; unread = false; push()`);
+    await shows(async () => (await seen())[1], "Claude Code · work");
+    const times = (await called("past")).length;
+    await run(`push(); push()`);
+    assert.equal((await called("past")).length, times, "and only then");
   });
 
   await scene("an answer that comes late changes nothing about the agent that was asked for", async () => {
@@ -3457,7 +3512,7 @@ try {
     // In Chinese, and with a folder that has no room: it is cut, and in full under the pointer.
     await run(`settings.lang = "zh"; madeRules = [rule("/h/shop/" + "a-long-name/".repeat(9), "work")]; push({ id: "A" }); $$("[data-new]")[0].click()`);
     await type("~/shop");
-    await shows(() => run(`const why = $$("#account-why")[0]; return [why.textContent.startsWith("規則：~/shop/a-long-name/"), why.title === why.textContent, why.scrollWidth > why.clientWidth, why.getClientRects().length]`), [true, true, true, 1]);
+    await shows(() => run(`const why = $$("#account-why")[0]; return [why.textContent.startsWith("規則：~/shop/a-long-name/"), why.title === why.textContent, why.scrollHeight > why.clientHeight, why.getBoundingClientRect().height <= $$("#account")[0].offsetHeight]`), [true, true, true, true]);
   });
 
   await scene("a new schedule gets the account of its folder, and one that is saved keeps its own", async () => {
@@ -3520,7 +3575,7 @@ try {
     }
     assert.equal((await fullCard())[0], "The usual account is at its limit.", "and a time that is over is none");
     await run(`isFull(0, at(0, 23, 59), "work"); settings.lang = "zh"; board()`);
-    const zh = ["平時的帳戶已達用量上限，直至 23:59。", "如果它一直開着，Claude Code 可以在重設後自行繼續。", "等待", "用 work 繼續"];
+    const zh = ["平時的帳戶已達用量上限，直至 23:59。", "如果 Claude Code 一直開着，重設後可以自行繼續。", "等待", "用 work 繼續"];
     await shows(fullCard, zh);
     // Who does not see the card hears of which agent and which account it speaks. All of its words are under the pointer.
     const says = () => run(`return [$$("#side-full-wait")[0].getAttribute("aria-label"), $$("#side-full-text")[0].closest("[title]")?.title]`);
@@ -3579,6 +3634,111 @@ try {
     assert.deepEqual(await called("open_here"), []);
   });
 
+  await scene("a card that was sent away with Dismiss comes back when another account gets room, and one with Wait does not", async () => {
+    await run(`${limits} window.next = (name) => { isFull(0, at(0, 23, 59), name); push({ id: "A", terminal: 1 }); }; openedByApp(1); next(null); $$(".row .name")[0].click()`);
+    const usual = "The usual account is at its limit until 23:59.";
+    const sendAway = async () => { await run(calm); await click("#side-full-wait"); await shows(fullCard, null); };
+    await shows(fullCard, [usual, "Dismiss"]);
+    await sendAway();
+    await run(`next(null); await framed()`);
+    assert.equal(await fullCard(), null, "nothing is new");
+    await run(`next("work")`);
+    await shows(fullCard, [usual, goesOnAlone, "Wait", "Go on with work"], "now there is a choice, and the user did not have it");
+    await sendAway();
+    for (const name of ["null", `"work"`, `""`]) {
+      await run(`next(${name}); await framed()`);
+      assert.equal(await fullCard(), null, `they have had it, and wait: ${name}`);
+    }
+  });
+
+  await scene("a warning about a message that was not sent is whole, and the card of a full account waits until it is gone", async () => {
+    await run(`${limits} openedByApp(1); isFull(0, at(0, 23, 59), "work"); window.board = () => push({ id: "A", terminal: 1 }); board(); $$(".row .name")[0].click(); replies.say = () => Promise.reject(window.why); window.TEXT = (await import("/i18n.js")).TEXT;
+      window.places = () => ["#side-tabs", "#side-stop", "#terms", "#say-send"].map((what) => { const { top, bottom } = $$(what)[0].getBoundingClientRect(); return [top, bottom]; });
+      window.fill = (text) => { const box = $$("#say-text")[0]; box.focus(); box.value = text; box.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    /** Whether the card is there, and the note under the box: what one can read of it if that is all, or that it is cut. */
+    const seen = () => run(`const [card, note] = [$$("#side-full")[0].checkVisibility(), $$("#say-note")[0]]; if (card) return [true]; return [false, note.scrollHeight > note.clientHeight || getComputedStyle(note).opacity !== "1" ? "cut" : note.textContent]`);
+    for (const width of [560, 861, 1280]) for (const lang of ["en", "zh"]) {
+      await resize(width);
+      await run(`settings.lang = "${lang}"; board()`);
+      await shows(seen, [true]);
+      for (const code of ["unsent", "taken", "noLine", "oneLine", "tooLong", "gone"]) {
+        const [words, before] = await run(`window.why = "${code}"; fill("x"); const before = places(); $$("#say-send")[0].click(); return [TEXT.${lang}.error.${code}, before]`);
+        await shows(seen, [false, words], `${width}, ${lang}, ${code}`);
+        // It stays there as long as nobody has read it, and a click where the card was goes nowhere.
+        await run(`board(); await framed()`);
+        assert.deepEqual([await seen(), await run(`return places()`)], [[false, words], before], `${width}, ${lang}, ${code}`);
+        await run(`fill("")`);
+        await shows(seen, [true], "it was read, and the card is there at once with all its buttons");
+      }
+      for (const code of ["taken", "notIdle", "noLine"]) {
+        await run(`on["first-unsent"]({ payload: { key: "claude:A", id: 1, why: "${code}", text: "go on" } })`);
+        await shows(seen, [false, await run(`return TEXT.${lang}.say.first(TEXT.${lang}.error.${code})`)], `${width}, ${lang}, the first one: ${code}`);
+        await run(`fill("")`);
+        await shows(seen, [true]);
+      }
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("a key that was meant for the card of a full account does nothing to what has the keys after it", async () => {
+    await run(`${limits} window.board = (more) => push({ id: "A", terminal: 1, ...more }); window.anew = () => { isFree(0); board(); isFull(0, at(0, 23, 59), "work"); board(); }; openedByApp(1); anew(); $$(".row .name")[0].click()`);
+    await terminalHasKeys();
+    /** A finger that is a little slow: the key repeats before it goes up. */
+    const strikes = async (key, windowsVirtualKeyCode, text) => { for (const what of [{ type: "keyDown", text }, { type: "keyDown", text, autoRepeat: true }, { type: "keyUp" }]) await send("Input.dispatchKeyEvent", { key, code: key.trim() || "Space", windowsVirtualKeyCode, ...what }); };
+    const enter = () => strikes("Enter", 13, "\r"), space = () => strikes(" ", 32, " ");
+    const fill = (text) => run(`const box = $$("#say-text")[0]; box.focus(); box.value = "${text}"; box.dispatchEvent(new Event("input", { bubbles: true }))`);
+    /** What is there now: what has the keys, the draft, what was sent, the buttons of the card, and whether the panel is open. */
+    const now = async () => [await run(`await framed(); return [document.activeElement.id, $$("#say-text")[0].value]`), (await called("say")).map(({ text }) => text), (await fullCard())?.slice(-2) ?? null, await run(`return $$("#side")[0].checkVisibility()`)].flat(1);
+    // It goes by itself, in the moment in which the user presses a key on one of its buttons.
+    const leaves = async (button, then) => { await run(`anew(); $$("#side-full-${button}")[0].focus(); ${then}`); };
+    await fill("abc");
+    await leaves("wait", "isFree(0); board()");
+    const kept = ["say-text", "abc", null, true];
+    assert.deepEqual(await now(), kept);
+    await enter();
+    assert.deepEqual(await now(), kept, "the draft is not sent");
+    // Whoever has seen where the keys are presses it once more. And who types there has seen it.
+    await run(calm);
+    await enter();
+    assert.deepEqual(await now(), ["say-text", "", "abc", null, true]);
+    await fill("de");
+    await leaves("go", "isFree(0); board()");
+    await press("f");
+    await enter();
+    assert.deepEqual((await called("say")).map(({ text }) => text), ["abc", "def"]);
+    // The other places that the keys can come to.
+    const dismisses = `madeAccounts[0].next = null; board()`, asking = `board(asks("t", "Bash", "npm test")); isFree(0); board(asks("t", "Bash", "npm test"))`;
+    for (const strike of [enter, space]) {
+      await leaves("go", dismisses);
+      const last = ["The usual account is at its limit until 23:59.", "Dismiss"];
+      await shows(async () => [await run(`return document.activeElement.id`), (await fullCard()).slice(-2)], ["side-full-wait", last]);
+      await strike();
+      assert.deepEqual((await fullCard()).slice(-2), last, "what the user has not read is still there");
+      await run(calm);
+      await strike();
+      await shows(fullCard, null);
+      await leaves("wait", asking);
+      const open = () => run(`await framed(); return [$$("#side")[0].checkVisibility(), document.activeElement.id]`);
+      assert.deepEqual(await open(), [true, "side-close"]);
+      await strike();
+      assert.deepEqual(await open(), [true, "side-close"], "the panel stays open");
+      await run(calm);
+      await strike();
+      assert.equal((await open())[0], false);
+      await run(`board(); $$(".row .name")[0].click()`);
+      await terminalHasKeys();
+    }
+    // The user has sent the card away with a key. The second half of a double press sends nothing either.
+    await fill("abc");
+    await run(`anew(); calls.length = 0; $$("#side-full-wait")[0].focus()`);
+    await enter();
+    await enter();
+    assert.deepEqual(await now(), kept);
+    await run(calm);
+    await enter();
+    assert.deepEqual((await called("say")).map(({ text }) => text), ["abc"]);
+  });
+
   await scene("a click on the card of a full account takes the keys from nothing, and the card leaves them where the user goes on", async () => {
     await run(`${limits} window.board = (more) => push({ id: "A", terminal: 1, ...more }); window.anew = (next, more) => { isFree(0); board(more); isFull(0, at(0, 23, 59), next); board(more); }; openedByApp(1); anew("work"); $$(".row .name")[0].click()`);
     await terminalHasKeys();
@@ -3610,7 +3770,7 @@ try {
   await scene("in every window the card of a full account leaves the terminal all its rows, and is in sight itself", async () => {
     const long = "a-long-name-of-24-letters";
     await run(`${limits} madeAccounts.push({ ...madeAccounts[1], id: "claude@${long}", name: "${long}" }); openedByApp(1);
-      window.board = (helped, account = "") => push({ id: "A", key: "claude:A", account, terminal: 1, ...(helped && { subagentTotal: 1, subagentRunning: 1, subagents: [{ id: "s", type: "Explore", description: "Find it", state: "running", lastAt: Date.now() }] }) });
+      window.board = (helped, account = "", more) => push({ id: "A", key: "claude:A", account, terminal: 1, ...more, ...(helped && { subagentTotal: 1, subagentRunning: 1, subagents: [{ id: "s", type: "Explore", description: "Find it", state: "running", lastAt: Date.now() }] }) });
       board(); $$(".row .name")[0].click()`);
     for (const [width, height] of [[560, 420], [861, 420], [900, 420], [1280, 420], [560, 480], [1280, 820]]) {
       await resize(width, height);
@@ -3625,13 +3785,16 @@ try {
           for (const [i, until, next] of [[0, at(0, 23, 59), null], [0, at(0, 23, 59), "work"], [0, at(1, 9), "${long}"], [3, at(3, 9), "${long}"], [3, null, ""], [3, at(9, 9), null]]) {
             [0, 1, 3].forEach(isFree); isFull(i, until, next); board(${helped}, madeAccounts[i].name);
             const [card, words] = ["#side-full", "#side-full-text"].map((what) => $$(what)[0]), buttons = [...card.querySelectorAll("button")].filter((n) => n.checkVisibility());
-            const { left, right } = words.parentElement.getBoundingClientRect();
-            cards.push([card.checkVisibility(), places() === before, inside(), buttons.length, buttons.every(sees), right - left > 140, card.scrollWidth <= card.clientWidth]);
+            const { left, right } = words.parentElement.getBoundingClientRect(), now = [card.checkVisibility(), places() === before, inside(), buttons.length, buttons.every(sees), right - left > 140, card.scrollWidth <= card.clientWidth];
+            // While the agent asks something the card says that too, and it is never cut: its own sentence gives way.
+            board(${helped}, madeAccounts[i].name, asks("t", "Bash", "npm test"));
+            const said = $$("#side-full-said")[0], [top, bottom] = [said.getBoundingClientRect(), card.getBoundingClientRect()].reduce((a, b) => [a.top - b.top, b.bottom - a.bottom]);
+            cards.push([...now, said.checkVisibility() && said.scrollHeight <= said.clientHeight && top >= 0 && bottom >= 0]);
           }
-          await framed(); await framed();
+          board(${helped}); await framed(); await framed();
           return [[many >= 5, rows().length === many, inside()], cards]`);
         const what = `${width}x${height}, ${lang}${helped ? ", with the line of the subagents" : ""}`;
-        assert.deepEqual(cards, [1, 2, 2, 2, 2, 1].map((n) => [true, true, true, n, true, true, true]), what);
+        assert.deepEqual(cards, [1, 2, 2, 2, 2, 1].map((n) => [true, true, true, n, true, true, true, true]), what);
         assert.deepEqual(rows, [true, true, true], what);
       }
     }
@@ -3658,10 +3821,18 @@ try {
     assert.equal(await said(), "It is asking a question. Answer it first.");
     await run(`board()`);
     assert.equal(await said(), null);
-    await run(`replies.say = async () => { throw "taken"; }; const box = $$("#say-text")[0]; box.value = "go on"; box.dispatchEvent(new Event("input", { bubbles: true })); $$("#say-send")[0].click()`);
-    await shows(said, "Something else is already typed on the input line in the terminal. Send it or clear it there first.");
-    await run(`push({ id: "O", key: "claude:O" }); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].textContent === "O" && $$("#side-full")[0].checkVisibility())`);
-    assert.equal(await said(), null, "that it has to be moved here first is no news");
+    // One in an outside window cannot be typed to. The card lies on the reason, so the box itself says it, whole also in the
+    // smallest window.
+    const box = () => run(`const box = $$("#say-text")[0]; return [$$("#side-full")[0].checkVisibility(), box.disabled, box.placeholder, box.getAttribute("aria-label")]`);
+    const [reason, name] = ["Move it here to type to it", "Message to O"];
+    await run(`push({ id: "O", key: "claude:O" }); $$(".row .name")[0].click()`);
+    await shows(box, [true, true, reason, name]);
+    assert.equal(await said(), null, "the time of the reset keeps its place in the card");
+    await resize(560, 420);
+    assert.equal(await run(`const box = $$("#say-text")[0]; return box.scrollHeight <= box.clientHeight`), true);
+    await run(`isFree(0); push({ id: "O", key: "claude:O" })`);
+    await shows(box, [false, true, name, name], "without the card it stands under the box, as ever");
+    assert.equal(await run(`return $$("#say-note")[0].textContent`), reason);
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
@@ -6093,6 +6264,8 @@ try {
     await at("rule-dialog");
     await run(`replies.rule_for = async () => madeRules[0]; const f = $$("#rule-folder")[0]; f.value = "~/projects/shop"; f.dispatchEvent(new Event("input", { bubbles: true })); await till(() => $$("#rule-now")[0].textContent)`);
     await at("rule-now");
+    await run(`replies.rule_for = async () => madeRules[1]; const f = $$("#rule-folder")[0]; f.value = "~/" + "a-folder-with-a-long-name/".repeat(5) + "shop"; f.dispatchEvent(new Event("input", { bubbles: true })); await till(() => $$("#rule-now")[0].textContent.includes("long"))`);
+    await at("rule-now-long");
     await run(`replies.rule_put = async () => { throw "noFolder"; }; $$("#rule-folder")[0].value = "~/projects/shpo"; $$("#rule-save")[0].click(); await till(() => $$("#rule-error")[0].checkVisibility())`);
     await at("rule-wrong");
     await run(`$$("#rule-cancel")[0].click(); Object.assign(three[0], { signedIn: false, limits: [], email: "" }); isFull(1, at(0, 23, 59), null); fill()`);
@@ -6101,7 +6274,9 @@ try {
     await at("too-old");
     await run(`Object.assign(three[0], { tooOld: undefined, unanswered: true }); window.kept = madeRules; madeRules = []; window.unread = true; fill()`);
     await at("unread");
-    await run(`unread = false; madeRules = kept; Object.assign(three[0], { signedIn: true, plan: "max", unanswered: undefined, email: "me@example.com" }); isFree(1); three[1].limits = [limit(300, 75)]; on["settings-asked"]({ payload: "calls" })`);
+    await run(`$$("#settings-done")[0].click(); $$("[data-new]")[0].click()`);
+    await at("new-unread");
+    await run(`$$("#new-cancel")[0].click(); await till(() => !$$("dialog[open]").length); unread = false; madeRules = kept; Object.assign(three[0], { signedIn: true, plan: "max", unanswered: undefined, email: "me@example.com" }); isFree(1); three[1].limits = [limit(300, 75)]; fill(); on["settings-asked"]({ payload: "calls" })`);
     await at("calls");
     // The dialogs, in a folder with a rule.
     await run(`replies.rule_for = async ({ folder }) => (folder.includes("shop") ? { ...madeRules[0], folder: folder.replace("~", "/h") } : null); $$("#settings-done")[0].click(); $$("[data-new]")[0].click(); const f = $$("#folder")[0]; f.value = "~/projects/shop"; f.dispatchEvent(new Event("input", { bubbles: true })); await till(() => $$("#account-why")[0].textContent)`);
@@ -6117,6 +6292,12 @@ try {
     await at("panel", "", [wide, middle, [861, 600], small]);
     await run(`isFull(0, at(0, 23, 59), "work"); fill()`);
     await at("card", "", [wide, middle, small]);
+    // While it says that a message was not sent, and that of an agent in an outside window.
+    await run(`replies.say = () => Promise.reject("unsent"); const box = $$("#say-text")[0]; box.value = "x"; box.dispatchEvent(new Event("input", { bubbles: true })); $$("#say-send")[0].click()`);
+    await at("card-waits", "", [wide, [861, 600], small]);
+    await run(`const box = $$("#say-text")[0]; box.dispatchEvent(new Event("input", { bubbles: true })); delete replies.say; const { terminal, ...outside } = agents[0]; agents[0] = outside; window.inside = { terminal }; fill(); $$("#side-close")[0].click(); $$(".row .name")[0].click()`);
+    await at("card-outside", "", [wide, [861, 600], small]);
+    await run(`Object.assign(agents[0], inside); fill(); $$("#side-close")[0].click(); $$(".row .name")[0].click()`);
     // The low windows, where the terminal has few rows: with the line of the subagents, and while the agent asks.
     const low = [[1280, 420], [900, 420], [861, 420], small];
     await run(`isFull(0, at(1, 9), "a-long-name-of-24-letters"); agents[0].subagentTotal = 1; agents[0].subagents = [{ id: "s", type: "Explore", description: "Find where it is saved", state: "running", lastAt: Date.now() }]; fill()`);

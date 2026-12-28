@@ -35,9 +35,10 @@ function fill(text) {
 }
 
 /** `session`: what runs in the terminal that is shown, or what is shown without one. `reason`: the words
- *  for a code. */
-export function drawCompose(session, name, t, reason) {
-  again = () => drawCompose(session, name, t, reason);
+ *  for a code. `drawCard`: draws the card of a full account, which lies on the note, and answers whether it is there.
+ *  It waits while the note `warns` of a message that was not sent. */
+export function drawCompose(session, name, t, reason, drawCard) {
+  again = () => drawCompose(session, name, t, reason, drawCard);
   for (const id of kept.keys()) if (!terminals.has(id)) kept.delete(id);
   const id = current.terminal;
   const lamp = session && lampOf(session);
@@ -65,11 +66,12 @@ export function drawCompose(session, name, t, reason) {
   const alert = closed === null ? Boolean(note) : lamp === "waiting" && id !== null;
   put($("say-note"), says);
   $("say").classList.toggle("alert", alert);
-  // The card of a full account lies on that.
+  // The card says itself that the agent asks something. That a message cannot be typed here has its place in the box.
   $("side-full-said").hidden = !alert || $("say").hidden;
   putCut($("side-full-said"), says);
-  box.placeholder = t("say.to", name);
-  box.setAttribute("aria-label", box.placeholder);
+  const covered = drawCard(closed === null && alert);
+  box.setAttribute("aria-label", t("say.to", name));
+  box.placeholder = covered && id === null && !current.starting ? says : t("say.to", name);
   changed();
 }
 

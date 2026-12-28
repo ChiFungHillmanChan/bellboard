@@ -12,10 +12,10 @@ export function put(node, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
-/** The same for a text that can be cut: in full under the pointer. */
-export function putCut(node, text) {
+/** The same for a text that can be cut, or that is short already: in full under the pointer. */
+export function putCut(node, text, full = text) {
   put(node, text);
-  if (node.title !== text) node.title = text;
+  if (node.title !== full) node.title = full;
 }
 
 export function button(cls, onClick) {

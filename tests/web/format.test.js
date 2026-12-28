@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { beginning, clock, daysAgo, duration, freshness, lampOf, matches, memory, menuOf, minutesOf, promptHas, recapOf, screenHas, shortPath, timeOf, timeOfDay, untilOf, withoutFolder } from "../../web/format.js";
+import { beginning, clock, daysAgo, duration, endOf, freshness, lampOf, matches, memory, menuOf, minutesOf, promptHas, recapOf, screenHas, shortPath, timeOf, timeOfDay, untilOf, withoutFolder } from "../../web/format.js";
 import { t as translate } from "../../web/i18n.js";
 
 test("lampOf follows the same rule as the counts in core/src/monitor.rs", () => {
@@ -34,6 +34,14 @@ test("shortPath shows the home folder as ~, on both systems", () => {
   assert.equal(shortPath("/Users/meg/shop", "/Users/me"), "/Users/meg/shop");
   assert.equal(shortPath("C:\\Users\\me\\shop", "C:\\Users\\me"), "~\\shop");
   assert.equal(shortPath("/srv/x", ""), "/srv/x");
+});
+test("endOf keeps the end of a folder, which tells it from the others", () => {
+  assert.equal(endOf("~/shop", 6), "~/shop");
+  assert.equal(endOf("~/shop", 5), "…/shop");
+  assert.equal(endOf("", 5), "");
+  assert.equal(endOf("~/工作/shop", 9), "…工作/shop");
+  assert.equal(endOf("~/工作/shop", 8), "…作/shop", "one that is as wide as two has no half");
+  assert.equal(endOf("~/😀/a", 4), "…😀/a", "and is never cut in two");
 });
 test("withoutFolder leaves paths relative to the session's own folder", () => {
   assert.equal(withoutFolder("Edit  /a/shop/src/cart.ts", "/a/shop"), "Edit  src/cart.ts");

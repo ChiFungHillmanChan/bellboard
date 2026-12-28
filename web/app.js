@@ -244,7 +244,9 @@ const canChange = (s) => s?.tool === "claude" && Boolean(s.sessionId) && !s.job;
 const onCard = (act) => (event) => {
   const s = find(side.current.key);
   const full = s && side.fullOf(s, state.accounts);
-  if (full && event.detail < 2 && isMeant(settleFull, event)) act(s, full, event);
+  if (!full || event.detail > 1 || !isMeant(settleFull, event)) return;
+  act(s, full, event);
+  if (handed) handed.until = performance.now() + 600; // the user has done that, and knows it once they have looked
 };
 /** The card goes. The same whether the user waits, or has only read that no other account has room. */
 $("side-full-wait").addEventListener("click", onCard((s, full, { detail }) => {
@@ -854,13 +856,15 @@ function render() {
   renderTabs();
   renderSubs(open);
   renderSideAccount(viewed);
-  const [has, card] = [document.activeElement, cardOf];
-  moved(settleFull, renderFull(open));
   $("side-phone").hidden = !open?.terminal || side.isPlain() || !can(open.tool, "phone") || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
-  drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason);
-  $("say-text").title = withKeys($("say-text").placeholder, "say");
-  if (card !== null && card === side.current.key && has?.closest("#side-full") && !has.offsetWidth) leaveButton();
+  drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason, (warns) => {
+    const [has, card] = [document.activeElement, cardOf];
+    moved(settleFull, renderFull(warns ? null : open));
+    if (card !== null && card === side.current.key && has?.closest("#side-full") && !has.offsetWidth) leaveButton();
+    return cardOf !== null;
+  });
+  $("say-text").title = withKeys($("say-text").getAttribute("aria-label"), "say");
   renderNew();
   if (state) drawEditor({ state, tools: state.tools, t, accountsOf, accountWords, chosenName, foldersBefore, inFull, scheduleReason, scheduleFailed, keepSchedule });
   if (state) drawRule(forAccounts());
@@ -870,10 +874,17 @@ function render() {
   for (const [place, id, before] of guarded) if (buttonsAt(id) !== before) hold(place);
 }
 
+/** Whether the page can draw this account. One that it cannot costs only itself: it is left out, and all else is drawn. */
+const isAccount = (a) => [a?.id, a?.tool, a?.name].every((text) => typeof text === "string") && Boolean(a.limits?.every?.(Boolean));
+
 let told = null; // the language that the menu bar and the notifications use
 function onState(next) {
+  const unread = state?.accountsUnread;
   state = next;
   state.rules ??= [];
+  state.accounts = (state.accounts ?? []).filter(isAccount);
+  // Now it is known with which account a conversation from before goes on. The list was made without that.
+  if (unread && !state.accountsUnread && past) readPast();
   side.hearFull(state.accounts);
   lang = pickLang(state.settings.lang, navigator.language);
   if (told !== lang) invoke("page_language", { zh: (told = lang) === "zh" });
@@ -958,7 +969,9 @@ function renderFull(s) {
  *  the next one would be typed. */
 function leaveButton() {
   const next = [$("side-full-wait"), $("say-text"), $("side-close")].find((node) => node.offsetWidth && !node.disabled);
-  next?.focus();
+  if (!next) return;
+  next.focus();
+  handed = { node: next, until: Infinity };
 }
 
 /** Claude Code can go on with a conversation with another account. The others have no way to. */
@@ -1106,9 +1119,9 @@ function renderNew() {
   const accounts = accountsOf(chosen);
   const rule = byHand ? null : ruleOf(chosen, $("folder").value.trim(), state.rules);
   if (!byHand) account = rule?.name ?? chosenName(chosen);
-  // The app has told of no rule then. Which account it is stands there, and that one is what the agent gets.
-  const unread = !byHand && state.accountsUnread && accounts.length > 1;
-  putCut($("account-why"), rule ? t("accounts.fromRule", shortPath(rule.folder, state.home)) : unread ? t("accounts.unreadRules") : "");
+  // The app has told of no rule then, and perhaps not of every account. The one that stands there is what the agent gets.
+  const unread = !byHand && state.accountsUnread;
+  putCut($("account-why"), rule ? t("accounts.fromRule", shortPath(rule.folder, state.home)) : unread ? t("accounts.unreadShort") : "");
   $("account-row").hidden = !can(chosen, "accounts") || !accounts.length;
   drawOptions($("account"), [...accounts.map((a) => [a.name, accountWords(a)]), [ANOTHER, t("accounts.add")]], account);
   $("account-name").hidden = account !== ANOTHER;
@@ -1327,6 +1340,25 @@ document.addEventListener("keydown", (event) => {
   }
 }, true);
 addEventListener("blur", () => { pressed = null; }); // one that is pressed in another app is not heard here, only its repeats
+// A button can go by itself in the moment in which somebody presses a key for it. What has the keys then (`leaveButton`)
+// would take that for its own: the box would send a half-typed message, and the panel would close. So the first Enter there
+// does nothing, however late it comes, as who has not looked does not know it. The next one counts, and so does any after
+// another sign that they know where they are.
+let handed = null; // what has the keys since, and until when Enter is not meant for it
+const presses = ({ key }) => key === "Enter" || key === " ";
+/** The space bar does something only on a button. In a text it is a letter. */
+const isStray = ({ target, key }) => target === handed?.node && performance.now() < handed.until && (key === "Enter" || target.matches("button"));
+const swallow = (event) => { event.preventDefault(); event.stopPropagation(); };
+document.addEventListener("keydown", (event) => {
+  if (presses(event)) return void (isStray(event) && swallow(event));
+  if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) handed = null;
+}, true);
+document.addEventListener("keyup", (event) => {
+  if (!presses(event) || !isStray(event)) return;
+  swallow(event);
+  handed.until = performance.now() + 600;
+}, true);
+for (const what of ["pointerdown", "input"]) document.addEventListener(what, () => { handed = null; }, true);
 document.addEventListener("keydown", (event) => {
   if (document.querySelector("dialog[open]")) return; // it comes first
   if (event.key === "Escape" && settingsOpen()) leaveSettings();
@@ -1371,6 +1403,7 @@ await listen("beat", ({ payload }) => {
   side.readTalk();
 });
 await listen("settings-asked", ({ payload }) => showSettings(payload));
+await listen("refused", ({ payload }) => { failure = reason(payload); renderAwake(); }); // what the icon's menu cannot say itself
 await listen("terminal-opened", ({ payload }) => { adopt(payload); showRun(payload); });
 await listen("terminal-behind", ({ payload }) => behind(payload));
 await listen("auto", ({ payload }) => hear(payload));

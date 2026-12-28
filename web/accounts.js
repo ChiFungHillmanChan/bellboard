@@ -4,7 +4,7 @@
 import { inList, keepPlace } from "./auto.js";
 import { $, button, createMeter, el, put, putCut, putMeter } from "./dom.js";
 import { createRuleOf, drawFolders, drawOptions } from "./form.js";
-import { shortPath, untilOf } from "./format.js";
+import { endOf, shortPath, untilOf } from "./format.js";
 import { addSection, parts, row } from "./settings.js";
 import { sync } from "./sync.js";
 
@@ -140,7 +140,9 @@ export function drawRule(next) {
   // A folder has one rule for each tool: a second one takes the place of the first.
   const [account, folder] = typed();
   const rule = account && folder ? ruleOf(account.tool, folder, ctx.state.rules) : null;
-  putCut($("rule-now"), rule ? ctx.t("accounts.ruleNow", ctx.accountName(rule), shortPath(rule.folder, ctx.state.home)) : "");
+  // The line has room for two rows at all times. In the smallest window they hold a name and so much of a folder.
+  const says = (most) => (rule ? ctx.t("accounts.ruleNow", ctx.accountName(rule), endOf(shortPath(rule.folder, ctx.state.home), most)) : "");
+  putCut($("rule-now"), says(72), says(Infinity));
   $("rule-save").disabled = saving;
 }
 const ruleOf = createRuleOf(() => drawRule(ctx));

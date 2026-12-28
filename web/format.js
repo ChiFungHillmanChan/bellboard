@@ -52,6 +52,18 @@ export function shortPath(path, home) {
   return inside(path, home) ? `~${path.slice(home.length)}` : path;
 }
 
+/** A folder where there is no room for all of a long one. Its end tells it from the others, so that is what stays: as much
+ *  as `most` letters take. A Chinese character is as wide as two. */
+export function endOf(path, most) {
+  const all = [...path];
+  let from = all.length;
+  for (let room = most; from > 0; from--) {
+    room -= all[from - 1] > "\u10ff" ? 2 : 1;
+    if (room < 0) return `…${all.slice(from).join("")}`;
+  }
+  return path;
+}
+
 /** "Edit /a/shop/src/x.ts" in a session that runs in /a/shop reads better as "Edit src/x.ts". */
 export function withoutFolder(text, folder) {
   if (folder.length < 2) return text;
