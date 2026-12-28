@@ -12,7 +12,9 @@ use crate::project::typed_folder;
 use crate::tools::{CLAUDE, CODEX};
 use crate::types::AccountInfo;
 use crate::usage::{Limit, Usage};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
@@ -40,7 +42,7 @@ struct Way {
 
 const WAYS: &[Way] = &[
     Way { tool: CLAUDE, variable: "CLAUDE_CONFIG_DIR", folder: ".claude", signs: &[".claude.json"] },
-    Way { tool: CODEX, variable: "CODEX_HOME", folder: ".codex", signs: &["sessions", "config.toml"] },
+    Way { tool: CODEX, variable: "CODEX_HOME", folder: ".codex", signs: &["sessions"] },
 ];
 
 fn way(tool: &str) -> Option<&'static Way> {
@@ -106,6 +108,7 @@ pub struct Rule {
     /// The whole path, as the user has written it.
     pub folder: String,
     /// Empty for the usual account.
+    #[serde(default)]
     pub name: String,
 }
 
@@ -148,8 +151,7 @@ fn whole(home: &Path, typed: &str) -> Option<PathBuf> {
     folder.is_absolute().then_some(whole)
 }
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 struct Saved {
     /// Accounts that were added here. The tool may not have written anything in their folder yet.
     added: Vec<String>,
@@ -162,6 +164,28 @@ struct Saved {
     rules: Vec<Rule>,
 }
 
+impl Saved {
+    /// What is in the file. What is not there means nothing, and one thing that this version cannot read is left out by
+    /// itself: it must not take all the others with it.
+    fn read(bytes: &[u8]) -> Self {
+        fn each<T: DeserializeOwned>(list: &Value) -> Vec<T> {
+            list.as_array().into_iter().flatten().filter_map(|one| T::deserialize(one).ok()).collect()
+        }
+        let v: Value = serde_json::from_slice(bytes).unwrap_or_default();
+        let chosen = v["chosen"].as_object().into_iter().flatten().filter_map(|(tool, name)| Some((tool.clone(), name.as_str()?.into())));
+        Saved { added: each(&v["added"]), chosen: chosen.collect(), moved: each(&v["moved"]), rules: each(&v["rules"]) }
+    }
+
+    fn goes_on(&mut self, conversation: &str, account: Option<&str>) {
+        self.moved.retain(|(id, _)| id != conversation);
+        if let Some(name) = account {
+            self.moved.push((conversation.into(), name.into()));
+            let many = self.moved.len().saturating_sub(MOST_MOVED);
+            self.moved.drain(..many);
+        }
+    }
+}
+
 /// Which accounts there are, and which one a new agent gets. Whoever asks for that waits for no disk: `Folders`
 /// looks at it, on its own.
 pub struct Accounts {
@@ -170,6 +194,10 @@ pub struct Accounts {
     /// What the user's own settings say about the folder of each tool.
     told: HashMap<&'static str, Told>,
     saved: Saved,
+    /// What the file has is in `saved`. Until then it is not written, as that would take away what is in it.
+    known: bool,
+    /// The conversations that went on until then: see `moved`.
+    unwritten: Vec<(String, Option<String>)>,
 }
 
 /// Where the folders of the accounts are looked for: a copy, for the one who looks. Their disk can take its time.
@@ -188,9 +216,53 @@ enum Told {
 }
 
 impl Accounts {
+    /// A missing or damaged file is an empty one, and stays as it is until something changes.
     pub fn open(file: PathBuf, home: &Path) -> Self {
-        let saved = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Accounts { file, home: home.into(), told: HashMap::new(), saved }
+        let mut all = Accounts { file, home: home.into(), told: HashMap::new(), saved: Saved::default(), known: false, unwritten: vec![] };
+        all.look_again();
+        all
+    }
+
+    /// Reads the file when it could not be read before: no rule of the user may stay away for good because another program
+    /// held the file for a moment. Does nothing when what is in it is known.
+    pub fn look_again(&mut self) {
+        if self.known {
+            return;
+        }
+        let Ok(bytes) = file::read(&self.file) else { return };
+        (self.saved, self.known) = (Saved::read(&bytes), true);
+        if !self.unwritten.is_empty() {
+            for (conversation, account) in std::mem::take(&mut self.unwritten) {
+                self.saved.goes_on(&conversation, account.as_deref());
+            }
+            let _ = self.write(&self.saved);
+        }
+    }
+
+    /// Whether it is known what the user has added, chosen and ruled. If not, nobody can say which account a folder has,
+    /// and nothing of it can be changed.
+    pub fn is_known(&self) -> bool {
+        self.known
+    }
+
+    /// The new state, or the old one when it cannot be written: what comes back with the next start of the app must not be
+    /// something else than the user has seen.
+    fn change(&mut self, change: impl FnOnce(&mut Saved)) -> Result<(), &'static str> {
+        self.look_again();
+        if !self.known {
+            return Err("accountsUnread");
+        }
+        let mut saved = self.saved.clone();
+        change(&mut saved);
+        if saved != self.saved {
+            self.write(&saved).map_err(|_| "failed")?;
+            self.saved = saved;
+        }
+        Ok(())
+    }
+
+    fn write(&self, saved: &Saved) -> io::Result<()> {
+        file::write(&self.file, &serde_json::to_vec(saved)?)
     }
 
     /// The folder that the user's own settings name for a tool. What this app itself was started
@@ -239,17 +311,20 @@ impl Accounts {
     /// `list`: the accounts that there are.
     pub fn choose(&mut self, list: &[Account], tool: &str, name: &str) -> Result<(), &'static str> {
         let account = list.iter().find(|a| a.tool == tool && a.name == name).ok_or("noAccount")?;
-        self.saved.chosen.insert(account.tool.into(), account.name.clone());
-        self.save().map_err(|_| "failed")
+        self.change(|saved| drop(saved.chosen.insert(account.tool.into(), account.name.clone())))
     }
 
-    /// This one was made with `Folders::make`. It is a new one, so what was said about an account of its name before
-    /// does not count for it.
+    /// This one was made with `Folders::make`. It is a new one and can be somebody else's, so what was said about an account
+    /// of its name before does not count for it: no rule, no choice and no conversation that went on with that one.
     pub fn added(&mut self, account: &Account) -> Result<(), &'static str> {
-        self.saved.added.retain(|id| *id != account.id());
-        self.saved.added.push(account.id());
-        self.saved.rules.retain(|rule| !rule.is_for(account.tool, &account.name));
-        self.save().map_err(|_| "failed")
+        self.change(|saved| {
+            saved.added.retain(|id| *id != account.id());
+            saved.added.push(account.id());
+            saved.rules.retain(|rule| !rule.is_for(account.tool, &account.name));
+            saved.chosen.retain(|tool, name| tool != account.tool || *name != account.name);
+            // Only those of Claude Code can go on with another account.
+            saved.moved.retain(|(_, name)| account.tool != CLAUDE || *name != account.name);
+        })
     }
 
     /// All of them, also one whose folder or whose account is not there now.
@@ -265,16 +340,14 @@ impl Accounts {
         if name.is_some_and(|name| !name.is_empty() && !good(name)) {
             return Err("noAccount");
         }
-        let (rules, parts) = (&mut self.saved.rules, Names::HERE.parts(&folder));
-        let before = rules.len();
-        rules.retain(|rule| rule.tool != tool || Names::HERE.parts(&rule.folder) != parts);
-        if let Some(name) = name {
-            rules.push(Rule { tool: tool.into(), folder, name: name.into() });
-            rules.sort_by(|a, b| (&a.tool, &a.folder).cmp(&(&b.tool, &b.folder)));
-        } else if rules.len() == before {
-            return Ok(());
-        }
-        self.save().map_err(|_| "failed")
+        let parts = Names::HERE.parts(&folder);
+        self.change(|saved| {
+            saved.rules.retain(|rule| rule.tool != tool || Names::HERE.parts(&rule.folder) != parts);
+            if let Some(name) = name {
+                saved.rules.push(Rule { tool: tool.into(), folder, name: name.into() });
+                saved.rules.sort_by(|a, b| (&a.tool, &a.folder).cmp(&(&b.tool, &b.folder)));
+            }
+        })
     }
 
     /// The rule that counts in this folder: the longest one that holds it. One whose account is not among these does not
@@ -292,28 +365,22 @@ impl Accounts {
     }
 
     /// The user went on with a conversation. `account`: another one than where it is kept, or
-    /// nothing when it is there again.
+    /// nothing when it is there again. That is so whether it can be written or not: then it is known until the app ends.
     pub fn moved(&mut self, conversation: &str, account: Option<&str>) {
-        let before = self.saved.moved.len();
-        self.saved.moved.retain(|(id, _)| id != conversation);
-        if let Some(name) = account {
-            self.saved.moved.push((conversation.into(), name.into()));
-            let many = self.saved.moved.len().saturating_sub(MOST_MOVED);
-            self.saved.moved.drain(..many);
-        } else if self.saved.moved.len() == before {
-            return;
+        self.look_again();
+        let before = self.saved.moved.clone();
+        self.saved.goes_on(conversation, account);
+        if !self.known {
+            self.unwritten.push((conversation.into(), account.map(String::from)));
+        } else if self.saved.moved != before {
+            let _ = self.write(&self.saved);
         }
-        let _ = self.save(); // it still holds until the app ends
     }
 
     /// The account that this conversation was moved to, if it is still there.
     pub fn moved_to<'a>(&self, list: &'a [Account], tool: &str, conversation: &str) -> Option<&'a Account> {
         let (_, name) = self.saved.moved.iter().find(|(id, _)| id == conversation)?;
         list.iter().find(|a| a.tool == tool && a.name == *name)
-    }
-
-    fn save(&self) -> io::Result<()> {
-        file::write(&self.file, &serde_json::to_vec(&self.saved)?)
     }
 }
 
@@ -382,8 +449,9 @@ fn is_ahead(limit: &Limit, now: i64) -> Option<bool> {
 }
 
 /// Nothing while there is room. Otherwise when the account is free again, in seconds, if that is known. `now` is in
-/// milliseconds. One limit that is full is enough. But some plans have limits of their own for some models, and such an
-/// account is full when no kind of model has room.
+/// milliseconds. One limit that is full is enough where it counts for every model, whatever one of a single kind says
+/// beside it. A plan that has only limits for some kinds of models is full when no kind has room. `usage` has to have
+/// the limits that have started again too: a kind of which nothing is left would not be seen to have room.
 pub fn full_until(usage: &Usage, now: i64) -> Option<Option<i64>> {
     let holds = usage.at.is_some_and(|at| now - at <= READING_HOLDS);
     // When this kind has room again. The largest number: nobody knows.
@@ -392,7 +460,7 @@ pub fn full_until(usage: &Usage, now: i64) -> Option<Option<i64>> {
         full.map(|l| l.resets_at.unwrap_or(i64::MAX)).max()
     };
     let kinds: BTreeSet<&str> = usage.limits.iter().map(|l| l.models.as_str()).collect();
-    let first = kinds.into_iter().map(until).collect::<Option<Vec<_>>>()?.into_iter().min()?;
+    let first = if kinds.contains("") { until("")? } else { kinds.into_iter().map(until).collect::<Option<Vec<_>>>()?.into_iter().min()? };
     Some((first != i64::MAX).then_some(first))
 }
 
@@ -405,7 +473,7 @@ pub fn roomiest<'a>(infos: &'a [AccountInfo], tool: &str, not: &str, now: i64) -
 }
 
 /// Says of each of them whether it is full, and which other one the user could go on with. Once their limits are the
-/// newest that are known.
+/// newest that are known, and before those that have started again are taken away: see `full_until`.
 pub fn see_limits(infos: &mut [AccountInfo], now: i64) {
     let next: Vec<_> = infos.iter().map(|i| roomiest(infos, i.tool, &i.name, now).map(|other| other.name.clone())).collect();
     for (info, next) in infos.iter_mut().zip(next) {
@@ -437,14 +505,14 @@ mod tests {
     fn finds_the_folders_that_a_tool_has_used() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(ids(&there(&dir)), ["claude", "codex"], "the usual ones are always there");
-        for file in [".claude-work/.claude.json", ".claude-mem/settings.json", ".codex-lab/sessions/a", ".codex-new/config.toml", ".codex-out/auth.json", ".claude-a b/.claude.json"] {
+        for file in [".claude-work/.claude.json", ".claude-mem/settings.json", ".codex-lab/sessions/a", ".codex-dotfiles/config.toml", ".codex-out/auth.json",".claude-a b/.claude.json"] {
             let path = dir.path().join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "{}").unwrap();
         }
         fs::write(dir.path().join(".claude-file"), "").unwrap();
         let accounts = there(&dir);
-        assert_eq!(ids(&accounts), ["claude", "claude@work", "codex", "codex@lab", "codex@new"], "a folder of some other program is not an account, and nobody looks for a sign-in");
+        assert_eq!(ids(&accounts), ["claude", "claude@work", "codex", "codex@lab"], "a folder of some other program is not an account, and nobody looks for a sign-in");
         let all = accounts.list();
         assert_eq!(all[0].variable(), Some(("CLAUDE_CONFIG_DIR", None)), "a start-up file of the shell must not lead to another account");
         assert_eq!(all[1].variable(), Some(("CLAUDE_CONFIG_DIR", Some(dir.path().join(".claude-work").as_path()))));
@@ -642,6 +710,131 @@ mod tests {
         assert_eq!(there(&dir).rules(), [all[0].clone()]);
     }
 
+    /// Somebody can have the folder of an account taken away, and make one of that name later. It may be for someone else.
+    #[test]
+    fn an_account_that_is_made_anew_has_nothing_of_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut accounts = with_two(&dir);
+        let list = accounts.list();
+        for tool in [CLAUDE, CODEX] {
+            accounts.choose(&list, tool, "work").unwrap();
+            accounts.rule(tool, "~/w", Some("work")).unwrap();
+        }
+        accounts.moved("a", Some("work"));
+        accounts.moved("b", Some("home"));
+        let has = |accounts: &Accounts| {
+            let chosen = |tool: &str| accounts.chosen(&list, tool).unwrap().id();
+            let moved = |id: &str| accounts.moved_to(&list, CLAUDE, id).map(Account::id);
+            (chosen(CLAUDE), chosen(CODEX), accounts.rules().len(), moved("a"), moved("b"))
+        };
+        let id = |id: &str| Some(id.to_string());
+        fs::remove_dir(dir.path().join(".codex-work")).unwrap();
+        add(&mut accounts, CODEX, "work").unwrap();
+        assert_eq!(has(&accounts), ("claude@work".into(), "codex".into(), 1, id("claude@work"), id("claude@home")), "only what was said of that one goes");
+        fs::remove_dir(dir.path().join(".claude-work")).unwrap();
+        add(&mut accounts, CLAUDE, "work").unwrap();
+        assert_eq!(has(&accounts), ("claude".into(), "codex".into(), 0, None, id("claude@home")));
+        assert_eq!(has(&there(&dir)), has(&accounts), "in the file too");
+    }
+
+    /// The draft cannot be written here, as when the disk is full, or when another program holds the file for a moment.
+    #[test]
+    fn what_cannot_be_written_has_not_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut accounts = with_two(&dir);
+        let list = accounts.list();
+        accounts.rule(CLAUDE, "~/w", Some("work")).unwrap();
+        accounts.choose(&list, CLAUDE, "work").unwrap();
+        let has = |accounts: &Accounts| (accounts.rules(), accounts.chosen(&list, CLAUDE).map(Account::id), accounts.folders().added);
+        let before = has(&accounts);
+        fs::create_dir(dir.path().join("data/accounts.json.new")).unwrap();
+        for name in ["home", ""] {
+            assert_eq!(accounts.rule(CLAUDE, "~/w", Some(name)), Err("failed"));
+        }
+        assert_eq!(accounts.rule(CLAUDE, "~/x", Some("home")), Err("failed"));
+        assert_eq!(accounts.rule(CLAUDE, "~/w", None), Err("failed"), "it would be back after a new start");
+        assert_eq!(accounts.choose(&list, CLAUDE, "home"), Err("failed"));
+        assert_eq!(add(&mut accounts, CODEX, "lab"), Err("failed"));
+        assert_eq!(has(&accounts), before);
+        assert_eq!(has(&there(&dir)), before, "and that is what the next start has");
+        // A conversation goes on with another account whether that can be written or not. Then it is known until the app ends.
+        accounts.moved("a", Some("work"));
+        assert_eq!(accounts.moved_to(&list, CLAUDE, "a").map(Account::id).as_deref(), Some("claude@work"));
+    }
+
+    /// Another program can hold it for a moment, and nothing that is in it must be lost for that.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_now_is_not_an_empty_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data/accounts.json");
+        let mut before = with_two(&dir);
+        let list = before.list();
+        before.rule(CLAUDE, "~/w", Some("work")).unwrap();
+        before.choose(&list, CLAUDE, "work").unwrap();
+        before.moved("a", Some("work"));
+        before.moved("b", Some("work"));
+        let written = fs::read_to_string(&path).unwrap();
+        let readable = |yes: bool| fs::set_permissions(&path, fs::Permissions::from_mode(if yes { 0o600 } else { 0 })).unwrap();
+
+        readable(false);
+        let mut accounts = there(&dir);
+        let unread = Err("accountsUnread");
+        assert_eq!((accounts.rule(CLAUDE, "~/x", Some("home")), accounts.rule(CLAUDE, "~/w", None), accounts.choose(&list, CLAUDE, "home")), (unread, unread, unread), "nobody can say what would be lost");
+        assert_eq!(add(&mut accounts, CODEX, "lab"), Err("accountsUnread"));
+        // What the user does with a conversation meanwhile is so.
+        accounts.moved("b", None);
+        accounts.moved("c", Some("home"));
+        let moved = |accounts: &Accounts| ["a", "b", "c"].map(|id| accounts.moved_to(&list, CLAUDE, id).map(|a| a.name.clone()));
+        assert_eq!(moved(&accounts), [None, None, Some("home".into())]);
+        readable(true);
+        assert_eq!(fs::read_to_string(&path).unwrap(), written, "nothing is written over what nobody could read");
+
+        accounts.rule(CLAUDE, "~/x", Some("home")).unwrap();
+        for accounts in [&accounts, &there(&dir)] {
+            assert_eq!((accounts.rules().len(), accounts.chosen(&list, CLAUDE).map(Account::id).as_deref(), accounts.folders().added.len()), (2, Some("claude@work"), 3));
+            assert_eq!(moved(accounts), [Some("work".into()), None, Some("home".into())]);
+        }
+    }
+
+    /// As a newer version writes it, or a hand that has made a mistake.
+    #[test]
+    fn what_nobody_can_read_is_left_out_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["work", "home"] {
+            fs::create_dir(dir.path().join(format!(".claude-{name}"))).unwrap();
+        }
+        let file = dir.path().join("data/accounts.json");
+        fs::create_dir(file.parent().unwrap()).unwrap();
+        let of = |folder: &str, name: &str| serde_json::json!({ "tool": CLAUDE, "folder": folder, "name": name });
+        let mut later = of("/w/later", "work");
+        later["only"] = serde_json::json!(["a"]);
+        let saved = serde_json::json!({
+            "added": ["claude@work", 7, "claude@home"], "chosen": { "claude": "work", "codex": ["work"] }, "moved": [["a", "home"], ["b"], "c"],
+            "rules": [of("/w/a", "work"), { "tool": CLAUDE, "folder": "/w/usual" }, 7, { "tool": CLAUDE, "name": "work" }, { "tool": CLAUDE, "folder": "/w/b", "name": ["work"] }, later],
+        });
+        fs::write(&file, saved.to_string()).unwrap();
+        let accounts = there(&dir);
+        let list = accounts.list();
+        assert_eq!(ids(&accounts), ["claude", "claude@home", "claude@work", "codex"]);
+        assert_eq!(accounts.chosen(&list, CLAUDE).map(Account::id).as_deref(), Some("claude@work"));
+        assert_eq!(accounts.moved_to(&list, CLAUDE, "a").map(Account::id).as_deref(), Some("claude@home"));
+        let rules: Vec<_> = accounts.rules().into_iter().map(|rule| (rule.folder, rule.name)).collect();
+        assert_eq!(rules, [("/w/a", "work"), ("/w/usual", ""), ("/w/later", "work")].map(|(folder, name)| (folder.to_string(), name.to_string())), "a rule without a name is for the usual account, and one without a folder is none");
+
+        // A damaged one is empty, and stays as it is until something changes.
+        for damaged in ["{half", "", "[1]", "null"] {
+            fs::write(&file, damaged).unwrap();
+            let mut accounts = there(&dir);
+            assert_eq!((accounts.rules(), accounts.folders().added), (vec![], vec![]), "{damaged:?}");
+            accounts.rule(CLAUDE, "~/w", None).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
+            accounts.rule(CLAUDE, "~/w", Some("work")).unwrap();
+            assert_eq!(there(&dir).rules().len(), 1, "{damaged:?}");
+        }
+    }
+
     #[test]
     fn the_file_of_0_3_has_no_rules_and_loses_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -694,6 +887,11 @@ mod tests {
         // A plan with limits of their own for some models goes on with the others.
         assert_eq!(full(0, &[limit("a", 100.0, Some(LATER)), limit("b", 5.0, Some(LATER))]), None);
         assert_eq!(full(0, &[limit("a", 100.0, Some(LATER)), limit("b", 100.0, Some(LATER + 9))]), Some(Some(LATER)), "until there is room for one of them");
+        assert_eq!(full(0, &[limit("a", 100.0, Some(LATER)), limit("b", 100.0, Some(BEFORE))]), None, "that one has room again");
+        // One for all of them decides alone.
+        assert_eq!(full(0, &[limit("", 100.0, Some(LATER)), limit("a", 5.0, Some(LATER))]), Some(Some(LATER)));
+        assert_eq!(full(0, &[limit("", 100.0, Some(LATER)), limit("a", 100.0, Some(LATER + 9))]), Some(Some(LATER)), "then the other models have room");
+        assert_eq!(full(0, &[limit("", 5.0, Some(LATER)), limit("a", 100.0, Some(LATER))]), None);
     }
 
     #[test]
