@@ -505,7 +505,7 @@ mod tests {
     fn finds_the_folders_that_a_tool_has_used() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(ids(&there(&dir)), ["claude", "codex"], "the usual ones are always there");
-        for file in [".claude-work/.claude.json", ".claude-mem/settings.json", ".codex-lab/sessions/a", ".codex-dotfiles/config.toml", ".codex-out/auth.json",".claude-a b/.claude.json"] {
+        for file in [".claude-work/.claude.json", ".claude-mem/settings.json", ".codex-lab/sessions/a", ".codex-dotfiles/config.toml", ".codex-out/auth.json", ".claude-a b/.claude.json"] {
             let path = dir.path().join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "{}").unwrap();
