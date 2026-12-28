@@ -1,6 +1,6 @@
 //! Which processes are alive, which of them are agents, and what this app itself costs.
 
-use crate::tools::{by_program, is_runtime, stem, which_tool, Tool, CLAUDE};
+use crate::tools::{by_id, by_program, is_runtime, serves_codex_app, stem, which_tool, Tool, CLAUDE, CODEX};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -32,6 +32,8 @@ pub struct AgentProcess {
     pub pids: Vec<u32>,
     /// It was asked to go on with an earlier session.
     pub resumed: bool,
+    /// It is no agent itself: the conversations of the desktop app run in it.
+    pub serves: bool,
 }
 
 const RESUME: &[&str] = &["resume", "--resume", "-r", "--continue", "-c", "--conversation"];
@@ -118,7 +120,14 @@ impl AgentScanner {
             let Some(p) = system.process(*pid) else { continue };
             let cwd = p.cwd().map(|d| tidy(&d.to_string_lossy())).unwrap_or_default();
             let resumed = args_of(p).iter().any(|a| RESUME.contains(&a.as_str()));
-            found.push(AgentProcess { tool, pid: pid.as_u32(), cwd, started_at: p.start_time() as i64 * 1000, pids: vec![pid.as_u32()], resumed });
+            found.push(AgentProcess { tool, pid: pid.as_u32(), cwd, started_at: p.start_time() as i64 * 1000, pids: vec![pid.as_u32()], resumed, serves: false });
+        }
+        // Only where the system says which conversations it has open: see `open_files`.
+        for pid in maybe.iter().filter(|_| cfg!(target_os = "macos")) {
+            let (Some(p), Some(tool)) = (system.process(*pid), by_id(CODEX)) else { continue };
+            if serves_codex_app(&name(p), &args_of(p)) {
+                found.push(AgentProcess { tool, pid: pid.as_u32(), cwd: String::new(), started_at: p.start_time() as i64 * 1000, pids: vec![pid.as_u32()], resumed: false, serves: true });
+            }
         }
         for (top, pid) in below {
             if let Some(agent) = found.iter_mut().find(|p| p.pid == top) {
@@ -367,7 +376,7 @@ mod tests {
 
     #[test]
     fn looks_less_often_while_nothing_happens() {
-        let agent = |pids: &[u32]| AgentProcess { tool: &crate::tools::TOOLS[1], pid: std::process::id(), cwd: "/w".into(), started_at: 1, pids: pids.into(), resumed: false };
+        let agent = |pids: &[u32]| AgentProcess { tool: &crate::tools::TOOLS[1], pid: std::process::id(), cwd: "/w".into(), started_at: 1, pids: pids.into(), resumed: false, serves: false };
         let (mut scanner, start, mut looks) = (AgentScanner::default(), Instant::now(), vec![]);
         for second in 0..70 {
             // One asks for a refresh after 30 seconds, and after 50 something else is found.

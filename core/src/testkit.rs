@@ -98,7 +98,7 @@ pub fn usual(tool: &'static str) -> crate::accounts::Account {
 
 /// An agent with nothing special about it, in no folder.
 pub fn process(tool: &'static crate::tools::Tool, pid: u32, started_at: i64) -> crate::procs::AgentProcess {
-    crate::procs::AgentProcess { tool, pid, cwd: String::new(), started_at, pids: vec![pid], resumed: false }
+    crate::procs::AgentProcess { tool, pid, cwd: String::new(), started_at, pids: vec![pid], resumed: false, serves: false }
 }
 
 /// A Claude Code session on the board, with nothing known about it.

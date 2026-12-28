@@ -165,6 +165,7 @@ pub struct Session {
     pub session_id: Option<String>,
     pub name: String,
     pub cwd: String,
+    /// "interactive", "background" or `DESKTOP`.
     pub kind: String,
     pub status: Status,
     pub waiting_for: Option<String>,
@@ -193,6 +194,10 @@ pub struct Session {
     #[serde(skip)]
     pub record: Option<PathBuf>,
 }
+
+/// The `kind` of a conversation in the maker's own desktop app. It can be read here, and nothing else: this app does not
+/// stop it, type to it or go on with it.
+pub const DESKTOP: &str = "desktop";
 
 impl Session {
     pub fn lamp(&self) -> Lamp {

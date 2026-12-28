@@ -183,6 +183,12 @@ pub fn which_tool(name: &str, args: &[String]) -> Option<&'static Tool> {
     (!other).then_some(tool)
 }
 
+/// Whether this is the helper of Codex that works for an app with windows of its own. The conversations of that app run in
+/// it, many in one program, so it is no agent on the board itself.
+pub fn serves_codex_app(name: &str, args: &[String]) -> bool {
+    by_program(name).is_some_and(|t| t.id == CODEX) && args.iter().skip(1).any(|a| a == "app-server")
+}
+
 /// What starts this shell as a login shell that somebody types in, so that it reads all of the user's settings.
 /// `tcsh` and `csh` know `-l` only when it stands alone. They ask for a line by themselves in a terminal.
 fn as_login(shell: &Path) -> &'static str {
@@ -274,6 +280,8 @@ mod tests {
     #[test]
     fn ignores_helpers_desktop_apps_and_other_programs() {
         assert_eq!(which("codex", "codex|app-server"), None);
+        let serves = |line: &str| serves_codex_app("codex", &line.split('|').map(String::from).collect::<Vec<_>>());
+        assert!(serves("codex|-c|a=b|app-server|--analytics") && !serves("codex|app") && !serves("codex"));
         assert_eq!(which("node", "node|/x/bin/codex|mcp-server"), None);
         assert_eq!(which("codex", "codex|--version"), None);
         assert_eq!(which("Codex", "/Applications/Codex.app/Contents/MacOS/Codex"), None);

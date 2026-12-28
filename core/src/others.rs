@@ -107,7 +107,8 @@ impl OtherTools {
         OtherTools { scan, accounts, codex: CodexReader::default(), terminals: vec![], known: HashMap::new(), antigravity: AntigravityReader::new(antigravity_dir.into()) }
     }
 
-    fn describe_codex(&mut self, mut agents: Vec<(&AgentProcess, &mut Session)>, now: i64) {
+    /// Fills in the rows of Codex, and gives those of the desktop app: `servers` are its helpers.
+    fn describe_codex(&mut self, mut agents: Vec<(&AgentProcess, &mut Session)>, servers: &[&AgentProcess], now: i64) -> Vec<Session> {
         let accounts: Vec<Account> = self.accounts.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|a| a.tool == CODEX).cloned().collect();
         self.codex.look_in(&accounts);
         self.known.retain(|pid, _| agents.iter().any(|(p, _)| p.pid == *pid));
@@ -120,7 +121,7 @@ impl OtherTools {
             });
         }
         let known = self.known.iter().filter_map(|(pid, name)| Some((*pid, name.clone()?))).collect();
-        self.codex.describe(&mut agents, &known, now);
+        self.codex.describe(&mut agents, servers, &known, now)
     }
 }
 
@@ -164,17 +165,19 @@ impl AgentAdapter for OtherTools {
 
     fn list_sessions(&mut self, now: i64) -> Vec<Session> {
         let processes = (self.scan)();
-        let mut sessions: Vec<Session> = processes.iter().map(row).collect();
+        let (servers, processes): (Vec<_>, Vec<_>) = processes.iter().partition(|p| p.serves);
+        let mut sessions: Vec<Session> = processes.iter().map(|p| row(p)).collect();
         let (mut codex, mut antigravity) = (vec![], vec![]);
-        for pair in processes.iter().zip(sessions.iter_mut()) {
+        for pair in processes.iter().copied().zip(sessions.iter_mut()) {
             match pair.0.tool.id {
                 CODEX => codex.push(pair),
                 ANTIGRAVITY => antigravity.push(pair),
                 _ => {}
             }
         }
-        self.describe_codex(codex, now);
+        let desktop = self.describe_codex(codex, &servers, now);
         self.antigravity.describe(&mut antigravity);
+        sessions.extend(desktop);
         sessions
     }
 
