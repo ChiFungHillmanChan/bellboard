@@ -120,6 +120,8 @@ impl AgentScanner {
             let resumed = args_of(p).iter().any(|a| RESUME.contains(&a.as_str()));
             found.push(AgentProcess { tool, pid: pid.as_u32(), cwd, started_at: p.start_time() as i64 * 1000, pids: vec![pid.as_u32()], resumed });
         }
+        // They come in another order each time, and `scan` compares.
+        below.sort_unstable();
         for (top, pid) in below {
             if let Some(agent) = found.iter_mut().find(|p| p.pid == top) {
                 agent.pids.push(pid);
@@ -571,6 +573,22 @@ mod tests {
         }
         assert!(tree_mb(std::process::id()) > 0);
         assert_eq!(tree_mb(99_999_999), 0);
+    }
+
+    /// An agent with several processes of its tool below it is the same at every look. If not, the pace never gets slower.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_below_an_agent_is_in_the_same_order_at_every_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().canonicalize().unwrap().join("crush");
+        std::fs::write(&program, "#!/bin/sh\n[ -n \"$1\" ] || for name in a b c d; do /bin/sh \"$0\" $name & done\nsleep 30; true\n").unwrap();
+        let agent = StandIn::new("/bin/sh", &[program.to_str().unwrap()]);
+        let pids = || AgentScanner::look().into_iter().find(|p| p.pid == agent.pid()).map(|p| p.pids).unwrap_or_default();
+        soon("all of them are there", || pids().len() == 5);
+        for _ in 0..5 {
+            let pids = pids();
+            assert!(pids[0] == agent.pid() && pids[1..].is_sorted(), "{pids:?} of {}", agent.pid());
+        }
     }
 
     /// A real process with an agent's name, in a real folder.
