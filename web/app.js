@@ -91,13 +91,14 @@ $("clear").addEventListener("click", () => {
 });
 
 // ---- what can be done with a session
-let trouble = null; // { key, text }: shown in the open view, or at the top; "settings" above Settings, and only there. `boxed`: it is said below `terminal` too. `byMenu`: it is about the icon's menu
+let trouble = null; // { key, text }: shown in the open view, or at the top; "settings" above Settings, and only there. `boxed`: it is said below `terminal` too. `byMenu`: it is about the icon's menu. `seen`: it has stood in the open view
 let past = null; // conversations from before, once they have been asked for
 const find = (key) => sessions().find((s) => s.key === key) ?? past?.find((s) => s.key === key);
 /** What can be done with a tool: "full", "phone" or "accounts" (`ToolInfo` in core/src/types.rs). */
 const can = (id, what) => Boolean(state?.tools.find((tool) => tool.id === id)?.[what]);
-function fail(key, error) {
-  trouble = { key, text: reason(error) };
+/** Something did not work with this one. Whoever looks at another one by now is told which it was. */
+function fail(s, error) {
+  trouble = { key: s.key, text: s.key === side.current.key ? reason(error) : t("named", nameOf(s), reason(error)) };
   render();
 }
 
@@ -111,7 +112,7 @@ async function stop(s) {
   trouble = null;
   // The app never refuses to close a shell, and it may have ended before the answer comes.
   if (shell && terminals.has(s.terminal)) terminals.get(s.terminal).closing = true;
-  await end({ key: s.key, remove: stalled, window: answer.checked }, (error) => fail(s.key, error));
+  await end({ key: s.key, remove: stalled, window: answer.checked }, (error) => fail(s, error));
 }
 
 /** Ends an agent, one that does not end by itself only after another yes. Answers whether it was ended. */
@@ -166,8 +167,9 @@ async function bringHere({ key }, account = null) {
   // A background session has no window of its own, and one from before has ended already.
   const here = !s.job && !s.past && { title: t("confirm.hereH", nameOf(s)), text: t("confirm.here"), yes: t("continueHere") };
   if ((other || here) && !(await confirmed(other || here))) return;
-  s = find(key);
-  if (!s) return fail(key, "gone");
+  const now = find(key);
+  if (!now) return fail(s, "gone");
+  s = now;
   if (isHere()) return openSide(s);
   moving.add(key);
   trouble = null;
@@ -184,7 +186,7 @@ async function bringHere({ key }, account = null) {
     // What is here was too old. The right account comes with the words that ask for another click.
     if (error === "otherAccount") await readPast();
     if (waiting()) side.current.starting = null;
-    fail(key, error);
+    fail(s, error);
   }
   moving.delete(key);
   render();
@@ -192,7 +194,7 @@ async function bringHere({ key }, account = null) {
 
 function showWindow(s) {
   trouble = null;
-  invoke("show", { key: s.key }).catch((error) => fail(s.key, error));
+  invoke("show", { key: s.key }).catch((error) => fail(s, error));
 }
 
 function openSide(s) {
@@ -232,9 +234,9 @@ $("side-phone").addEventListener("click", once(async () => {
     });
     if (sure) return await step("enter");
     await step("undo");
-    fail(s.key, "notAlone");
+    fail(s, "notAlone");
   } catch (error) {
-    fail(s.key, error);
+    fail(s, error);
   }
 }));
 $("side-stop").addEventListener("click", once(() => {
@@ -358,9 +360,9 @@ async function reply(s, seen, command, args) {
   if (!seen()) {
     sent.delete(id);
     openSide(s);
-    return fail(s.key, "notSeen");
+    return fail(s, "notSeen");
   }
-  await invoke(command, { key: s.key, ...args }).catch((error) => { sent.delete(id); fail(s.key, error); });
+  await invoke(command, { key: s.key, ...args }).catch((error) => { sent.delete(id); fail(s, error); });
 }
 
 const answer = (s, choice) => reply(s, () => onScreen(s.terminal, s.ask.shown), "answer", { ask: s.ask.id, choice });
@@ -813,6 +815,9 @@ function render() {
 
   const source = state?.source;
   if ((trouble?.boxed && (trouble.key === side.current.key || trouble.terminal === side.current.terminal)) || (trouble?.key === "settings" && !settingsOpen())) trouble = null;
+  // What has stood in the panel was about the conversation there. Beside another one it would seem to be about that.
+  if (trouble && trouble.key === side.current.key) trouble.seen = true;
+  else if (trouble?.seen) trouble = null;
   const notice = failure ?? (trouble && trouble.key !== side.current.key ? trouble.text : null) ?? (source === "none" ? [t("sourceNone"), state.lastError].filter(Boolean).join(" ") : source === "cli" ? t("sourceCli") : "");
   $("notice").hidden = !notice;
   put($("notice"), notice);
@@ -912,7 +917,7 @@ function onState(next) {
     // What was refused for that reason can be done now, so nothing asks the user to wait any more.
     const old = reason("accountsUnread");
     if (failure === old) failure = null;
-    if (trouble?.text === old) trouble = null;
+    if (trouble?.text.endsWith(old)) trouble = null; // a name can stand before it
   }
   side.hearFull(state.accounts);
   lang = pickLang(state.settings.lang, navigator.language);

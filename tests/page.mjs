@@ -1418,6 +1418,43 @@ try {
     assert.deepEqual((await called("stop")).map(({ key, force }) => [key, force]), [["claude:A", false]], "and nobody was forced to end");
   });
 
+  /** What was refused, at the top of the window and in the panel. */
+  const refusals = () => run(`const words = (what) => ($$(what)[0].checkVisibility() ? $$(what)[0].textContent : ""); return [words("#notice"), words("#side-error")]`);
+  const cannot = "This session cannot be continued here.";
+  await scene("what was refused is said in the panel of its conversation, and is over once the user has left that", async () => {
+    const both = `push({ id: "A", job: "a" }, { id: "B", job: "b" })`;
+    await run(`${both}; replies.open_here = async () => { throw "cannotContinue"; }`);
+    for (const leaves of [`$$(".row .name")[1].click()`, `$$("#side-close")[0].click()`]) {
+      await run(`await goOn(0)`);
+      await shows(refusals, ["", cannot]);
+      await run(both);
+      assert.deepEqual(await refusals(), ["", cannot], "as long as the user stays there");
+      await run(leaves);
+      await shows(refusals, ["", ""], leaves);
+    }
+    await run(`$$(".row .name")[0].click()`);
+    await shows(() => run(`return $$("#side-name")[0].textContent`), "A");
+    assert.deepEqual(await refusals(), ["", ""], "nor is it there again");
+  });
+
+  await scene("a refusal that comes when another conversation is on the screen says whose it is", async () => {
+    const both = `push({ id: "A", job: "a" }, { id: "B", job: "b" })`;
+    /** The user wants to go on with A here, and is at B when the answer comes. */
+    const refuses = (why, meanwhile = "") => run(`${both}; window.late = null; replies.open_here = () => new Promise((_, no) => { late = () => no("${why}"); }); await goOn(0); await till(() => late); $$(".row .name")[1].click(); ${meanwhile}; late()`);
+    await refuses("cannotContinue");
+    await shows(refusals, [`A: ${cannot}`, ""]);
+    await run(`$$(".row .name")[0].click()`);
+    await shows(refusals, ["", `A: ${cannot}`], "and moves to its panel");
+    await run(`$$(".row .name")[1].click()`);
+    await shows(refusals, ["", ""], "and has been seen there");
+    await refuses("cannotContinue", `push({ id: "B", job: "b" })`);
+    await shows(refusals, [`A: ${cannot}`, ""], "also when it is on the board no more");
+    await refuses("accountsUnread", `window.unread = true; ${both}`);
+    await shows(refusals, ["A: The accounts and the rules for folders could not be read, so nothing was done. Please try again in a moment.", ""]);
+    await run(`unread = false; ${both}`);
+    await shows(refusals, ["", ""], "they can be read now");
+  });
+
   await scene("of two idle agents with the same name the list and the question say which is which", async () => {
     const x = "/h/<img src=x onerror=window.hacked=1>/shop";
     await run(`${resting} for (let id = 1; id <= 5; id++) openedByApp(id);
