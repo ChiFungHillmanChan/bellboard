@@ -1,6 +1,53 @@
 # Changelog
 
+## 0.4.0
+
+This version also brings everything of 0.3.0, which was never published. If you have 0.1 or 0.2, please download this version once by hand. After that an "Update" button in Settings and in the icon's menu does it: it asks first when agents run in the window, and it installs only a file with the right signature.
+
+**Work in the window**
+
+- A message box under each agent's terminal. Bellboard types your text on the tool's own input line and presses Enter only when it sees the text alone there. A new agent of Claude Code, Codex or Antigravity can get a first message in the same way.
+- The subagents of Claude Code and Codex stand above the terminal, and a click shows the conversation of one.
+- Plain terminals with your own shell, a strip with every terminal of the window, and a button that gives a terminal the whole window.
+- Keyboard shortcuts for the terminals, the message box and Settings, where they are listed. On Windows, Ctrl+N alone no longer opens the dialog for a new agent: it is Ctrl+Shift+T or Ctrl+Shift+N now.
+- Settings open in place of the board, in seven parts: general, agents, accounts, automation, phone, what Bellboard may call, about. The bar at the top has less in it.
+- The dialog for a new agent says on its button which tool it opens. In a low window it leaves out the tools that are not installed.
+
+**Agents that start by themselves, if you want that**
+
+- The line: say how many agents may work at once, or ask for a warning while memory or the processor is nearly full. A new agent then waits in line or starts anyway, as you choose. Both are off until you turn them on.
+- Schedules: start an agent with your own first message every day, on chosen days of the week, or every few hours. A schedule is off until you have tried it once and switched it on. It runs only while Bellboard runs and the computer is awake, and a missed run is not started late.
+- Settings, under Automation, says what Bellboard did by itself, and why.
+- It still never answers a question for you, and never changes accounts by itself.
+
+**Your accounts and how much is used**
+
+- The icon's menu and the window show the limits of your plans in Claude Code, Codex and Antigravity, and the window also says when they start again.
+- Several accounts for Claude Code and Codex, each in a folder of its own, through the tool's own setting for it. You sign in on the tool's own screen. A Claude Code conversation can go on with another account, after you say yes.
+- An account for a folder: new agents in it and below use that one. The dialog shows which account an agent gets, and why, before it starts.
+- A card when the account of an agent is at its limit: go on with another account that has room, start a new agent with it, or wait. Nothing happens until you click.
+- When the file with your accounts and rules cannot be read, Bellboard says so, changes nothing in it, and does not guess an account.
+
+**What goes out**
+
+- Until now Bellboard made no network requests at all. It now asks GitHub about a new version, when it starts and once a day. It also asks the tools' own programs who is signed in and how much is used: Codex and Antigravity every five minutes, Claude Code at most every 30 minutes for each account, and sooner when you add an account, sign in or press "Look again". You can turn off both in Settings.
+
+**Quieter and lighter**
+
+- The window costs little while nothing happens, and draws nothing while nobody looks. `node tests/cost.mjs` measures it on a Mac.
+- A terminal that writes faster than the window can draw no longer fills the memory, and it still answers Ctrl+C.
+- Settings lists the agents in the window that have been idle for 10 minutes or more, with the memory they hold and a button to close each. Bellboard closes none by itself.
+- A terminal that opens by itself takes the keys from nothing that you are doing, and one press of Enter does one thing.
+
+**What it needs**
+
+- macOS 12.3 or later. Earlier versions named macOS 12, but on 12.0 to 12.2 the system has no way to open their dialogs.
+
+The Windows installer is not signed yet, so Windows shows a warning the first time: choose "More info", then "Run anyway".
+
 ## 0.3.0
+
+This version was not published. All of it came with 0.4.0, where some of it is different: what stands there counts.
 
 **Your accounts and how much is used**
 
