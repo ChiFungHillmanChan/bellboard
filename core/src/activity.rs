@@ -37,6 +37,10 @@ pub struct Activity {
     /// The id of its tool.
     pub tool: String,
     pub folder: String,
+    /// The name of the account that it was started with, or was to start with: empty for the usual one. Nothing when the
+    /// entry does not know that, as one of an older version. Which one its folder has now says nothing about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// A code. The page has the sentence for it, in the user's language.
     pub why: String,
 }
@@ -96,7 +100,7 @@ mod tests {
     use std::fs;
 
     fn entry(at: i64) -> Activity {
-        Activity { at, kind: Kind::Unsent, name: format!("stand-in {at}"), tool: "codex".into(), folder: "/w/shop".into(), why: "notIdle".into() }
+        Activity { at, kind: Kind::Unsent, name: format!("stand-in {at}"), tool: "codex".into(), folder: "/w/shop".into(), account: None, why: "notIdle".into() }
     }
 
     fn times(kept: &Activities) -> Vec<i64> {
@@ -156,6 +160,26 @@ mod tests {
         more["more"] = json!(true);
         fs::write(&path, json!([later, more, 7, entry(1)]).to_string()).unwrap();
         assert_eq!(Activities::open(path).list(), [entry(2), entry(1)]);
+    }
+
+    /// Which account an agent had cannot be said later: the rules and the choice can be others by then.
+    #[test]
+    fn an_entry_says_its_account_only_when_it_knows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.json");
+        let old = json!({ "at": 1, "kind": "started", "name": "", "tool": "claude", "folder": "/w", "why": "queue" });
+        let with = |account: Value| {
+            let mut entry = old.clone();
+            entry["account"] = account;
+            entry
+        };
+        let said = [with(json!("work")), with(json!("")), old.clone()];
+        fs::write(&path, json!(said).to_string()).unwrap();
+        let mut kept = Activities::open(path.clone());
+        assert_eq!(json!(kept.list()), json!(said), "the usual one has no name, and 0.3 has written none at all");
+        kept.add(entry(9));
+        let written: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(written.as_array().unwrap()[1..], said);
     }
 
     /// Another program can hold it for a moment, and what is in it must not be lost for that.

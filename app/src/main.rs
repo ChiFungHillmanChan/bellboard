@@ -787,10 +787,10 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             if !written.closing {
                 // Its first message goes with it. A schedule that has opened it has done nothing then.
                 if open.first.is_some() && open.by != By::User {
-                    unsent = Some((open.by, open.tool.clone(), open.folder.clone()));
+                    unsent = Some((open.by, open.tool.clone(), open.folder.clone(), open.terminal.account.clone()));
                 }
                 if open.unseen {
-                    alone = Some((open.written.clone(), open.tool, open.folder));
+                    alone = Some((open.written.clone(), open.tool, open.folder, open.terminal.account));
                 }
             }
             drop(written);
@@ -805,15 +805,15 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         }
         let _ = handle.emit("terminal-ended", id);
         hub.refresh_now();
-        if let Some((by, tool, folder)) = unsent {
+        if let Some((by, tool, folder, account)) = unsent {
             auto::unsent(&hub, by, "ended");
-            auto::note(&handle, Kind::Unsent, String::new(), tool, folder.to_string_lossy().into_owned(), "ended");
+            auto::note(&handle, Kind::Unsent, String::new(), tool, folder.to_string_lossy().into_owned(), account, "ended");
         }
-        if let Some((written, tool, folder)) = alone {
+        if let Some((written, tool, folder, account)) = alone {
             // The last of it can still be on its way. A program that it has left behind can keep the terminal open.
             let _ = read.recv_timeout(LAST_ARRIVES);
             let words = last_words(&lock(&written).screen.rows());
-            auto::note(&handle, Kind::Ended, String::new(), tool, folder.to_string_lossy().into_owned(), &words);
+            auto::note(&handle, Kind::Ended, String::new(), tool, folder.to_string_lossy().into_owned(), account, &words);
         }
     });
     let pty = Pty::open(&start, &programs, on_output, on_end);
@@ -1333,9 +1333,9 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
             let ready = first.idle.is_some_and(|since| still() || since.elapsed() >= STILL_LONGEST);
             let first = open.first.take_if(|first| ready || first.since.elapsed() >= FIRST_WAITS)?;
             // For the log: the terminal can be gone when it is known how this ends.
-            Some((first, open.tool.clone(), open.folder.to_string_lossy().into_owned(), open.by))
+            Some((first, open.tool.clone(), open.folder.to_string_lossy().into_owned(), open.terminal.account.clone(), open.by))
         });
-        let (Some((mut first, tool, folder, by)), app) = (first, app.clone()) else { continue };
+        let (Some((mut first, tool, folder, account, by)), app) = (first, app.clone()) else { continue };
         std::thread::spawn(move || {
             let (hub, before) = (app.state::<Hub>(), first.typed);
             let Err(why) = (if idle { say_to(&hub, id, &first.text, Some(&mut first.typed)) } else { Err("notIdle") }) else { return };
@@ -1356,7 +1356,7 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
             }
             let (key, name) = hub.session_in(id).map(|s| (s.key, s.name)).unzip();
             auto::unsent(&hub, by, why);
-            auto::note(&app, Kind::Unsent, name.unwrap_or_default(), tool, folder, why);
+            auto::note(&app, Kind::Unsent, name.unwrap_or_default(), tool, folder, account, why);
             let _ = app.emit("first-unsent", Unsent { key, id, why, text: first.text });
         });
     }

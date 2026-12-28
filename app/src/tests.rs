@@ -1951,7 +1951,7 @@ fn the_first_message_waits_until_the_agent_does() {
     let next = || unsent.recv_timeout(Duration::from_secs(30)).expect("the page is told");
     // What stands in the log: it is there when the page hears that a message was not sent.
     let log = || call(&window, "activity", json!({})).unwrap();
-    let entry = |agent: &Agent, why: &str| json!({ "kind": "unsent", "name": "", "tool": "codex", "folder": agent.folder, "why": why });
+    let entry = |agent: &Agent, why: &str| json!({ "kind": "unsent", "name": "", "tool": "codex", "folder": agent.folder, "account": "", "why": why });
     let without_time = |log: Value| log.as_array().unwrap().iter().cloned().map(|mut one| {
         let at = one.as_object_mut().unwrap().remove("at").unwrap().as_i64().unwrap();
         assert!((now_ms() - at).abs() < 600_000, "{at}");
@@ -3486,6 +3486,8 @@ fn a_run_whose_tool_ends_at_once_has_failed() {
     failed(1);
     until("and the log", || (lined.log("unsent") == [entry("sign-in", "ended")]).then_some(()));
     until("with its last words", || (lined.log("ended") == [entry("sign-in", "not signed in")]).then_some(()));
+    let log = call(&lined.window, "activity", json!({})).unwrap();
+    assert!(log.as_array().unwrap().iter().all(|one| one["account"] == ""), "each says whose sign-in that is: {log:#}");
     assert_eq!(lined.schedule(1)["open"], false);
     lined.stays();
     assert_eq!((lined.ran(1), lined.log("unsent").len()), ("failed ended".into(), 1));
@@ -3904,6 +3906,11 @@ fn whoever_waits_in_the_line_keeps_the_account_that_the_row_says() {
     lined.set(json!({ "mostWorking": 0 }));
     lined.rests(&works);
     assert_eq!(["ruled", "free", "plan"].map(|name| lined.account_in(&lined.folder(name))), ["home/.claude-work", "config", "config"]);
+    // Nor what the log says of them later.
+    let log = || call(&lined.window, "activity", json!({})).unwrap();
+    until("all of it is written down", || (log().as_array().unwrap().len() == 4).then_some(()));
+    let said: Vec<_> = log().as_array().unwrap().iter().rev().map(|one| [&one["kind"], &one["account"]].map(|said| said.as_str().unwrap_or("nothing").to_string())).collect();
+    assert_eq!(said, [["queued", ""], ["started", "work"], ["started", ""], ["started", ""]]);
     lined.end();
 }
 

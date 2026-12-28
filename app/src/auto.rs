@@ -437,9 +437,9 @@ pub fn activity(hub: State<Hub>) -> Vec<Activity> {
 }
 
 /// Writes down what the app has done, and tells the page that there is something new. `why` is a code: the page has the
-/// words for it. Only of an agent that has `Ended` it is what stood in its terminal.
-pub fn note<R: Runtime>(app: &AppHandle<R>, kind: Kind, name: String, tool: String, folder: String, why: &str) {
-    lock(&app.state::<Hub>().activities).add(Activity { at: now_ms(), kind, name, tool, folder, why: why.into() });
+/// words for it. Only of an agent that has `Ended` it is what stood in its terminal. `account`: nothing when nobody knows.
+pub fn note<R: Runtime>(app: &AppHandle<R>, kind: Kind, name: String, tool: String, folder: String, account: Option<String>, why: &str) {
+    lock(&app.state::<Hub>().activities).add(Activity { at: now_ms(), kind, name, tool, folder, account, why: why.into() });
     let _ = app.emit("noted", ());
 }
 
@@ -610,6 +610,7 @@ struct Lost {
     name: String,
     tool: String,
     folder: String,
+    account: Option<String>,
     /// When it was to start, in milliseconds since 1970.
     due: i64,
     /// A code.
@@ -620,17 +621,17 @@ impl Lost {
     /// One that has waited in the line.
     fn in_line(one: Waiting, why: &'static str) -> Self {
         let due = one.due.map_or(one.view.since, |due| due * 1000);
-        Lost { by: one.by, name: one.view.schedule.unwrap_or_default(), tool: one.new.tool, folder: one.new.folder, due, why }
+        Lost { by: one.by, name: one.view.schedule.unwrap_or_default(), tool: one.new.tool, folder: one.new.folder, account: one.new.account, due, why }
     }
 
     fn of(s: &Schedule, due: i64, why: &'static str) -> Self {
-        Lost { by: By::Schedule(s.id), name: s.name.clone(), tool: s.tool.clone(), folder: s.folder.clone(), due, why }
+        Lost { by: By::Schedule(s.id), name: s.name.clone(), tool: s.tool.clone(), folder: s.folder.clone(), account: s.account.clone(), due, why }
     }
 
     /// For the user to read later, in the log and in the list of the schedules. When they have removed its schedule, that is
     /// why it has not started, and no news for them.
     fn write_down<R: Runtime>(self, app: &AppHandle<R>) {
-        let Lost { by, name, tool, folder, due, why } = self;
+        let Lost { by, name, tool, folder, account, due, why } = self;
         let (kind, how, when) = match why {
             "asleep" | "late" => (Kind::Missed, How::Missed, due),
             "open" | "coming" | "updating" | "off" => (Kind::Skipped, How::Skipped, now_ms()),
@@ -649,7 +650,7 @@ impl Lost {
                 return;
             }
         }
-        note(app, kind, name, tool, folder, why);
+        note(app, kind, name, tool, folder, account, why);
     }
 }
 
@@ -743,7 +744,7 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
     let app = app.clone();
     std::thread::spawn(move || {
         let hub = app.state::<Hub>();
-        let (tool, folder, name) = (new.tool.clone(), new.folder.clone(), schedule.unwrap_or_default());
+        let (tool, folder, account, name) = (new.tool.clone(), new.folder.clone(), new.account.clone(), schedule.unwrap_or_default());
         // Until it does, the computer can fall asleep, and the user can change the schedule. What they have put in the line
         // themselves starts all the same.
         let ready = |_| match &over {
@@ -753,7 +754,7 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
         };
         // The new version may still not come, and then it has its place.
         if begin(&app, id, new, by, &ready, |why| why == "updating").is_ok() {
-            note(&app, Kind::Started, name, tool, folder, "queue");
+            note(&app, Kind::Started, name, tool, folder, account, "queue");
         }
     });
 }
@@ -934,7 +935,7 @@ fn run<R: Runtime>(app: &AppHandle<R>, mine: &Arc<Coming>) -> Result<(), &'stati
                     }
                 }),
             }
-            note(app, kind, s.name, s.tool, s.folder, "schedule");
+            note(app, kind, s.name, s.tool, s.folder, new.account, "schedule");
             Ok(())
         }
         Err("off") if hub.planned.get(id).is_none() => Err("gone"),
