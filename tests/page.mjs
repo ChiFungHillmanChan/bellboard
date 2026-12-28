@@ -133,7 +133,17 @@ const profile = mkdtempSync(join(tmpdir(), "bellboard-page-"));
 // Without the flag about occluded windows the page counts as hidden, and draws nothing, from the moment when the
 // computer's display turns off.
 const chrome = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--disable-background-networking", "--disable-backgrounding-occluded-windows", "--window-size=1280,820", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
-const late = setTimeout(() => { console.error("no answer from Chrome in time"); chrome.kill(); process.exit(1); }, 600_000 * slow);
+/** How long Chrome may take to start, and a scene until it is over. The longest one took 22 s on Linux with 4 processors, and
+ *  45 s with LATE=300. */
+const longest = 120_000 * (slow + lag / 100);
+let limit;
+/** Ends the run if this is still going on by then: Chrome does not answer, or a scene waits for what never comes. It begins
+ *  anew with every scene, so a run is never ended because there are many of them. */
+const within = (what) => {
+  clearTimeout(limit);
+  limit = setTimeout(() => { console.error(`no answer from Chrome in ${longest / 1000} s: ${what}`); chrome.kill(); process.exit(1); }, longest);
+};
+within("it has not started");
 const address = await new Promise((done) => {
   let text = "";
   chrome.stderr.on("data", (data) => { text += data; const found = /ws:\/\/\S+/.exec(text); if (found) done(found[0]); });
@@ -209,6 +219,7 @@ const words = process.argv[2] ?? "";
 let played = 0;
 async function scene(name, play) {
   if (!name.includes(words)) return;
+  within(name);
   played++;
   // The page has the focus, whatever has it on this computer and whatever the scene before did. One key that leads into
   // the toolbar of Chrome takes it away, and on Windows a new page does not get it back. A field can be chosen then all
@@ -6518,7 +6529,7 @@ try {
 } catch (error) {
   failed = error;
 }
-clearTimeout(late);
+clearTimeout(limit);
 socket.close();
 chrome.kill();
 await new Promise((done) => (chrome.exitCode === null && chrome.signalCode === null ? chrome.once("exit", done) : done()));
