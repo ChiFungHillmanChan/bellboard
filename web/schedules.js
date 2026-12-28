@@ -128,7 +128,7 @@ function change(what, ...fields) {
 for (const id of ["plan-name", "plan-folder", "plan-first", "plan-time"]) $(id).addEventListener("input", () => change({}, id));
 $("plan-account").addEventListener("change", () => change({ account: $("plan-account").value }));
 $("plan-phone").addEventListener("change", () => change({ phone: $("plan-phone").checked }));
-$("plan-cancel").addEventListener("click", leave);
+$("plan-cancel").addEventListener("click", ({ detail }) => { if (detail < 2) leave(); }); // a double click says it once
 // On the document, because nothing in the dialog has the focus after a click beside its fields.
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return; // that one belongs to the input method

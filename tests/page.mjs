@@ -2749,13 +2749,21 @@ try {
     await strike("Escape", 27);
     await question("Close without saving?");
     await decide(false);
+    // A double click on Cancel is one no, and not the second one that does without the answer.
+    await fill({ folder: "/w/third" });
+    await saves();
+    await asked(2);
+    await click("#plan-cancel", 2);
+    assert.deepEqual(await now(), [true, false, "say what fails", []], "it waits for the answer after a double click too");
+    await run(`puts[1].fails("badFolder")`);
+    await shows(now, [true, false, "say what fails", ["Say in which folder it works."]]);
     // When the app has saved it, it closes as the user wanted, and nothing is asked.
     await fill({ folder: "/w/other" });
     await saves();
-    await asked(2);
+    await asked(3);
     await run(`$$("#plan-cancel")[0].click()`);
     assert.deepEqual(await now(), [true, false, "say what fails", []]);
-    await run(`puts[1].done({ id: 1 })`);
+    await run(`puts[2].done({ id: 1 })`);
     await editorGone();
     // Whoever does not wait for the answer hears of it all the same.
     const notice = () => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`);
