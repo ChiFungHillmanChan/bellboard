@@ -13,7 +13,7 @@ import * as side from "./side.js";
 import { createSub, drawSubs, focusSub, subItems, subKey, updateSub } from "./subs.js";
 import { sync } from "./sync.js";
 import { drawTabs, focusTab, inOrder } from "./tabs.js";
-import { adopt, attend, behind, ended, forget, isLive, look, menuOn, onScreen, openHere, remember, SHELL, showTerminal, terminals, typedAlone } from "./term.js";
+import { adopt, attend, behind, ended, forget, isLive, look, menuOn, onScreen, openHere, remember, SHELL, showTerminal, terminals, typedAlone, whenTaken } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -1385,6 +1385,12 @@ document.addEventListener("keyup", (event) => {
   strayUntil = performance.now() + 600;
 }, true);
 for (const what of ["pointerdown", "input"]) document.addEventListener(what, () => { strayUntil = 0; }, true);
+// A terminal takes the keys once the app has answered, and by then a second press can be on its way to the button that has
+// opened it. One that comes later was pressed for the terminal, whatever had the keys before.
+let byKey = false; // whether the user did the last thing with Enter or the space bar
+document.addEventListener("keydown", ({ key }) => { byKey = key === "Enter" || key === " " || (byKey && key === "Tab"); }, true);
+document.addEventListener("pointerdown", () => { byKey = false; }, true);
+whenTaken(() => { strayUntil = byKey ? performance.now() + 600 : 0; });
 document.addEventListener("keydown", (event) => {
   if (document.querySelector("dialog[open]")) return; // it comes first
   if (event.key === "Escape" && settingsOpen()) leaveSettings();

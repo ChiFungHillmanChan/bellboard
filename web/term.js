@@ -387,9 +387,15 @@ export function showTerminal(id, takesKeys = true) {
     // asks something, has the focus for one more moment.
     const has = document.activeElement;
     const typing = has?.matches("input, select, #say-text") && has.offsetWidth > 0 && !has.disabled;
-    if (shown === id && !settingsOpen() && !typing && takesKeys !== null && (takesKeys || has === document.body)) terminals.get(id)?.term.focus();
+    if (shown === id && !settingsOpen() && !typing && takesKeys !== null && (takesKeys || has === document.body)) {
+      if (!terminals.get(id)?.box.contains(has)) taken();
+      terminals.get(id)?.term.focus();
+    }
   });
 }
+let taken = () => {};
+/** `run` is called just before a terminal takes the keys from something else. */
+export const whenTaken = (run) => { taken = run; };
 
 export function ended(id) {
   const entry = terminals.get(id);

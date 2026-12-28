@@ -3957,6 +3957,57 @@ try {
     assert.deepEqual([...new Set(await typed())], ["x", "\r"]);
   });
 
+  /** The page's own clock stands still, and goes on when the scene says `clock += …`. So two presses are quick, or not, however
+   *  slow this computer is. */
+  const still = `window.clock = performance.now(); performance.now = () => clock`;
+  const pressOnce = async () => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" && { text: "\r" }) }); };
+  /** How often Enter has been typed into a terminal. */
+  const enters = async () => (await called("terminal_type")).filter(({ text }) => text === "\r").length;
+
+  await scene("the second of two quick presses of Enter is not typed into the terminal that has come with the first, and a later one is", async () => {
+    // Its tool can begin with a question, and would take that for the answer.
+    await run(`${still}; push({ id: "A", job: "a", kind: "background" }); $$(".row .name")[0].click(); await till(() => $$("#side-here")[0].checkVisibility())`);
+    const dialog = `$$(".bar [data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"; await framed()`;
+    for (const [what, begin] of [["Open here", `$$("#side-here")[0].focus()`], ["Open Claude Code", `${dialog}; $$("#new-start")[0].focus()`]]) {
+      const before = await run(`calls.length = 0; ${begin}; return $$(".term").length`);
+      await pressOnce();
+      await run(`await till(() => $$(".term").length === ${before + 1})`);
+      await terminalHasKeys();
+      await pressOnce();
+      assert.equal(await enters(), 0, `${what}: it was meant for the button`);
+      await run(`clock += 700`);
+      await pressOnce();
+      assert.equal(await enters(), 1, `${what}: this one was pressed there`);
+    }
+    // Whoever has clicked knows where they are: at the button, or in the terminal after it.
+    for (const [what, begin, then] of [["a click on the button", () => click("#new-start"), async () => {}], ["a click in the terminal", async () => { await run(`$$("#new-start")[0].focus()`); await pressOnce(); }, () => click("#terms")]]) {
+      const before = await run(`calls.length = 0; ${dialog}; return $$(".term").length`);
+      await begin();
+      await run(`await till(() => $$(".term").length === ${before + 1})`);
+      await terminalHasKeys();
+      await then();
+      await pressOnce();
+      assert.equal(await enters(), 1, what);
+    }
+  });
+
+  await scene("after going on with another account by keyboard the new terminal gets every Enter that is pressed there, also the first", async () => {
+    await run(still);
+    await besideCard();
+    await run(`replies.open_here = async () => 7; $$("#side-full-go")[0].focus()`);
+    await pressOnce();
+    await question('Continue "A" with "work"?');
+    await run(`$$("#confirm-yes")[0].focus()`);
+    await closes(pressOnce);
+    await run(`await till(() => $$(".term").length === 2)`);
+    await terminalHasKeys();
+    await run(`push({ id: "A", key: "claude@work:A", account: "work", terminal: 7 }); clock += 700; calls.length = 0`);
+    for (const times of [1, 2, 3]) {
+      await pressOnce();
+      assert.equal(await enters(), times);
+    }
+  });
+
   await scene("a click on the card of a full account takes the keys from nothing, and the card leaves them where the user goes on", async () => {
     await run(`${limits} window.board = (more) => push({ id: "A", terminal: 1, ...more }); window.anew = (next, more) => { isFree(0); board(more); isFull(0, at(0, 23, 59), next); board(more); }; openedByApp(1); anew("work"); $$(".row .name")[0].click()`);
     await terminalHasKeys();
