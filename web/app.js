@@ -994,7 +994,7 @@ function leaveButton() {
 /** Claude Code can go on with a conversation with another account. The others have no way to. */
 function renderSideAccount(s) {
   let list = accountsOf("claude");
-  const its = s.account ?? "";
+  const its = s?.account ?? "";
   // An agent that claude-swap has started has an account that nobody can choose here. It can still go on with one of these.
   if (!list.some((a) => a.name === its)) list = [{ id: `own ${its}`, name: its }, ...list];
   const select = $("side-account");
