@@ -5136,6 +5136,8 @@ try {
     await run(`paths.gemini = "/h/bin/gemini"; openedByApp(1); push({ id: "O" }, { id: "G", tool: "gemini" }, { id: "S", status: "blocked", pid: null, job: "s" }, { id: "A", terminal: 1 })`);
     await choose(0);
     assert.deepEqual([await sayBox(), await run(`return [$$("#side-here")[0].checkVisibility(), $$("#say-send")[0].disabled]`)], [["", false, "Move it here to type to it"], [true, true]]);
+    assert.deepEqual(await run(`const box = $$("#say-text")[0], grey = document.body.appendChild(document.createElement("p")); grey.className = "small";
+      const same = getComputedStyle(box, "::placeholder").color === getComputedStyle(grey).color; grey.remove(); return [getComputedStyle(box).opacity, same]`), ["1", true], "what stands in the closed box can be read like all other small words");
     for (const other of [1, 2]) {
       await choose(other);
       assert.equal(await sayBox(), null, "it cannot be moved here");
