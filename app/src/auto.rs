@@ -226,8 +226,8 @@ impl Default for Around {
 
 /// The schedules of the user, and the watch over them.
 pub struct Planned {
-    /// Their file is written while this is held, as that of the log is. So it is taken while no other lock is held, but for
-    /// `watch`, and only the line may be locked under it.
+    /// Their file is written while this is held, as that of the log is. So it is taken while no other lock is held, and
+    /// only the line may be locked under it.
     kept: Mutex<Schedules>,
     /// There is certainly none. Whoever has none pays nothing for them.
     none: AtomicBool,
@@ -455,7 +455,8 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
     let hub = app.state::<Hub>();
     // A clock that was set back must not keep the watch waiting.
     if !(0..LOOKS).contains(&((hub.around.clock)() - hub.planned.looked.load(Ordering::Relaxed))) {
-        look_at_clock(app);
+        // Without an answer the next look at the board asks again. That comes soon.
+        hub.planned.list_now().into_iter().for_each(|list| look_at_clock(app, &list));
     }
     let settings = lock(&hub.settings).get();
     // Nobody else ever waits for this lock. A new meter takes its first look, and can say something after the next one.
@@ -561,7 +562,7 @@ pub fn schedule_put<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, schedule: Sc
     if schedule.on {
         // What was due until now is decided with what was there until now. Without this look one that is switched on right
         // after its minute would start at once, and the page has said that it is due tomorrow.
-        look_at_clock(&app);
+        look_at_clock(&app, &hub.planned.list());
     }
     let old = hub.planned.get(schedule.id);
     let new = hub.planned.with(|kept| kept.put(schedule))?;
@@ -586,15 +587,14 @@ pub fn schedule_run<R: Runtime>(app: AppHandle<R>, id: u64) -> Result<(), &'stat
     run(&app, id, true)
 }
 
-/// Sees which schedules are due, and starts them. One after the other: the second one has to see that the first one takes
-/// a place.
-fn look_at_clock<R: Runtime>(app: &AppHandle<R>) {
+/// Sees which of these schedules are due, and starts them. One after the other: the second one has to see that the first
+/// one takes a place.
+fn look_at_clock<R: Runtime>(app: &AppHandle<R>, list: &[Schedule]) {
     let hub = app.state::<Hub>();
     let mut watch = lock(&hub.planned.watch);
-    let Some(list) = hub.planned.list_now() else { return }; // the next look at the board comes soon
     let now = (hub.around.clock)();
     hub.planned.looked.store(now, Ordering::Relaxed);
-    let calls = watch.look(now, &list, hub.around.local);
+    let calls = watch.look(now, list, hub.around.local);
     drop(watch);
     if calls.is_empty() {
         return;
