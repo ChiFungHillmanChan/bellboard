@@ -1397,7 +1397,8 @@ document.addEventListener("pointerdown", () => { byKey = false; }, true);
 whenTaken(() => { strayUntil = byKey ? performance.now() + 600 : 0; });
 document.addEventListener("keydown", (event) => {
   if (document.querySelector("dialog[open]")) return; // it comes first
-  if (event.key === "Escape" && settingsOpen()) leaveSettings();
+  // One that belongs to an input method closes only what that shows.
+  if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229 && settingsOpen()) leaveSettings();
   const what = shortcut(event, mac);
   if (!what || (mac && what === "settings")) return; // on a Mac the app's own menu has that one
   event.preventDefault();

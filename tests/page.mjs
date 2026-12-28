@@ -3219,6 +3219,13 @@ try {
     assert.equal((await called("answer")).length, 1);
   });
 
+  await scene("an Escape that belongs to an input method leaves Settings open", async () => {
+    await run(`openedByApp(1); push({ id: "A", terminal: 1 }); $$(".row .name")[0].click(); await till(() => $$("#say-text")[0].checkVisibility()); on["settings-asked"]({ payload: null }); $$("#say-text")[0].focus()`);
+    const escape = (how) => run(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true, ...${JSON.stringify(how)} })); return [$$("#settings")[0].hidden, document.activeElement.id]`);
+    for (const how of [{ isComposing: true }, { keyCode: 229 }]) assert.deepEqual(await escape(how), [false, "say-text"], JSON.stringify(how));
+    assert.equal((await escape({}))[0], true);
+  });
+
   await scene("Settings makes way for what the user asks to see", async () => {
     await run(`window.counted = { waiting: 1 }; push({ id: "A", status: "waiting" }, { id: "B" }); on["settings-asked"]({ payload: null }); await wait(50)`);
     await click("#counts [data-state=waiting]");
