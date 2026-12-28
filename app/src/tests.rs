@@ -4113,6 +4113,39 @@ fn out_of_reach(file: &Path) -> impl FnOnce() {
     }
 }
 
+/// The user may have said that nobody is asked anything.
+#[test]
+fn while_nobody_can_read_the_settings_neither_github_nor_a_tool_is_asked() {
+    let place = place(ASKED_STAND_IN);
+    let file = |name: &str| place.base.join(format!("claude-{name}"));
+    fs::create_dir(file("asked")).unwrap();
+    fs::write(file("version"), "2.1.317 (Claude Code)\n").unwrap();
+    fs::create_dir(place.base.join("data")).unwrap();
+    let settings = place.base.join("data/settings.json");
+    fs::write(&settings, json!({ "lang": "zh", "mostWorking": 3 }).to_string()).unwrap();
+    let again = out_of_reach(&settings);
+
+    let (app, window) = started();
+    let hub: &Hub = &app.state::<Hub>();
+    let change = || call(&window, "set_settings", json!({ "patch": { "notify": "all" } }));
+    let asked = || file("versions").exists() || fs::read_dir(file("asked")).unwrap().next().is_some();
+    let shown = || call(&window, "get_state", json!({})).unwrap()[0]["settings"].clone();
+    // This waits until the tools would have been asked.
+    assert_eq!(call(&window, "ask_accounts", json!({})), Ok(Value::Null));
+    assert!(!asked() && !update::is_due(hub, UNIX_EPOCH));
+    let now = until("the board has been drawn", || Some(shown()).filter(Value::is_object));
+    assert_eq!([&now["lang"], &now["updates"], &now["usage"]], [&json!("auto"), &json!(false), &json!(false)]);
+    assert_eq!(change(), Err(json!("settingsUnread")));
+
+    // The page has the user's choices with the next look at the board, and they ask for both.
+    again();
+    until("they are there", || Some(shown()).filter(|now| now["lang"] == "zh" && now["mostWorking"] == 3 && now["updates"] == true && now["usage"] == true));
+    assert!(update::is_due(hub, UNIX_EPOCH));
+    until("the tool is asked", || asked().then_some(()));
+    let changed = change().unwrap();
+    assert_eq!([&changed["lang"], &changed["notify"]], ["zh", "all"]);
+}
+
 /// Nobody knows then which account a folder has.
 #[test]
 fn while_nobody_knows_the_rules_no_account_is_chosen_silently() {

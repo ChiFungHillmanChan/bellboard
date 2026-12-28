@@ -939,6 +939,23 @@ try {
     assert.deepEqual(await picked(), ["中文", "5 秒", "等我時", "結束程式"]);
   });
 
+  await scene("while the app cannot read its settings a change is refused with the reason, until they are there", async () => {
+    await run(`settings = { ...settings, updates: false, usage: false }; replies.set_settings = async () => { throw "settingsUnread"; }; push(); on["settings-asked"]({ payload: "calls" })`);
+    const seen = () => run(`return [$$("#notice")[0].checkVisibility() ? $$("#notice")[0].textContent : "", $$("#settings-body [role=switch]").slice(0, 2).map((n) => n.getAttribute("aria-checked")).join()]`);
+    for (const [lang, words] of [
+      ["en", "Bellboard cannot read its settings at the moment, so this was not saved. Until it can, it does not look for a newer version and asks the tools nothing."],
+      ["zh", "Bellboard 現時未能讀取它的設定，所以沒有儲存這次改變。在可以讀取之前，它不會檢查新版本，也不會向各工具查詢。"],
+    ]) {
+      await run(`settings = { ...settings, lang: "${lang}" }; push()`);
+      await shows(seen, ["", "false,false"]);
+      await click("#settings-body [role=switch]");
+      await shows(seen, [words, "false,false"], lang);
+    }
+    // The app reads them as soon as it can, and tells the page of them with the board.
+    await run(`settings = { ...settings, updates: true }; push()`);
+    await shows(seen, ["", "true,false"]);
+  });
+
   await scene("what Bellboard may call has one sentence each, and a switch if it can be turned off", async () => {
     await run(`push(); on["settings-asked"]({ payload: "calls" })`);
     const rows = await run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("[role=switch]")?.getAttribute("aria-label") ?? null, r.querySelector("[role=switch]")?.getAttribute("aria-checked"), r.querySelector("b").textContent, r.querySelector(".small").textContent])`);

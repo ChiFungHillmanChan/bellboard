@@ -58,11 +58,16 @@ fn busy<R: Runtime>(app: &AppHandle<R>) -> bool {
     lock(&app.state::<Hub>().newer).as_ref().is_some_and(|n| n.percent.is_some())
 }
 
+/// Whether the user wants it looked for, and it is time.
+pub(crate) fn is_due(hub: &Hub, next: SystemTime) -> bool {
+    lock(&hub.settings).get().updates && SystemTime::now() >= next
+}
+
 pub fn watch<R: Runtime>(app: AppHandle<R>) {
     std::thread::sleep(FIRST_LOOK);
     let mut next = SystemTime::now();
     loop {
-        if lock(&app.state::<Hub>().settings).get().updates && SystemTime::now() >= next {
+        if is_due(&app.state(), next) {
             let answer = async_runtime::block_on(ask(&app));
             next = SystemTime::now() + if answer.is_ok() { DAY } else { AGAIN };
             if let Some(found) = answer.ok().filter(|_| !busy(&app)) {

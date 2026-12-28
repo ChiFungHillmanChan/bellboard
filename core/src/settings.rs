@@ -4,12 +4,13 @@ use crate::file;
 use crate::types::Settings;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use std::fs;
 use std::path::PathBuf;
 
 pub struct SettingsStore {
     path: PathBuf,
     current: Settings,
+    /// What the file has is in `current`. Until then it is not written, as that would take away what is in it.
+    known: bool,
 }
 
 fn apply(settings: &mut Settings, key: &str, value: &Value) -> bool {
@@ -34,20 +35,37 @@ fn apply(settings: &mut Settings, key: &str, value: &Value) -> bool {
 impl SettingsStore {
     /// A missing or damaged file, or a value this version does not know, gives the default.
     pub fn open(path: PathBuf) -> Self {
-        let mut current = Settings::default();
-        let saved = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        for (key, value) in saved.as_ref().and_then(Value::as_object).into_iter().flatten() {
-            apply(&mut current, key, value);
-        }
-        SettingsStore { path, current }
+        // Until the file could be read nobody is asked anything: the user may have said so.
+        let current = Settings { updates: false, usage: false, ..Settings::default() };
+        let mut store = SettingsStore { path, current, known: false };
+        store.look_again();
+        store
     }
 
-    pub fn get(&self) -> Settings {
+    /// Reads the file when it could not be read before, as another program can hold it for a moment.
+    fn look_again(&mut self) {
+        if self.known {
+            return;
+        }
+        let Ok(bytes) = file::read(&self.path) else { return };
+        (self.current, self.known) = (Settings::default(), true);
+        let saved = serde_json::from_slice::<Value>(&bytes).ok();
+        for (key, value) in saved.as_ref().and_then(Value::as_object).into_iter().flatten() {
+            apply(&mut self.current, key, value);
+        }
+    }
+
+    pub fn get(&mut self) -> Settings {
+        self.look_again();
         self.current
     }
 
     /// Takes some of the settings. A bad patch changes nothing.
     pub fn set(&mut self, patch: &Value) -> Result<Settings, String> {
+        self.look_again();
+        if !self.known {
+            return Err("settingsUnread".into());
+        }
         let mut next = self.current;
         let fields = patch.as_object().ok_or("bad-settings")?;
         if !fields.iter().all(|(key, value)| apply(&mut next, key, value)) {
@@ -63,6 +81,7 @@ impl SettingsStore {
 mod tests {
     use super::*;
     use crate::types::{Lang, Notify, OnClose};
+    use std::fs;
 
     #[test]
     fn saves_across_a_reopen_and_creates_missing_folders() {
@@ -113,6 +132,26 @@ mod tests {
             assert_eq!(store.set(&bad), Err("bad-settings".into()), "{bad}");
         }
         assert_eq!(store.get(), Settings::default());
+    }
+
+    /// Another program can hold it for a moment, and no choice must be lost for that. The user may have said that nobody is
+    /// asked anything, so until it is known nobody is.
+    #[test]
+    fn a_file_that_cannot_be_read_now_is_not_an_empty_one() {
+        for asks in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("settings.json");
+            let chosen = SettingsStore::open(path.clone()).set(&json!({ "lang": "zh", "onClose": "stay", "updates": asks, "usage": asks, "mostWorking": 3, "holdBusy": true })).unwrap();
+            let written = fs::read_to_string(&path).unwrap();
+            let again = file::held(&path);
+            let [mut looks, mut changes] = [(); 2].map(|()| SettingsStore::open(path.clone()));
+            assert_eq!(looks.get(), Settings { updates: false, usage: false, ..Settings::default() });
+            assert_eq!(changes.set(&json!({ "notify": "all" })), Err("settingsUnread".into()), "nobody can say what would be lost");
+            again();
+            assert_eq!(fs::read_to_string(&path).unwrap(), written);
+            assert_eq!(looks.get(), chosen, "without a restart");
+            assert_eq!(changes.set(&json!({ "notify": "all" })), Ok(Settings { notify: Notify::All, ..chosen }));
+        }
     }
 
     #[test]

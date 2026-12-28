@@ -887,6 +887,8 @@ const isAccount = (a) => [a?.id, a?.tool, a?.name].every((text) => typeof text =
 let told = null; // the language that the menu bar and the notifications use
 function onState(next) {
   const unread = state?.accountsUnread;
+  // They cannot change while nobody can read them, so by now somebody can.
+  if (failure === reason("settingsUnread") && JSON.stringify(state?.settings) !== JSON.stringify(next.settings)) failure = null;
   state = next;
   state.rules ??= [];
   state.accounts = (state.accounts ?? []).filter(isAccount);
@@ -1020,7 +1022,7 @@ async function change(work, words = reason) {
   }
   render();
 }
-const set = (patch) => change(async () => ({ settings: await invoke("set_settings", { patch }) }), () => t("saveFailed"));
+const set = (patch) => change(async () => ({ settings: await invoke("set_settings", { patch }) }), (error) => wordsFor(error, "error") ?? t("saveFailed"));
 const chooseAccount = (tool, name) => change(async () => {
   await invoke("choose_account", { tool, name });
   return { accounts: state.accounts.map((a) => (a.tool === tool ? { ...a, chosen: a.name === name } : a)) };
