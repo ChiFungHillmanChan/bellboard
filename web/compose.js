@@ -15,6 +15,7 @@ const of = (id) => {
   if (!kept.has(id)) kept.set(id, { draft: "", last: "", first: "", note: null });
   return kept.get(id);
 };
+const early = new Set(); // the terminals that have ended with their first message before the page has their number
 let shown = null; // the terminal whose draft is in the box
 let key = null; // the session that gets what is typed, while it can
 let held = null; // the terminal whose box had the keys when it was closed
@@ -39,9 +40,16 @@ function fill(text) {
  *  It waits while the note `warns` of a message that was not sent. */
 export function drawCompose(session, name, t, reason, drawCard) {
   again = () => drawCompose(session, name, t, reason, drawCard);
-  for (const id of kept.keys()) if (!terminals.has(id)) kept.delete(id);
+  for (const id of kept.keys()) {
+    if (terminals.has(id)) early.delete(id);
+    else if (!early.has(id)) kept.delete(id);
+  }
   const id = current.terminal;
   const lamp = session && lampOf(session);
+  // Nobody gets it any more, and nobody but the page has it.
+  const left = isOpen() && !current.sub && terminals.get(id)?.ended ? of(id).draft : "";
+  $("unsent").hidden = !left;
+  if ($("unsent-text").value !== left) $("unsent-text").value = left;
   // A shell is typed to in its terminal. The app types only on the input line of an agent that it has opened.
   $("say").hidden = !isOpen() || isPlain() || Boolean(current.sub || terminals.get(id)?.ended) || (id === null && !current.starting && (!canMove(session) || session.past));
   if (shown !== id) {
@@ -101,7 +109,10 @@ async function send() {
 export const began = (id, text) => { if (text) Object.assign(of(id), { first: text, last: text }); };
 /** That message was not sent. The user may have sent another one since. `text`: the message, which this page does not
  *  know of an agent that the app has started by itself. */
-export const firstUnsent = (id, code, text) => refused(id, code, of(id).first || text, true);
+export function firstUnsent(id, code, text) {
+  if (!terminals.has(id)) early.add(id);
+  refused(id, code, of(id).first || text, true);
+}
 
 $("say-send").addEventListener("click", () => { send(); box.focus(); });
 box.addEventListener("input", () => {

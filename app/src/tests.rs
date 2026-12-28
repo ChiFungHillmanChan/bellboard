@@ -2706,9 +2706,10 @@ fn the_user_can_start_one_of_the_line_at_once_or_take_it_out() {
     lined.end();
 }
 
+/// What the user has written for it can be long, and nobody else has it.
 #[test]
-fn one_that_cannot_start_any_more_leaves_the_line_to_the_next() {
-    let lined = Lined::new(RESTING_STAND_IN);
+fn one_that_cannot_start_any_more_keeps_its_row_and_the_next_one_starts() {
+    let lined = Lined::with(TYPING_STAND_IN, &[("nightly", json!({ "on": false }))]);
     let works = lined.full();
     for name in ["gone", "next"] {
         assert_eq!(lined.ask(name, json!({ "first": "hello" }), Some(true)), Err(json!("queued")));
@@ -2718,7 +2719,50 @@ fn one_that_cannot_start_any_more_leaves_the_line_to_the_next() {
     until("the next one starts", || lined.is_open("next"));
     until("both are in the log", || (lined.log("started").len() + lined.log("skipped").len() == 2).then_some(()));
     assert_eq!((lined.log("skipped"), lined.log("started")), (vec![entry("gone", "noFolder")], vec![entry("next", "queue")]));
-    assert_eq!(lined.waits(), [""; 0]);
+    let row = || lined.auto()["queue"][0].clone();
+    assert_eq!((lined.waits(), &row()["failed"], &row()["first"]), (vec!["gone".to_string()], &json!("noFolder"), &json!("hello")));
+
+    // The app does not try it again by itself, also when its folder is back, and it holds up nobody.
+    lined.folder("gone");
+    lined.set(json!({ "mostWorking": 0, "holdBusy": true }));
+    assert_eq!((lined.run(1), lined.ran(1)), (Ok(Value::Null), "started".into()), "there is room, and nobody waits for it");
+    std::thread::sleep(Duration::from_millis(1_000)); // longer than between two starts
+    lined.stays();
+    assert_eq!((lined.waits(), lined.log("skipped").len()), (vec!["gone".to_string()], 1));
+    // The user can, and what stands in the way now is what the row says.
+    let start = || call(&lined.window, "queue_start", json!({ "id": row()["id"] }));
+    let shell = lined.place.base.join("bin/zsh"); // through which the app starts it
+    fs::rename(&shell, lined.place.base.join("away")).unwrap();
+    assert_eq!((start(), &row()["failed"]), (Err(json!("failed")), &json!("failed")));
+    fs::rename(lined.place.base.join("away"), &shell).unwrap();
+    assert_eq!((start(), lined.waits()), (Ok(Value::Null), vec![]));
+    until("its first message is sent", || (fs::read_to_string(lined.folder("gone").join("sent")).unwrap_or_default() == "hello\n").then_some(()));
+    lined.end();
+}
+
+/// As when it is not signed in. The page that has sent the text away does not have it any more, or never had it.
+#[test]
+fn the_first_message_of_a_tool_that_ends_at_once_goes_back_to_the_user() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let (send, news) = channel();
+    for name in ["first-unsent", "terminal-ended"] {
+        let send = send.clone();
+        lined.app.listen_any(name, move |event| drop(send.send((name, serde_json::from_str::<Value>(event.payload()).unwrap()))));
+    }
+    let hears = || news.recv_timeout(Duration::from_secs(20)).expect("the page hears of it");
+    let works = lined.full();
+    assert_eq!(lined.ask("sign-in", json!({ "first": "mend it\nplease" }), Some(true)), Err(json!("queued")));
+    lined.rests(&works);
+    let (name, told) = hears();
+    assert_eq!((name, &told["id"], &told["why"], &told["text"]), ("first-unsent", &json!(2), &json!("ended"), &json!("mend it\nplease")));
+    assert_eq!(hears(), ("terminal-ended", json!(2)), "the text comes first, so it is there when the page draws the end");
+    until("the log says so", || (lined.log("unsent") == [entry("sign-in", "ended")]).then_some(()));
+
+    // One that the user closes has not ended by itself, and they know it.
+    let closed = lined.ask("closed", json!({ "first": "hello" }), Some(false)).unwrap();
+    call(&lined.window, "terminal_close", json!({ "id": closed })).unwrap();
+    assert_eq!(hears(), ("terminal-ended", closed));
+    assert_eq!(lined.log("unsent").len(), 1);
     lined.end();
 }
 

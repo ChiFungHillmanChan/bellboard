@@ -297,7 +297,7 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 /* The switch of a schedule stands above its buttons, with what has to be done before it can be used. */
 .plan { display: grid; justify-items: end; gap: 10px; }
 .plan .line { align-items: center; }
-.section .wrong { color: var(--orange-text); }
+.section .wrong, #queue .wrong { color: var(--orange-text); }
 :is(#schedules, #account-rules) > .add { margin: 10px 0 0; }
 #schedules > .small:last-child { margin-top: 10px; }
 :is(#idle-list, #queue) .pref .small, #schedules .pref p { word-break: keep-all; } /* also "分鐘" is on one line: Chinese has no spaces to hold together */
@@ -436,7 +436,7 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 .term .xterm-cursor { animation: none !important; }
 
 /* ---- the message box ---- */
-:is(.grow, #first-row, .field) textarea {
+:is(.grow, #first-row, .field, .unsent) textarea {
   font: 13px/18px var(--ui); color: var(--text); width: 100%; min-width: 0; margin: 0; padding: 8px 12px; resize: none; border: 1px solid var(--line); border-radius: 12px;
   background: var(--control); user-select: text; -webkit-user-select: text;
 }
@@ -450,6 +450,9 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 /* Room for two lines, always: a longer sentence must not push the terminal. */
 #say-note { grid-column: 1 / -1; height: 34px; font-size: 12px; line-height: 17px; color: var(--second); text-wrap: pretty; }
 .say.alert #say-note { color: var(--orange-text); }
+/* In its place, once the agent has ended: what nobody has got. */
+.unsent { flex: none; padding: 10px 18px 12px; border-top: 1px solid var(--line); }
+.unsent label { display: block; margin-bottom: 6px; font-size: 12px; line-height: 17px; color: var(--orange-text); }
 
 /* ---- the account of this agent is full ---- */
 /* Two lines, and in full under the pointer. Where there is no message box it has its own place. */

@@ -2084,6 +2084,21 @@ try {
     await decide(false);
   });
 
+  await scene("one of the line that did not start stays there, and says why and no longer when", async () => {
+    await run(`${full}push({ id: "A" }); waits(["/w/one", { first: "mend it", failed: "noFolder" }], ["/w/two"], ["/w/three", { failed: "failed" }])`);
+    const says = async () => (await inLine()).map(([, , words]) => words.split(" · ")[1]);
+    await shows(says, ["did not start: Its folder was not found.", "starts when fewer than 3 are working", "did not start: Its terminal could not be opened."]);
+    const colors = await run(`return $$("#queue .pref .small").map((n) => getComputedStyle(n).color)`);
+    assert.deepEqual([colors.length, colors[0] === colors[2], colors[0] === colors[1]], [3, true, false], `it looks like a warning: ${colors}`);
+    await run(`news({ held: null })`);
+    await shows(says, ["did not start: Its folder was not found.", "starts in a moment", "did not start: Its terminal could not be opened."], "the app does not try it again by itself");
+    assert.deepEqual(await run(`return $$("#queue .pref")[0].querySelector(".begins").textContent + $$("#queue button").slice(0, 2).map((n) => ", " + n.textContent + (n.disabled ? " (off)" : "")).join("")`), "mend it, Start now, Remove");
+    await run(`await wait(700); $$("#queue button")[0].click()`);
+    await shows(() => called("queue_start"), [{ id: 1 }], "the user can");
+    await run(`settings.lang = "zh"; push({ id: "A" })`);
+    await shows(says, ["沒有開啟：找不到它的資料夾。", "即將開啟", "沒有開啟：未能開啟它的 Terminal。"]);
+  });
+
   await scene("those that wait for the same folder are told apart by their place, and by how their first message begins", async () => {
     const [long, deep] = ["mend the <b>login</b> page & then ".repeat(4).slice(0, 119) + "…", `/w/${"a-folder-with-a-long-name/".repeat(6)}shop`];
     await run(`${full}openedByApp(9); push({ id: "beside", terminal: 9 }); waits(["/w/shop", { first: "go on" }], ["/w/shop", { first: ${JSON.stringify(long)} }], ["/w/shop"], ["/w/shop"], [${JSON.stringify(deep)}, { first: ${JSON.stringify(long)}, account: "work", phone: true }])`);
@@ -5213,6 +5228,31 @@ try {
     await until(async () => assert.deepEqual(await sayBox(), ["", true, hint]));
     await run(`on["first-unsent"]({ payload: { key: "claude:L", id: 7, why: "asking", text: "from the line" } })`);
     await until(async () => assert.equal((await sayBox())[0], "from the line", "it is not lost"));
+  });
+
+  await scene("a first message whose agent has ended stands under its terminal, where it can be copied", async () => {
+    const kept = () => run(`const node = $$("#unsent")[0], text = $$("#unsent-text")[0]; return node?.checkVisibility() ? [node.querySelector("label").textContent, text.value, text.readOnly] : null`);
+    const notice = () => run(`return $$("#notice")[0].checkVisibility() ? $$("#notice")[0].textContent : ""`);
+    const words = "This message was not sent. You can copy it here.";
+    // It has ended before the page knows the number of its terminal.
+    await run(`push({ id: "A" }); window.ends = (id, text) => { on["first-unsent"]({ payload: { key: null, id, why: "ended", text } }); on["terminal-ended"]({ payload: id }); };
+      replies.open_here = async () => { ends(made + 1, "fix it\\nplease"); return ++made; };
+      $$("[data-new]")[0].click(); $$("#tools input").find((n) => n.value === "claude").click(); $$("#folder")[0].value = "/w/shop"; $$("#first")[0].value = "fix it\\nplease"; $$("#new-start")[0].click()`);
+    await shows(kept, [words, "fix it\nplease", true]);
+    assert.deepEqual([await sayBox(), await notice()], [null, ""], "nobody is there to send it to");
+    assert.equal(await run(`return $$("#unsent-text")[0].dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))`), true, "the menu with Copy is there");
+    // One that the app has started from the line, while the user looks at that.
+    await run(`openedByApp(7); ends(7, "from the line")`);
+    await shows(notice, "shop: The first message was not sent. Its tool had ended before that.");
+    assert.equal((await kept())[1], "fix it\nplease");
+    const last = () => run(`$$("#side-tabs [role=tab]").at(-1).click()`);
+    await last();
+    await shows(async () => [await kept(), await notice()], [[words, "from the line", true], ""]);
+    await run(`openedByApp(8); on["terminal-ended"]({ payload: 8 })`);
+    await last();
+    await shows(kept, null, "nothing is left of this one");
+    await run(`$$("#side-tabs [role=tab]")[0].click(); settings.lang = "zh"; push({ id: "A" })`);
+    await shows(kept, ["這則訊息沒有送出，你可以在這裏複製。", "fix it\nplease", true]);
   });
 
   const space = async () => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: " ", code: "Space", text: type === "keyDown" ? " " : undefined, windowsVirtualKeyCode: 32 }); };

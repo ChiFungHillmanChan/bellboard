@@ -92,14 +92,15 @@ function say(node, text) {
 }
 
 /** One setting: its name and one plain sentence on the left, its control, if it has one, on the right. `facts`: in place
- *  of `hint`, for what comes from outside. */
+ *  of `hint`, for what comes from outside. `wrong`: these say that something is wrong. */
 export function row(props) {
   const [name, sentence, place] = [el("b"), el("p", "small"), el("div", "control")];
   const node = el("div", "pref", el("div", "", name, sentence), place);
-  node.update = ({ label, hint, facts, control }) => {
+  node.update = ({ label, hint, facts, wrong, control }) => {
     if (label !== undefined) put(name, label);
     if (hint !== undefined) say(sentence, hint);
     if (facts !== undefined) put(sentence, facts);
+    if (wrong !== undefined) sentence.classList.toggle("wrong", wrong);
     if (control && control !== node.control) place.replaceChildren(node.control = control);
     // For who cannot see that they stand side by side.
     if (node.control?.getAttribute("role") === "group") node.control.setAttribute("aria-label", name.textContent);

@@ -84,6 +84,10 @@ pub struct QueuedView {
     /// wait for the same folder apart. The message is lost when they take this one out, so the page asks before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first: Option<String>,
+    /// Why it could not start: a code. The app does not try it again by itself. The user can, and what they have typed for
+    /// it is still there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<&'static str>,
 }
 
 /// At most so many characters of a first message are for the page. All of it can be very long, and it is told of the
@@ -522,7 +526,7 @@ fn comes(hub: &Hub, id: u64, called: Moment, due: Option<i64>) -> Result<Arc<Com
     }
     let working = working(&shown, &terminals, &line, called);
     let room = may_start(working, settings.most_working, settings.hold_busy, line.full);
-    let ahead = || line.waiting.last().map(|one| one.view.why).or_else(|| line.comes.values().filter(|run| run.counts(called)).find_map(|run| run.place.err()));
+    let ahead = || line.waiting.iter().rfind(|one| one.view.failed.is_none()).map(|one| one.view.why).or_else(|| line.comes.values().filter(|run| run.counts(called)).find_map(|run| run.place.err()));
     let place = room.err().or_else(ahead).map_or(Ok(()), Err);
     let run = Arc::new(Coming { id, called, due, place, goes: OnceLock::new(), over: OnceLock::new() });
     if let Some(other) = line.comes.insert(id, run.clone()) {
@@ -552,7 +556,7 @@ pub fn wait<R: Runtime>(app: &AppHandle<R>, new: New, why: Held, run: Option<&Co
     run.map_or(Ok(()), |run| run.ready(&hub, true))?;
     line.last += 1;
     let first = new.first.as_deref().and_then(beginning);
-    let view = QueuedView { id: line.last, tool: new.tool.clone(), folder: new.folder.clone(), account, since: now_ms(), why, schedule, phone: new.phone, first };
+    let view = QueuedView { id: line.last, tool: new.tool.clone(), folder: new.folder.clone(), account, since: now_ms(), why, schedule, phone: new.phone, first, failed: None };
     // Right behind the last one that goes before it.
     let behind = |mine| line.waiting.iter().rposition(|one| turn(one.by, one.due).is_none_or(|turn| turn < mine)).map_or(0, |at| at + 1);
     let at = turn(by, due).map_or(line.waiting.len(), behind);
@@ -562,8 +566,9 @@ pub fn wait<R: Runtime>(app: &AppHandle<R>, new: New, why: Held, run: Option<&Co
 }
 
 /// Opens one of the line that `starts` already, and takes it out. The page hears of the terminal first. One that cannot
-/// be opened has its place again if it `stays` for that reason. Otherwise it leaves the line too, and that is written
-/// down: at no moment could it be started once more.
+/// be opened has its place again if it `stays` for that reason. One of the user's own always has, and says why: nobody else
+/// has what they have typed for it. Otherwise it leaves the line too, and that is written down: at no moment could it be
+/// started once more.
 fn begin<R: Runtime>(app: &AppHandle<R>, id: u64, new: New, by: By, ready: Ready, stays: fn(&str) -> bool) -> Result<(), &'static str> {
     let began = now_ms();
     let opened = open(app, new.clone().into(), 100, 30, None, by, ready);
@@ -571,8 +576,12 @@ fn begin<R: Runtime>(app: &AppHandle<R>, id: u64, new: New, by: By, ready: Ready
     let mut line = lock(&hub.line);
     let at = line.waiting.iter().position(|one| one.view.id == id);
     let lost = match (opened, at) {
-        (Err(why), Some(at)) if stays(why) => {
-            line.waiting[at].starts = false;
+        (Err(why), Some(at)) if by == By::User || stays(why) => {
+            let one = &mut line.waiting[at];
+            one.starts = false;
+            if by == By::User && why != "updating" {
+                one.view.failed = Some(why);
+            }
             None
         }
         (_, Some(at)) => {
@@ -730,8 +739,10 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
     let soon = line.opened.is_some_and(|at| (0..BETWEEN).contains(&(now - at)));
     let mut next = None;
     if room.is_ok() && !soon && !hub.leaves() && !line.waiting.iter().any(|one| one.starts) {
+        // One that could not start waits for the user, and holds up nobody.
+        let first = line.waiting.iter_mut().find(|one| one.view.failed.is_none());
         // While nobody has looked at the clock the computer may have slept, and then no run of a schedule starts any more.
-        if let Some(one) = line.waiting.first_mut().filter(|one| known || one.by == By::User) {
+        if let Some(one) = first.filter(|one| known || one.by == By::User) {
             one.starts = true;
             next = Some((one.view.id, one.new.clone(), one.by, one.view.schedule.clone(), one.over.clone()));
             line.opened = Some(now);
@@ -753,8 +764,10 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
             Some(_) => in_time(&hub, called),
         };
         // The new version may still not come, and then it has its place.
-        if begin(&app, id, new, by, &ready, |why| why == "updating").is_ok() {
-            note(&app, Kind::Started, name, tool, folder, account, "queue");
+        match begin(&app, id, new, by, &ready, |why| why == "updating") {
+            Ok(()) => note(&app, Kind::Started, name, tool, folder, account, "queue"),
+            Err(why) if by == By::User && why != "updating" => note(&app, Kind::Skipped, name, tool, folder, account, why),
+            Err(_) => {} // that of a schedule is written down already
         }
     });
 }

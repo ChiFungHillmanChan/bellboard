@@ -80,8 +80,9 @@ function drawIdle(node, ctx) {
 }
 
 /** The agents that wait. What each waits for is what the app has found now: when there is room for one, the first has its
- *  turn within seconds. `most`: the user's limit. `last`: what has the focus when nobody waits any more. */
-export function drawQueue(node, { auto, most, home, t, span, toolOf, nameInLine, onStart, onRemove }, last) {
+ *  turn within seconds. One that could not start then says why, and waits for the user. `most`: the user's limit. `whyNot`:
+ *  the words for such a code. `last`: what has the focus when nobody waits any more. */
+export function drawQueue(node, { auto, most, home, t, span, toolOf, nameInLine, whyNot, onStart, onRemove }, last) {
   const rows = node.lastElementChild;
   keepPlace(rows, () => last, () => sync(rows, auto.queue, ({ id }) => String(id), ({ id }) => {
     const [start, out] = [inList("btn", (event) => onStart(id, event)), inList("btn", (event) => onRemove(id, event))];
@@ -93,8 +94,8 @@ export function drawQueue(node, { auto, most, home, t, span, toolOf, nameInLine,
   }, (line, one) => {
     const { start, out, tool, schedule, phone, place, begins } = line.parts;
     const at = auto.queue.indexOf(one) + 1;
-    const why = auto.held ? t(`queue.why.${one.why}`, most) : t("queue.soon");
-    line.update({ label: shortPath(one.folder, home), facts: `${t("waitingFor", whole(span(Date.now() - one.since)))} · ${why}` });
+    const why = one.failed ? t("queue.didNot", whyNot(one.failed)) : auto.held ? t(`queue.why.${one.why}`, most) : t("queue.soon");
+    line.update({ label: shortPath(one.folder, home), facts: `${t("waitingFor", whole(span(Date.now() - one.since)))} · ${why}`, wrong: Boolean(one.failed) });
     line.querySelector("b").title = one.folder;
     put(tool, toolOf(one));
     putCut(schedule, one.schedule ? t("queue.schedule", one.schedule) : "");

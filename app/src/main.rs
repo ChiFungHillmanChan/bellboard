@@ -297,6 +297,16 @@ struct First {
     typed: u8,
 }
 
+/// What the page hears when nobody has got a first message.
+#[derive(Clone, Serialize)]
+struct Unsent {
+    key: Option<String>,
+    id: u32,
+    why: &'static str,
+    /// The page does not know it when the agent comes from the line.
+    text: String,
+}
+
 /// Every terminal of this app has a number, and none is given twice.
 #[derive(Default)]
 struct Terminals {
@@ -796,9 +806,9 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             missed = written.missed;
             // One that was closed from here did not end by itself.
             if !written.closing {
-                // Its first message goes with it. A schedule that has opened it has done nothing then.
-                if open.first.is_some() && open.by != By::User {
-                    unsent = Some((open.by, open.tool.clone(), open.folder.clone(), open.terminal.account.clone()));
+                // Nobody has got its first message. A schedule that has opened it has done nothing then.
+                if let Some(first) = open.first {
+                    unsent = Some((first.text, open.by, open.tool.clone(), open.folder.clone(), open.terminal.account.clone()));
                 }
                 if open.unseen {
                     alone = Some((open.written.clone(), open.tool, open.folder, open.terminal.account));
@@ -814,9 +824,13 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         if missed {
             let _ = handle.emit("terminal-behind", id); // now it gets the last words, and nothing comes after them
         }
+        if let Some((text, ..)) = &unsent {
+            // Before the end, so that the page has the text when it draws that.
+            let _ = handle.emit("first-unsent", Unsent { key: hub.session_in(id).map(|s| s.key), id, why: "ended", text: text.clone() });
+        }
         let _ = handle.emit("terminal-ended", id);
         hub.refresh_now();
-        if let Some((by, tool, folder, account)) = unsent {
+        if let Some((_, by, tool, folder, account)) = unsent {
             auto::unsent(&hub, by, "ended");
             auto::note(&handle, Kind::Unsent, String::new(), tool, folder.to_string_lossy().into_owned(), account, "ended");
         }
@@ -1339,14 +1353,6 @@ fn take_back(hub: &Hub, id: u32, text: &str) -> bool {
 /// that the terminal or the app may end. Only right after a look of the board, and that must not lead to another look: it
 /// would try it again at once.
 fn say_first<R: Runtime>(app: &AppHandle<R>) {
-    #[derive(Clone, Serialize)]
-    struct Unsent {
-        key: Option<String>,
-        id: u32,
-        why: &'static str,
-        /// The page does not know it when the agent comes from the line.
-        text: String,
-    }
     let hub = app.state::<Hub>();
     let waiting: Vec<u32> = lock(&hub.terminals).open.iter().filter(|(_, open)| open.first.is_some()).map(|(id, _)| *id).collect();
     for id in waiting {

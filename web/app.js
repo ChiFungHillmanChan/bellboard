@@ -91,7 +91,7 @@ $("clear").addEventListener("click", () => {
 });
 
 // ---- what can be done with a session
-let trouble = null; // { key, text }: shown in the open view, or at the top; "settings" above Settings, and only there. `boxed`: the message box says it too. `byMenu`: it is about the icon's menu
+let trouble = null; // { key, text }: shown in the open view, or at the top; "settings" above Settings, and only there. `boxed`: it is said below `terminal` too. `byMenu`: it is about the icon's menu
 let past = null; // conversations from before, once they have been asked for
 const find = (key) => sessions().find((s) => s.key === key) ?? past?.find((s) => s.key === key);
 /** What can be done with a tool: "full", "phone" or "accounts" (`ToolInfo` in core/src/types.rs). */
@@ -633,6 +633,8 @@ const toolInLine = (one) => toolOf({ ...one, account: one.account ?? "" });
 /** What one of the line is called: it has no name yet, and nothing tells it from the others but this. */
 const nameInLine = (one) => [one.schedule && t("queue.schedule", one.schedule), toolInLine(one), shortPath(one.folder, state?.home ?? "")].filter(Boolean).join(", ");
 const inLine = (id) => auto.queue.find((one) => one.id === id);
+/** Why one of them could not start. Its schedule can have been changed while it was being opened. */
+const whyNot = (code) => (code === "failed" ? t("queue.failed") : code === "off" ? t("queue.off") : reason(code));
 
 /** Starts one of the line now. Beside the button stands what it waits for, so there is no question. */
 async function startNow(id) {
@@ -642,8 +644,7 @@ async function startNow(id) {
   render();
   await invoke("queue_start", { id }).catch((code) => {
     if (code === "gone") return; // it is being opened already
-    // Its schedule can have been changed while it was being opened.
-    trouble = { key: "line", text: `${nameInLine(one)}: ${code === "failed" ? t("queue.failed") : code === "off" ? t("queue.off") : reason(code)}` };
+    trouble = { key: "line", text: `${nameInLine(one)}: ${whyNot(code)}` };
     render();
   });
 }
@@ -663,7 +664,7 @@ function renderQueue() {
   const { queue } = auto;
   $("queue").hidden = showsPast || !queue.length;
   const act = (run) => (id, event) => { if (isMeant(settleLine, event)) run(id); };
-  drawQueue($("queue"), { auto, most: state?.settings.mostWorking, home: state?.home ?? "", t, span, toolOf: toolInLine, nameInLine, onStart: act(startNow), onRemove: act(takeOut) }, bar.querySelector("[data-new]"));
+  drawQueue($("queue"), { auto, most: state?.settings.mostWorking, home: state?.home ?? "", t, span, toolOf: toolInLine, nameInLine, whyNot, onStart: act(startNow), onRemove: act(takeOut) }, bar.querySelector("[data-new]"));
   $("in-line").hidden = !queue.length;
   put($("in-line"), queue.length ? t("queue.count", queue.length) : "");
   $("in-line").title = t("queue.open");
@@ -803,7 +804,7 @@ function render() {
   });
 
   const source = state?.source;
-  if ((trouble?.boxed && trouble.key === side.current.key) || (trouble?.key === "settings" && !settingsOpen())) trouble = null;
+  if ((trouble?.boxed && (trouble.key === side.current.key || trouble.terminal === side.current.terminal)) || (trouble?.key === "settings" && !settingsOpen())) trouble = null;
   const notice = failure ?? (trouble && trouble.key !== side.current.key ? trouble.text : null) ?? (source === "none" ? [t("sourceNone"), state.lastError].filter(Boolean).join(" ") : source === "cli" ? t("sourceCli") : "");
   $("notice").hidden = !notice;
   put($("notice"), notice);
@@ -1442,9 +1443,10 @@ await listen("auto", ({ payload }) => hear(payload));
 await listen("noted", () => { readLog(); readShown(); });
 await listen("first-unsent", ({ payload: { key, id, why, text } }) => {
   firstUnsent(id, why, text);
-  // Said where the user looks now: they think that it works.
-  const s = side.current.terminal !== id && find(key);
-  if (s) trouble = { key, text: `${nameOf(s)}: ${why === "unsent" ? reason(why) : t("say.first", reason(why))}`, boxed: true };
+  // Said where the user looks now: they think that it works. One that has ended at once was never on the board.
+  const about = terminals.get(id);
+  const s = side.current.terminal !== id && (find(key) ?? (about && { ...about, cwd: about.folder ?? "" }));
+  if (s) trouble = { key: key ?? `terminal ${id}`, terminal: id, text: `${nameOf(s)}: ${why === "unsent" ? reason(why) : t("say.first", reason(why))}`, boxed: true };
   renderAwake();
 });
 await listen("terminal-ended", ({ payload }) => {
