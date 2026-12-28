@@ -3,6 +3,7 @@
 //! This app only knows which folder is which. It never reads, copies or moves a sign-in, and it
 //! never changes to another account by itself.
 
+use crate::file;
 use crate::tools::{CLAUDE, CODEX};
 use crate::types::AccountInfo;
 use crate::usage::Usage;
@@ -234,12 +235,7 @@ impl Accounts {
     }
 
     fn save(&self) -> io::Result<()> {
-        if let Some(dir) = self.file.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let draft = self.file.with_extension("json.new");
-        fs::write(&draft, serde_json::to_vec(&self.saved)?)?;
-        fs::rename(&draft, &self.file)
+        file::write(&self.file, &serde_json::to_vec(&self.saved)?)
     }
 }
 

@@ -10,6 +10,7 @@ pub mod claude;
 pub mod cli;
 pub mod codex;
 pub mod control;
+mod file;
 pub mod history;
 pub mod launch;
 pub mod load;

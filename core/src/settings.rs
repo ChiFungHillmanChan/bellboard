@@ -1,10 +1,10 @@
 //! The user's choices, in one small JSON file.
 
+use crate::file;
 use crate::types::Settings;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::fs;
-use std::io;
 use std::path::PathBuf;
 
 pub struct SettingsStore {
@@ -53,19 +53,9 @@ impl SettingsStore {
         if !fields.iter().all(|(key, value)| apply(&mut next, key, value)) {
             return Err("bad-settings".into());
         }
-        self.save(next).map_err(|e| format!("could not save settings: {e}"))?;
+        file::write(&self.path, json!(next).to_string().as_bytes()).map_err(|e| format!("could not save settings: {e}"))?;
         self.current = next;
         Ok(next)
-    }
-
-    /// Written beside the real file and moved into place, so a crash cannot leave half a file.
-    fn save(&self, settings: Settings) -> io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let draft = self.path.with_extension("json.new");
-        fs::write(&draft, json!(settings).to_string())?;
-        fs::rename(&draft, &self.path)
     }
 }
 

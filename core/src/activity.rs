@@ -1,9 +1,10 @@
 //! What the app did by itself, for the user to read later: one short entry for each time, in one small JSON file.
 
+use crate::file;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::io;
 use std::path::PathBuf;
-use std::{fs, io};
 
 /// How many are kept.
 pub const MOST: usize = 200;
@@ -60,11 +61,7 @@ impl Activities {
     /// Puts what is in the file behind what is known already. A file that is there and cannot be read now is tried
     /// again when something is added.
     fn read(&mut self) {
-        let bytes = match fs::read(&self.file) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => vec![],
-            Err(_) => return,
-        };
+        let Ok(bytes) = file::read(&self.file) else { return };
         let saved: Vec<Value> = serde_json::from_slice(&bytes).unwrap_or_default();
         self.list.extend(saved.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()));
         self.list.truncate(MOST);
@@ -87,14 +84,8 @@ impl Activities {
         self.list.clone()
     }
 
-    /// Written beside the real file and moved into place, so a crash cannot leave half a file.
     fn save(&self) -> io::Result<()> {
-        if let Some(dir) = self.file.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let draft = self.file.with_extension("json.new");
-        fs::write(&draft, serde_json::to_vec(&self.list)?)?;
-        fs::rename(&draft, &self.file)
+        file::write(&self.file, &serde_json::to_vec(&self.list)?)
     }
 }
 
@@ -102,6 +93,7 @@ impl Activities {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs;
 
     fn entry(at: i64) -> Activity {
         Activity { at, kind: Kind::Unsent, name: format!("stand-in {at}"), tool: "codex".into(), folder: "/w/shop".into(), why: "notIdle".into() }
