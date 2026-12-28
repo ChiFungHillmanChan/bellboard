@@ -2485,6 +2485,7 @@ try {
         await run(`replies.schedule_put = async () => { throw "${code}"; }`);
         await saves();
         await shows(says, [[[field, words[lang][code]]], focus, 1], `${lang}, ${code}`);
+        if (code !== "badTool") assert.ok(await run(`return getComputedStyle($$("#${field}")[0]).borderTopColor === getComputedStyle($$("#${field}-error")[0]).color`), `the edge of the field is red too: ${code}`);
       }
     }
     assert.deepEqual(await run(`return ["name", "folder", "first", "time"].map((id) => $$("#plan-" + id)[0].value)`), ["nightly", "/w/shop", "go on", "09:00"]);
