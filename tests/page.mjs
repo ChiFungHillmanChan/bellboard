@@ -390,6 +390,22 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
+  await scene("the second half of a double click takes the keys from no terminal that has come with the first", async () => {
+    await run(`push({ id: "J", job: "j", kind: "background" }); $$(".row .name")[0].click(); await till(() => $$("#side-here")[0].checkVisibility())`);
+    const at = await middle("#side-here");
+    await clickAt(at);
+    await terminalHasKeys();
+    await run(`push({ id: "J", job: "j", terminal: 1 }); await framed()`);
+    await clickAt(at, 2);
+    await run(`await framed()`);
+    await press("x");
+    assert.deepEqual((await called("terminal_type")).map(({ text }) => text), ["x"]);
+    // A click of its own still leads to a button there.
+    await click("#side-stop");
+    await question('Stop "J"?');
+    await decide(false);
+  });
+
   await scene("stopping is never removing, and a terminal decides whose view it is", async () => {
     for (const [status, title] of [["unknown", 'Stop "D"?'], ["blocked", 'Remove "D" from the list?']]) {
       await run(`push({ id: "D", job: "d", kind: "background", status: "${status}", pid: null }); $$(".row .end")[0].click()`);

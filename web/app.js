@@ -203,6 +203,8 @@ function openSide(s) {
 /** For the buttons of the panel. The second half of a double click is for none of them: with the first one the panel has
  *  come under the pointer, or another button has come to where that one was. */
 const once = (act) => (event) => { if (event.detail < 2) act(event); };
+// Nor does it take the keys from the terminal that has come with the first one.
+document.querySelector(".side-head").addEventListener("mousedown", (event) => { if (event.detail > 1) event.preventDefault(); });
 $("side-close").addEventListener("click", once(() => { side.close(); render(); }));
 /** Gives the panel the whole window, or the board its room again. `toTerminal`: the user goes on there. */
 function turnWide(toTerminal) {
