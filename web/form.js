@@ -9,10 +9,7 @@ export function drawCards(box, name, cards, chosen, onPick) {
   sync(box, cards, ([value]) => value, ([value]) => {
     const input = Object.assign(el("input"), { type: "radio", name, value });
     input.addEventListener("change", () => onPick(value));
-    const node = el("label", "tool", input, el("span"));
-    input.addEventListener("focus", () => node.classList.toggle("focus", input.matches(":focus-visible")));
-    input.addEventListener("blur", () => node.classList.remove("focus"));
-    return node;
+    return el("label", "tool", input, el("span"));
   }, (node, [value, words]) => {
     const [input, label] = node.children;
     input.checked = value === chosen;
@@ -46,5 +43,11 @@ export function slides(form) {
     // It has less room now, or more. Whoever types there goes on seeing it.
     if (upper.contains(document.activeElement)) document.activeElement.scrollIntoView({ block: "nearest" });
   }).observe(upper);
+  // Of a box for several lines a browser shows only the line with the cursor to who comes there with the keyboard. Under
+  // the mouse nothing may move.
+  let tab = false;
+  form.addEventListener("keydown", ({ key }) => { tab = key === "Tab"; });
+  form.addEventListener("pointerdown", () => { tab = false; });
+  upper.addEventListener("focusin", ({ target }) => { if (tab) target.scrollIntoView({ block: "nearest" }); });
   return mark;
 }

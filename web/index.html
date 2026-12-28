@@ -87,7 +87,7 @@
   </aside>
 </div>
 
-<dialog id="new" aria-labelledby="new-h">
+<dialog id="new" class="tall" aria-labelledby="new-h">
   <form id="new-form">
     <div id="new-what">
       <h2 id="new-h"></h2>
@@ -123,6 +123,59 @@
         <button type="submit" class="btn go" id="new-start"></button>
         <button type="button" class="btn" id="held-anyway" data-t="queue.anyway" aria-describedby="held-why" hidden></button>
         <button type="button" class="btn go" id="held-wait" data-t="queue.wait" aria-describedby="held-why" hidden></button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="plan" class="tall" aria-labelledby="plan-h">
+  <form id="plan-form" novalidate>
+    <div id="plan-what">
+      <h2 id="plan-h"></h2>
+      <div class="field">
+        <label for="plan-name" data-t="plan.name"></label>
+        <input id="plan-name" type="text" spellcheck="false" autocomplete="off" aria-describedby="plan-name-error">
+        <p class="error" id="plan-name-error"></p>
+      </div>
+      <div class="field">
+        <span class="label" id="plan-tools-l" data-t="toolL"></span>
+        <div class="tools" id="plan-tools" role="radiogroup" aria-labelledby="plan-tools-l" aria-describedby="plan-tools-error"></div>
+        <p class="error" id="plan-tools-error"></p>
+      </div>
+      <div class="field" id="plan-account-row">
+        <label for="plan-account" data-t="accountL"></label>
+        <div class="line"><select id="plan-account"></select></div>
+      </div>
+      <div class="field">
+        <label for="plan-folder" data-t="folderL"></label>
+        <input id="plan-folder" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="~/projects/shop" aria-describedby="plan-folder-error">
+        <p class="error" id="plan-folder-error"></p>
+        <div class="chips" id="plan-folders"></div>
+      </div>
+      <div class="field">
+        <label for="plan-first" data-t="plan.first"></label>
+        <textarea id="plan-first" rows="3" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="plan-first-error"></textarea>
+        <p class="error" id="plan-first-error"></p>
+      </div>
+      <div class="field">
+        <span class="label" id="plan-kinds-l" data-t="plan.whenL"></span>
+        <div class="tools thirds" id="plan-kinds" role="radiogroup" aria-labelledby="plan-kinds-l"></div>
+        <div class="days" id="plan-days" role="group" data-label="plan.daysL" aria-describedby="plan-days-error"></div>
+        <p class="error" id="plan-days-error"></p>
+        <div class="line"><select id="plan-hours" data-label="plan.hoursL"></select><input id="plan-time" type="time" aria-describedby="plan-time-error"></div>
+        <p class="error" id="plan-time-error"></p>
+        <p class="small" data-t="plan.about"></p>
+      </div>
+    </div>
+    <!-- In sight whatever is above it: what leaves the computer, and that a schedule which is on will not be any more. -->
+    <div id="plan-foot">
+      <label class="check" id="plan-phone-check"><input type="checkbox" id="plan-phone" aria-describedby="plan-phone-hint"><span data-t="plan.phone"></span></label>
+      <p class="small" id="plan-phone-hint"></p>
+      <p class="warning" id="plan-off" role="status"></p>
+      <p class="error" id="plan-save-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="btn" id="plan-cancel" data-t="cancel"></button>
+        <button type="submit" class="btn go" id="plan-save" data-t="plan.save" aria-describedby="plan-save-error"></button>
       </div>
     </div>
   </form>

@@ -91,6 +91,7 @@ const what = { full: ["claude", "codex", "antigravity"], phone: ["claude", "anti
 const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
 replies.set_settings = async ({ patch }) => (settings = { ...settings, ...patch });
 replies.get_version = async () => "1.2.3";
+replies.schedules = async () => [];
 const beat = () => on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1, ...look } });
 const push = (...list) => {
   beat();
@@ -814,13 +815,14 @@ try {
     await run(`push(); on["settings-asked"]({ payload: "calls" })`);
     const rows = await run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("[role=switch]")?.getAttribute("aria-label") ?? null, r.querySelector("[role=switch]")?.getAttribute("aria-checked"), r.querySelector("b").textContent, r.querySelector(".small").textContent])`);
     const mac = process.platform === "darwin";
-    assert.deepEqual(rows.map(([, on]) => on ?? "always"), ["true", "true", ...(mac ? ["false"] : []), "always", ...(mac ? ["always"] : []), "always"]);
+    assert.deepEqual(rows.map(([, on]) => on ?? "always"), ["true", "true", ...(mac ? ["false"] : []), "always", ...(mac ? ["always"] : []), "always", "always"]);
     for (const [label, on, name] of rows) assert.equal(label, on ? name : null, "a switch has the name of its row");
     assert.match(rows[0][3], /github\.com/);
     for (const word of ["“claude auth status”", "“codex app-server”", "“agy usage”", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][3].includes(word), word);
-    assert.match(rows.at(mac ? -3 : -2)[3], /30 seconds.*“claude agents --json”.*no switch/);
-    if (mac) assert.match(rows.at(-2)[3], /shell.*no switch/);
-    assert.deepEqual([rows.at(-1)[2], /starts it by itself.*your own choice.*no switch/.test(rows.at(-1)[3])], ["Start agents that wait in line", true]);
+    assert.match(rows.at(mac ? -4 : -3)[3], /30 seconds.*“claude agents --json”.*no switch/);
+    if (mac) assert.match(rows.at(-3)[3], /shell.*no switch/);
+    assert.deepEqual([rows.at(-2)[2], /starts it by itself.*your own choice.*no switch/.test(rows.at(-2)[3])], ["Start agents that wait in line", true]);
+    assert.deepEqual([rows.at(-1)[2], /at its time.*every 20 seconds.*its own switch/.test(rows.at(-1)[3])], ["Start your schedules", true], "that nobody may be looking then is a reason to say when it looks");
     await click("#settings-body [role=switch]");
     assert.deepEqual(await called("set_settings"), [{ patch: { updates: false } }]);
     assert.equal(await run(`return $$("#settings-body [role=switch]")[0].getAttribute("aria-checked")`), "false");
@@ -2208,7 +2210,7 @@ try {
     const rows = () => run(`return $$("#limit .pref").map((n) => [n.querySelector("b").textContent, n.querySelector("[aria-pressed=true]")?.textContent ?? n.querySelector("[role=switch]").getAttribute("aria-checked")])`);
     const [most, busy] = ["At most this many agents working at once", "Warn before starting an agent while memory or the processor is nearly full"];
     await shows(rows, [[most, "Off"], [busy, "false"]]);
-    assert.deepEqual(await run(`return [$$("#settings-body .section > .project").map((n) => n.id), $$("#limit .seg button").map((n) => n.textContent), $$("#limit > .small").at(-1).textContent]`), [["idle-list", "limit", "did"], ["Off", "1", "2", "3", "4", "6", "8"],
+    assert.deepEqual(await run(`return [$$("#settings-body .section > .project").map((n) => n.id), $$("#limit .seg button").map((n) => n.textContent), $$("#limit > .small").at(-1).textContent]`), [["idle-list", "limit", "schedules", "did"], ["Off", "1", "2", "3", "4", "6", "8"],
       "Bellboard never pauses, slows or stops anything that runs. When you start a new agent in this window, you are asked first; an agent that a schedule starts waits in line. Continuing a conversation, a plain terminal and a start in your own terminal app are never held. The first agent always starts."]);
     assert.deepEqual(await run(`return [$$("#limit [role=group]")[0].getAttribute("aria-label"), $$("#limit [role=switch]")[0].getAttribute("aria-label")]`), [most, busy], "each has a name for who cannot see it");
     const load = () => run(`const node = $$("#load")[0]; return node.checkVisibility() ? node.textContent : null`);
@@ -2289,6 +2291,415 @@ try {
     await shows(whoWaits, ["/w/y"], "it is all there when the window is seen again");
     await run(automation);
     await shows(() => run(`return $$("#load")[0].textContent`), "Memory 70%, processor 7%");
+  });
+
+  // ---- schedules
+
+  /** `plan({ … })`: one as the app has it. `plans(…)`: the app has these now, and says so. The commands do what those of the
+   *  app do, as far as a page can see it. */
+  const planned = `window.kept = []; window.numbers = 0; window.shown = 70;
+    window.day = (days, hour = 9) => { const day = new Date(); day.setHours(hour, 0, 0, 0); day.setDate(day.getDate() + days); return day.getTime(); };
+    window.plan = (more) => ({ id: ++numbers, name: "nightly", tool: "claude", folder: "/h/shop", account: "", first: "go on", phone: false, when: { kind: "daily", at: 540 }, on: false, tried: false, last: null, next: null, open: false, ...more });
+    window.plans = (...list) => { kept = list; on.noted({ payload: null }); };
+    /** Something has become of this one. */
+    window.changes = (id, more) => plans(...kept.map((one) => (one.id === id ? { ...one, ...more } : one)));
+    /** The app has opened a terminal for it. */
+    window.runs = (id) => { on["terminal-opened"]({ payload: { id: ++shown, key: null, tool: "claude", folder: "/h/shop", cols: 100, rows: 30, schedule: id } }); changes(id, { open: true, tried: true, last: { at: Date.now(), how: "started" } }); };
+    replies.schedules = async () => structuredClone(kept);
+    replies.schedule_put = async ({ schedule }) => {
+      const old = kept.find(({ id }) => id === schedule.id);
+      const next = { ...plan(), ...old, ...schedule, id: old?.id ?? numbers };
+      if (old && ["tool", "folder", "account"].some((what) => old[what] !== next[what])) Object.assign(next, { on: false, tried: false });
+      kept = old ? kept.map((one) => (one === old ? next : one)) : [...kept, next];
+      return structuredClone(next);
+    };
+    replies.schedule_remove = async ({ id }) => { kept = kept.filter((one) => one.id !== id); };
+    replies.schedule_run = async ({ id }) => runs(id);
+    /** What the user does with the one that has this name. */
+    window.at = (name) => $$("#schedules .pref").find((n) => n.querySelector("b").textContent === name);
+    window.press = async (name, what) => { await till(() => at(name)); [...at(name).querySelectorAll("button")].find((n) => n.textContent === what).click(); };`;
+  /** The list: the name, the words "On the phone" if they are there, and each line under it. */
+  const planList = () => run(`return $$("#schedules .pref").map((n) => [n.querySelector("b").textContent, ...[...n.firstElementChild.querySelectorAll(".tag, p")].filter((part) => part.checkVisibility() && part.textContent).map((part) => part.textContent.replaceAll("\\u00a0", " "))])`);
+  const planNames = async () => (await planList()).map(([name]) => name);
+  /** What stands above and under it. */
+  const planWords = () => run(`return $$("#schedules > h3, #schedules > .small, #schedules > div:not(.rows) button").filter((n) => n.checkVisibility()).map((n) => n.textContent)`);
+  const alone = "Runs only while Bellboard is open and the computer is awake. A run that was missed is not started late.";
+  const answersNothing = "Bellboard never answers a tool's questions: a run that asks something waits for you like any other agent.";
+  /** The dialog is open, with this title. */
+  const editorOpen = (title) => until(async () => assert.deepEqual(await run(`return [$$("#plan")[0].open, $$("#plan-h")[0].textContent]`), [true, title]));
+  const editorGone = () => until(async () => assert.equal(await run(`return $$("#plan")[0].open`), false));
+  /** Types into the fields of the dialog, as somebody would. */
+  const fill = (values) => run(`for (const [id, value] of Object.entries(${JSON.stringify(values)})) { const node = $$("#plan-" + id)[0]; node.value = value; node.dispatchEvent(new Event("input", { bubbles: true })); node.dispatchEvent(new Event("change", { bubbles: true })); }`);
+  const chooses = (kind) => run(`$$("#plan-kinds input").find((n) => n.value === "${kind}").click()`);
+  const saves = () => run(`$$("#plan-save")[0].click()`);
+  const saved = async () => (await called("schedule_put")).map(({ schedule }) => schedule);
+
+  await scene("with no schedule there is one sentence and the button for a new one", async () => {
+    await run(`${planned} push(); ${automation}`);
+    await shows(planWords, ["Schedules", "Start an agent by itself, every day or at the hours that you choose.", "New schedule"]);
+    assert.deepEqual(await run(`return [$$("#schedules .rows")[0].checkVisibility(), $$("#settings-body .section > .project").map((n) => n.id)]`), [false, ["idle-list", "limit", "schedules", "did"]], "no empty table");
+    await run(`settings.lang = "zh"; push()`);
+    await shows(planWords, ["排程", "讓 agent 每日或在你選擇的時間自行開啟。", "新增排程"]);
+  });
+
+  await scene("a schedule says when it runs, when it is due next, and what became of it", async () => {
+    const x = "<img src=x onerror=window.hacked=1>";
+    await run(`${planned} push(); ${automation}; window.last = (how, why, more) => ({ tried: true, last: { at: day(0, 3), how, ...(why && { why }) }, ...more });
+      const weekly = (days) => ({ when: { kind: "weekly", days, at: 510 } });
+      plans(plan({ account: "work", on: true, next: day(0, 14), ...last("started") }), plan({ name: "${x}", tool: "antigravity", folder: "/w/${x}", phone: true, on: true, next: day(1), ...last("missed") }),
+        plan({ name: "new", ...weekly(0b0111110) }), plan({ name: "open", open: true, on: true, next: day(3), when: { kind: "every", hours: 6, from: 545 }, ...last("started") }), plan({ name: "some", ...weekly(0b1000011), ...last("queued", "", { open: true }) }), plan({ name: "all", ...weekly(0b1111111), ...last("skipped", "open") }),
+        plan({ name: "hourly", when: { kind: "every", hours: 1, from: 20 }, on: true, next: day(7), ...last("failed", "noFolder") }), plan({ name: "asked", ...weekly(1), ...last("failed", "asking") }))`);
+    const mon = await run(`return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(day(3)).getDay()]`);
+    const date = await run(`return new Date(day(7)).toLocaleDateString("en", { month: "short", day: "numeric" })`);
+    await shows(planList, [
+      ["nightly", "Claude Code · work · ~/shop", "Every day at 09:00 · next: Today 14:00", "Last run: Today 03:00"],
+      [x, "On the phone", `Antigravity · /w/${x}`, "Every day at 09:00 · next: Tomorrow 09:00", "Missed: the computer was asleep (Today 03:00)"],
+      ["new", "Claude Code · ~/shop", "Monday to Friday at 08:30"],
+      ["open", "Claude Code · ~/shop", `Every 6 hours from 09:05 · next: ${mon} 09:00`, "Last run: Today 03:00, still open"],
+      ["some", "Claude Code · ~/shop", "Sun, Mon and Sat at 08:30", "Waits in line (Today 03:00)"],
+      ["all", "Claude Code · ~/shop", "Every day at 08:30", "Skipped: the last run was still open (Today 03:00)"],
+      ["hourly", "Claude Code · ~/shop", `Every hour from 00:20 · next: ${date} 09:00`, "Failed: Its folder was not there. (Today 03:00)"],
+      ["asked", "Claude Code · ~/shop", "Sun at 08:30", "Failed: its first message was not sent. The agent was asking a question. (Today 03:00)"],
+    ]);
+    assert.deepEqual([await planWords(), await run(`return [$$("#schedules img").length, window.hacked ?? 0]`)], [["Schedules", alone, "New schedule", answersNothing], [0, 0]]);
+    assert.deepEqual(await run(`return $$("#schedules .pref")[1].querySelectorAll("button").length + $$("#schedules .pref button").slice(0, 4).map((n) => " " + n.textContent + "/" + n.getAttribute("aria-label")).join()`), "4 /nightly, Run now/Run now: nightly, Edit/Edit: nightly, Delete/Delete: nightly", "for who cannot see the line");
+    assert.deepEqual(await run(`return $$("#schedules .pref").map((n) => n.querySelectorAll("button")[1].textContent)`), ["Run now", "Run now", "Try now", ...Array(5).fill("Run now")]);
+    // Each of the others that can stand there has words too, in both languages.
+    for (const lang of ["en", "zh"]) for (const [how, whys] of [["skipped", ["open", "removed", "off", "closed", "updating"]], ["failed", ["noFolder", "notInstalled", "noAccount", "tooLong", "failed", "asking", "taken", "noLine", "unsent", "notIdle", "gone", "oneLine"]]]) {
+      await run(`settings.lang = "${lang}"; push(); plans(...${JSON.stringify(whys)}.map((why) => plan({ name: why, ...last("${how}", why) })))`);
+      const said = await until(async () => { const list = await planList(); assert.deepEqual([list.map(([name]) => name), list.every((one) => one.length === 4)], [whys, true]); return list.map((one) => one[3]); });
+      assert.deepEqual([new Set(said).size, said.filter((text) => /undefined|\w\.\w|: \(/.test(text))], [whys.length, []], `${lang}, ${how}: ${said}`);
+    }
+    await run(`plans(plan({ on: true, next: day(1), phone: true, ...last("missed") }), plan({ name: "二", when: { kind: "weekly", days: 0b0101010, at: 510 }, ...last("started") }))`);
+    await shows(planList, [["nightly", "會連接手機", "Claude Code · ~/shop", "每日 09:00 · 下次：明日 09:00", "錯過了：當時電腦在睡眠（今日 03:00）"], ["二", "Claude Code · ~/shop", "逢星期一、三和五 08:30", "上次執行：今日 03:00"]]);
+  });
+
+  await scene("the list of schedules stays as it is under the mouse, and is asked for only when something has happened", async () => {
+    await run(`${planned} kept = [plan({ on: true, tried: true, next: day(1) }), plan({ name: "weekly" })]; push(); on["settings-asked"]({ payload: "general" }); await framed()`);
+    assert.equal((await called("schedules")).length, 0, "nobody looks at them");
+    await run(automation);
+    await shows(planNames, ["nightly", "weekly"], "they are read when the section opens");
+    const before = (await called("schedules")).length;
+    await run(`window.nodes = $$("#schedules button"); nodes[2].focus(); window.changed = 0; new MutationObserver((all) => { changed += all.length; }).observe($$("#schedules")[0], { subtree: true, childList: true, characterData: true, attributes: true }); push(); push({ id: "A" })`);
+    await shows(() => run(`return $$(".row .name").map((n) => n.textContent)`), ["A"], "the page has been drawn");
+    assert.deepEqual([await run(`return changed`), (await called("schedules")).length], [0, before]);
+    // One runs by the clock.
+    await run(`runs(1)`);
+    await shows(async () => (await planList())[0].at(-1).replace(/\d\d:\d\d/, "now"), "Last run: Today now, still open");
+    assert.deepEqual(await run(`return [$$("#schedules button").every((n, i) => n === nodes[i]), document.activeElement === nodes[2]]`), [true, true], "the same buttons, and the focus where it was");
+    // Its terminal ends, and nothing is written down for that.
+    await run(`kept[0].open = false; on["terminal-ended"]({ payload: shown })`);
+    await shows(async () => (await planList())[0].at(-1).replace(/\d\d:\d\d/, "now"), "Last run: Today now");
+    await run(`$$("#settings-done")[0].click(); kept[0].name = "other"; ${automation}`);
+    await shows(planNames, ["other", "weekly"], "read again: the clock or the zone may be another one now");
+  });
+
+  await scene("a schedule can be switched on once it has been tried", async () => {
+    await run(`${planned} push(); ${automation}; plans(plan())`);
+    const knob = () => run(`const node = $$("#schedules [role=switch]")[0], says = document.getElementById(node.getAttribute("aria-describedby")); return [node.disabled, node.getAttribute("aria-checked"), says?.checkVisibility() ? says.textContent : null]`);
+    await shows(knob, [true, "false", "Try it once first"]);
+    await run(`changes(1, { tried: true })`);
+    await shows(knob, [false, "false", null]);
+    await click("#schedules [role=switch]");
+    await shows(knob, [false, "true", null]);
+    const [{ on, id, first, ...rest }] = await saved();
+    assert.deepEqual([on, id, first, "next" in rest, "open" in rest], [true, 1, "go on", false, false], "all of it, but for what only the app knows");
+    await click("#schedules [role=switch]");
+    await shows(knob, [false, "false", null]);
+    await run(`replies.schedule_put = async () => { throw "failed"; }`);
+    await click("#schedules [role=switch]");
+    await shows(() => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), "nightly: That did not work. Please try again.");
+    assert.deepEqual(await knob(), [false, "false", null]);
+    await run(`settings.lang = "zh"; push(); plans(plan())`);
+    await shows(knob, [true, "false", "請先試一次"]);
+  });
+
+  await scene("a new schedule is set up in a dialog, in three plain ways to say when", async () => {
+    await run(`localStorage.setItem("folders", JSON.stringify(["/h/projects/shop", "/w/api"])); localStorage.setItem("tool", "claude"); window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`)));
+    await run(`${planned} paths.antigravity = "/h/bin/agy"; settings.phoneNew = true; madeAccounts = [{ id: "claude", tool: "claude", name: "", email: "", plan: "", limits: [], chosen: false, signedIn: true, at: 1 }, { id: "claude-work", tool: "claude", name: "work", email: "", plan: "", limits: [], chosen: true, signedIn: true, at: 1 }];
+      push(); ${automation}; await till(() => $$("#schedule-add")[0]?.checkVisibility()); $$("#schedule-add")[0].focus(); $$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    const seen = () => run(`const value = (id) => { const node = $$("#plan-" + id)[0]; return node.checkVisibility() ? node.value : null; };
+      return [$$("#plan-tools input").map((n) => [n.value, n.checked].join()).join(" "), value("account"), value("folder"), $$("#plan-kinds input").find((n) => n.checked).value, value("time"), $$("#plan-days input").filter((n) => n.checkVisibility()).map((n) => Number(n.checked)).join(""), value("hours")]`);
+    assert.deepEqual(await seen(), ["claude,true codex,false antigravity,false", "work", "~/projects/shop", "daily", "09:00", "", null], "only tools that take a first message, and the account that new agents get");
+    assert.deepEqual(await run(`return [document.activeElement.id, $$("#plan-phone")[0].checked, $$("#plan-phone-hint")[0].textContent, $$("#plan-kinds label").map((n) => n.textContent), $$("#plan .chips button").map((n) => n.textContent)]`), ["plan-name", false, "", ["Every day at", "On these days at", "Every … hours from"], ["~/projects/shop", "/w/api", "/w/shop"]], "the switch for new agents has no say here, and the folders are those of the other dialog");
+    await run(`$$("#plan .chips button")[1].click()`);
+    await fill({ name: "nightly", first: "run the tests\nand say what fails", time: "03:15" });
+    await run(`$$("#plan-phone")[0].click()`);
+    const [claude, antigravity] = await run(`const { TEXT } = await import("/i18n.js"); return [TEXT.en.confirm.phone.claude, TEXT.en.confirm.phone.antigravity]`);
+    const phone = () => run(`const [check, box, hint] = ["-check", "", "-hint"].map((part) => $$("#plan-phone" + part)[0]); return [check.checkVisibility(), box.checked, hint.textContent, document.getElementById(box.getAttribute("aria-describedby")) === hint]`);
+    await shows(phone, [true, true, claude, true]);
+    const pick = (tool) => run(`$$("#plan-tools input").find((n) => n.value === "${tool}").click()`);
+    await pick("antigravity");
+    await shows(phone, [true, true, antigravity, true]);
+    await pick("codex");
+    await shows(async () => (await phone())[0], false, "Codex has none");
+    await pick("claude");
+    await saves();
+    await editorGone();
+    const one = { id: 0, name: "nightly", tool: "claude", folder: "/w/api", account: "work", first: "run the tests\nand say what fails", phone: true, on: false };
+    assert.deepEqual(await saved(), [{ ...one, when: { kind: "daily", at: 195 } }]);
+    await shows(planNames, ["nightly"]);
+    await shows(() => run(`return document.activeElement.id`), "schedule-add", "the focus goes back to where it was");
+    // Each opens anew. What was typed for the last one is not there.
+    for (const [kind, values, when, words] of [["weekly", { time: "08:30" }, { kind: "weekly", days: 0b0111110, at: 510 }, "Monday to Friday at 08:30"], ["every", { hours: "4", time: "00:20" }, { kind: "every", hours: 4, from: 20 }, "Every 4 hours from 00:20"]]) {
+      await run(`$$("#schedule-add")[0].click()`);
+      await editorOpen("New schedule");
+      assert.deepEqual(await run(`return ["name", "first"].map((id) => $$("#plan-" + id)[0].value).join() + $$("#plan-phone")[0].checked`), ",false");
+      await pick("codex");
+      await chooses(kind);
+      assert.deepEqual((await seen()).slice(3), kind === "weekly" ? ["weekly", "09:00", "0111110", null] : ["every", "09:00", "", "6"]);
+      await fill({ name: kind, first: "go on", folder: "~/shop", ...values });
+      await saves();
+      await editorGone();
+      assert.deepEqual((await saved()).at(-1), { ...one, name: kind, tool: "codex", folder: "/h/shop", account: "", first: "go on", phone: false, when }, "the usual account by its name, and Codex has no phone");
+      await shows(async () => (await planList()).at(-1)[2], words);
+    }
+    // The days and the hours are said in the language of the page.
+    await run(`$$("#schedule-add")[0].click()`);
+    await chooses("weekly");
+    const names = () => run(`return [$$("#plan-days label").map((n) => n.textContent).join(" "), $$("#plan-days input").map((n) => n.getAttribute("aria-label")).join(" "), $$("#plan-hours option").map((n) => n.value + "=" + n.textContent).join(" ")]`);
+    await shows(names, ["Sun Mon Tue Wed Thu Fri Sat", "Sunday Monday Tuesday Wednesday Thursday Friday Saturday", "1=1 hour 2=2 hours 3=3 hours 4=4 hours 6=6 hours 8=8 hours 12=12 hours"]);
+    await run(`settings.lang = "zh"; push()`);
+    await shows(names, ["日 一 二 三 四 五 六", "星期日 星期一 星期二 星期三 星期四 星期五 星期六", "1=1 小時 2=2 小時 3=3 小時 4=4 小時 6=6 小時 8=8 小時 12=12 小時"]);
+    await run(`localStorage.clear()`);
+  });
+
+  await scene("what the app refuses in a schedule is said beside its field, and nothing that was typed is lost", async () => {
+    await run(`${planned} push(); ${automation}; await till(() => $$("#schedule-add")[0]?.checkVisibility()); $$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    await fill({ name: "nightly", folder: "/w/shop", first: "go on" });
+    /** Where a sentence stands now, by the field that a screen reader reads it with, and what has the keys. */
+    const says = () => run(`const errors = $$("#plan .error").filter((n) => n.checkVisibility());
+      return [errors.map((n) => [$$("#plan [aria-describedby~=" + n.id + "]").map((one) => one.id).join(), n.textContent]), document.activeElement.id || document.activeElement.value, $$("#plan [aria-invalid=true]").length]`);
+    const words = {
+      en: { badName: "Give it a name of at most 60 characters.", badTool: "Choose a tool. It has to be Claude Code, Codex or Antigravity.", badFolder: "Say in which folder it works.", badFirst: "Write what the agent is to do, in at most 20,000 characters.", badWhen: "Choose a time." },
+      zh: { badName: "請輸入名稱，最多 60 個字元。", badTool: "請選擇 Claude Code、Codex 或 Antigravity。", badFolder: "請輸入它在哪個資料夾工作。", badFirst: "請寫明 agent 要做甚麼，最多 20,000 個字元。", badWhen: "請選擇時間。" },
+    };
+    const fields = { badName: ["plan-name"], badTool: ["plan-tools", "claude"], badFolder: ["plan-folder"], badFirst: ["plan-first"], badWhen: ["plan-time"] };
+    for (const lang of ["en", "zh"]) {
+      await run(`settings.lang = "${lang}"; push()`);
+      for (const [code, [field, focus = field]] of Object.entries(fields)) {
+        await run(`replies.schedule_put = async () => { throw "${code}"; }`);
+        await saves();
+        await shows(says, [[[field, words[lang][code]]], focus, 1], `${lang}, ${code}`);
+      }
+    }
+    assert.deepEqual(await run(`return ["name", "folder", "first", "time"].map((id) => $$("#plan-" + id)[0].value)`), ["nightly", "/w/shop", "go on", "09:00"]);
+    await fill({ time: "10:00" });
+    await shows(async () => (await says())[0], [], "it goes once something is changed there");
+    // Certain days need one, and that is where it is said.
+    await run(`settings.lang = "en"; push(); replies.schedule_put = async ({ schedule: { when } }) => { throw when.days === 0 ? "badWhen" : "failed"; }`);
+    await chooses("weekly");
+    await run(`$$("#plan-days input").filter((n) => n.checked).forEach((n) => n.click())`);
+    await saves();
+    await shows(says, [[["plan-days", "Choose at least one day."]], "0", 1]);
+    await run(`$$("#plan-days input")[2].click()`);
+    await saves();
+    await shows(async () => (await says())[0], [["plan-save", "That did not work. Please try again."]], "what is about none of them stands above the buttons");
+    // Without a time there is none to send.
+    await run(`replies.schedule_put = async () => { throw "badWhen"; }`);
+    await fill({ time: "" });
+    await saves();
+    await shows(says, [[["plan-time", "Choose a time."]], "plan-time", 1]);
+    assert.deepEqual((await saved()).at(-1).when, { kind: "weekly", days: 0b100, at: 1440 }, "that is no minute of a day, and the app decides");
+    await strike("Escape", 27);
+    await editorGone();
+    await run(`$$("#schedule-add")[0].click()`);
+    await shows(async () => (await says())[0], [], "the next one begins without it");
+  });
+
+  await scene("whoever changes what a schedule starts hears before saving that it is switched off", async () => {
+    await run(`${planned} madeAccounts = ["", "work"].map((name) => ({ id: "claude" + name, tool: "claude", name, email: "", plan: "", limits: [], chosen: !name, signedIn: true, at: 1 }));
+      push(); ${automation}; plans(plan({ on: true, tried: true, phone: true, first: "one\\ntwo", when: { kind: "weekly", days: 0b1000001, at: 75 } }), plan({ name: "off", tried: true, tool: "codex", account: null, when: { kind: "every", hours: 8, from: 60 } }), plan({ name: "old", account: "gone", on: true, tried: true })); await till(() => at("nightly")); at("nightly").querySelectorAll("button")[2].focus(); await press("nightly", "Edit")`);
+    await editorOpen("Edit schedule");
+    const value = (id) => run(`return $$("#plan-${id}")[0].value`);
+    assert.deepEqual(await run(`return ["name", "folder", "first", "time", "account"].map((id) => $$("#plan-" + id)[0].value).concat($$("#plan-days input").map((n) => Number(n.checked)).join(""), $$("#plan-phone")[0].checked)`), ["nightly", "~/shop", "one\ntwo", "01:15", "", "1000001", true]);
+    const off = "This schedule is on. When you save this, it is switched off until you have tried it once again.";
+    const warns = () => run(`const node = $$("#plan-off")[0]; return node.checkVisibility() ? node.textContent : null`);
+    assert.equal(await warns(), null);
+    await fill({ name: "nights", time: "02:00", first: "three" });
+    await run(`$$("#plan-phone")[0].click()`);
+    assert.equal(await warns(), null, "the rest can change while it is on");
+    for (const [change, back] of [[() => fill({ folder: "~/other" }), () => fill({ folder: " /h/shop" })], [() => fill({ account: "work" }), () => fill({ account: "" })], [() => run(`$$("#plan-tools input")[1].click()`), () => run(`$$("#plan-tools input")[0].click()`)]]) {
+      await change();
+      await shows(warns, off);
+      await back();
+      await shows(warns, null, "as it was");
+    }
+    await saves();
+    await editorGone();
+    assert.deepEqual((await saved()).at(-1), { id: 1, name: "nights", tool: "claude", folder: "/h/shop", account: "", first: "three", phone: false, when: { kind: "weekly", days: 0b1000001, at: 120 }, on: true });
+    await shows(() => run(`return [at("nights")?.querySelector("[role=switch]").getAttribute("aria-checked"), document.activeElement.textContent]`), ["true", "Edit"]);
+    await run(`press("nights", "Edit")`);
+    await editorOpen("Edit schedule");
+    await fill({ folder: "~/other" });
+    await saves();
+    await editorGone();
+    await shows(() => run(`const node = at("nights").querySelector("[role=switch]"); return [node.disabled, node.getAttribute("aria-checked")]`), [true, "false"]);
+    // One that is off already loses nothing that has to be said.
+    await run(`press("off", "Edit")`);
+    await editorOpen("Edit schedule");
+    assert.deepEqual([await value("hours"), await value("time")], ["8", "01:00"]);
+    await fill({ folder: "~/other" });
+    await shows(() => value("folder"), "~/other");
+    assert.equal(await warns(), null);
+    await strike("Escape", 27);
+    await editorGone();
+    // An account that is not there any more is not changed for another one by itself.
+    await run(`press("old", "Edit")`);
+    await editorOpen("Edit schedule");
+    assert.deepEqual([await value("account"), await warns()], ["gone", null]);
+  });
+
+  await scene("Try now shows the terminal as Open does, and a run by the clock takes neither the screen nor the keys", async () => {
+    await run(`${planned} push(); ${automation}; plans(plan(), plan({ name: "clock", on: true, tried: true }))`);
+    await shows(planNames, ["nightly", "clock"]);
+    const tabs = () => run(`return $$("#side-tabs [role=tab]").length`);
+    await run(`$$("#schedules [role=switch]")[1].focus(); runs(2)`);
+    await shows(tabs, 1, "it is in the strip");
+    await shows(async () => (await planList())[1].at(-1).endsWith("still open"), true);
+    assert.deepEqual(await run(`return [$$("#settings")[0].hidden, $$(".term").some((n) => n.checkVisibility()), document.activeElement === $$("#schedules [role=switch]")[1]]`), [false, false, true]);
+    await press("x");
+    assert.deepEqual(await called("terminal_type"), []);
+    await run(`press("nightly", "Try now")`);
+    await terminalHasKeys();
+    assert.deepEqual([await run(`return $$("#settings")[0].hidden`), await called("schedule_run")], [true, [{ id: 1 }]]);
+    // There is never a second one beside it.
+    await run(`on["terminal-ended"]({ payload: shown }); replies.schedule_run = async () => { throw "open"; }; ${automation}; press("nightly", "Run now")`);
+    await shows(() => run(`return [$$("#settings")[0].hidden, $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent]`), [false, "nightly: Its last run is still open. Close it first, or go on with it."]);
+    await run(`replies.schedule_run = async () => { throw "noFolder"; }; press("nightly", "Run now")`);
+    await shows(() => run(`return $$("#notice")[0].textContent`), "nightly: Its folder was not found.");
+    // Whoever has gone on to something else stays there.
+    const slowly = `let go; replies.schedule_run = ({ id }) => new Promise((done) => { window.opens = () => { runs(id); done(null); }; }); window.opens = null; press("nightly", "Run now"); await till(() => window.opens)`;
+    for (const [away, stays] of [[`$$("#schedule-add")[0].click(); $$("#plan-name")[0].focus()`, "plan-name"], [`$$("#settings-nav button")[0].focus()`, ""], [`$$("#settings-done")[0].click(); $$("#search")[0].focus()`, "search"]]) {
+      const before = await tabs();
+      await run(`${automation}; ${slowly}; ${away}; opens()`);
+      await shows(tabs, before + 1);
+      assert.deepEqual(await run(`await framed(); return [document.activeElement.id, $$("#side")[0].checkVisibility() && $$("#terms")[0].contains(document.activeElement)]`), [stays, false], away);
+      await run(`if ($$("#plan")[0].open) $$("#plan-cancel")[0].click()`);
+    }
+  });
+
+  await scene("a double click on Run now asks for one run", async () => {
+    await run(`${planned} push(); ${automation}; plans(plan({ tried: true })); replies.schedule_run = () => new Promise((done) => { window.opens = () => { runs(1); done(null); }; }); await till(() => at("nightly")); at("nightly").id = "one"`);
+    await click("#one .pair button", 2);
+    await run(`await till(() => window.opens); at("nightly").querySelectorAll(".pair button")[0].click(); opens()`);
+    await terminalHasKeys();
+    assert.equal((await called("schedule_run")).length, 1);
+  });
+
+  await scene("a run that has to wait says so in the list, and has the name of its schedule in the line", async () => {
+    await run(`${full}${planned} replies.schedule_run = async ({ id }) => { changes(id, { open: true, last: { at: day(0, 3), how: "queued" } }); news({ held: "most", queue: [waiting(["/h/shop", { schedule: "<b>nightly</b>", first: "go on" }]), waiting(["/w/x", { first: "go on" }])] }); };
+      push(); ${automation}; plans(plan({ name: "<b>nightly</b>", tried: true })); await press("<b>nightly</b>", "Run now")`);
+    await shows(async () => (await planList())[0].at(-1), "Waits in line (Today 03:00)");
+    assert.deepEqual([await run(`return $$("#settings")[0].hidden`), await barSays()], [false, "2 in line"], "the user stays there");
+    await run(`$$("#settings-done")[0].click()`);
+    await shows(async () => (await inLine()).map(([, tags]) => tags), [["Claude Code", "Schedule: <b>nightly</b>"], ["Claude Code"]]);
+    // It can run again whenever the user wants, so nothing is lost with it.
+    await run(`$$("#queue button")[1].click()`);
+    assert.deepEqual([await called("queue_remove"), await run(`return $$("dialog[open]").length`)], [[{ id: 1 }], 0]);
+    // The line starts it by itself, long after the click.
+    await run(`${automation}; await framed(); runs(1); news({ queue: [] })`);
+    await shows(() => run(`return $$("#side-tabs [role=tab]").length`), 1);
+    assert.deepEqual(await run(`await framed(); return [$$("#settings")[0].hidden, $$(".term").some((n) => n.checkVisibility())]`), [false, false]);
+    await run(`settings.lang = "zh"; news({ queue: [waiting(["/h/shop", { schedule: "nightly" }])] }); $$("#settings-done")[0].click(); push()`);
+    await shows(async () => (await inLine())[0][1], ["Claude Code", "排程：nightly"]);
+  });
+
+  await scene("a schedule is deleted only after a yes, and who goes through them with the keyboard goes on from the next one", async () => {
+    await run(`${planned} push(); ${automation}; plans(plan({ name: "a", first: ${JSON.stringify("mend the <i>login</i> page\n".repeat(9))} }), plan({ name: "b", open: true }), plan({ name: "c" }))`);
+    await shows(planNames, ["a", "b", "c"]);
+    const at = () => run(`const has = document.activeElement; return has === document.body ? "nowhere" : has.getAttribute("aria-label") ?? has.textContent`);
+    await run(`$$("#schedules .pref")[0].querySelectorAll("button")[3].focus()`);
+    await pressEnter();
+    const [text, yes] = await question('Delete "a"?');
+    assert.match(text, /^The first message that you typed for it goes with it: “mend the <i>login<\/i> page mend .{80,}…”$/);
+    assert.equal(yes, "Delete");
+    await decide(false);
+    assert.deepEqual(await called("schedule_remove"), []);
+    await shows(at, "Delete: a");
+    for (const [name, next] of [["a", "Delete: b"], ["b", "Delete: c"], ["c", "New schedule"]]) {
+      await pressEnter();
+      const [text] = await question(`Delete "${name}"?`);
+      assert.equal(text.includes("Its last run is not closed"), name === "b", text);
+      await run(`$$("#confirm-yes")[0].focus()`);
+      await closes(() => pressEnter());
+      await shows(at, next);
+    }
+    assert.deepEqual((await called("schedule_remove")).map(({ id }) => id), [1, 2, 3]);
+    await run(`plans(plan()); replies.schedule_remove = async () => { throw "failed"; }; press("nightly", "Delete")`);
+    await question('Delete "nightly"?');
+    await decide(true);
+    await shows(() => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), "nightly: That did not work. Please try again.");
+    assert.deepEqual(await planNames(), ["nightly"]);
+  });
+
+  await scene("in every window the box for the phone, its words and Save are in sight in the dialog for a schedule", async () => {
+    await run(`${planned} paths.antigravity = "/h/bin/agy"; localStorage.setItem("tool", "claude"); push(); ${automation}; plans(plan({ on: true, tried: true, when: { kind: "weekly", days: 1, at: 0 } }))`);
+    await shows(planNames, ["nightly"]);
+    for (const lang of ["en", "zh"]) for (const [width, height] of [[560, 420], [1000, 600], [1280, 820]]) {
+      const where = `${width}x${height} ${lang}`;
+      await resize(width, height);
+      await run(`settings.lang = "${lang}"; push(); $$("#schedules .pref button")[2].click(); await till(() => $$("#plan")[0].open)`);
+      const foot = () => run(`${sees} return ["#plan-phone-check", "#plan-phone-hint", "#plan-off", "#plan-cancel", "#plan-save"].map((what) => $$(what)[0]).filter((n) => n.checkVisibility() && n.textContent).map(sees)`);
+      await shows(foot, [true, true, true], where);
+      assert.deepEqual(await run(`${sees} return [document.activeElement.id, sees(document.activeElement)]`), ["plan-name", true], where);
+      await run(`$$("#plan-phone")[0].click()`);
+      await fill({ folder: "~/other" });
+      await shows(foot, [true, true, true, true, true], `${where}, with all that can stand there`);
+      assert.ok(await run(`return $$("#plan-what")[0].clientHeight > 60`), `${where}: and there is still room for the fields`);
+      // With the keyboard everything can be reached, from the first field to Save. No further: see the other dialog.
+      const reached = [["plan-name", true]];
+      for (let i = 0; i < 40 && reached.at(-1)[0] !== "plan-save"; i++) {
+        await strike("Tab", 9);
+        reached.push(await run(`${sees} const node = document.activeElement; return [node.id || node.value || node.textContent, sees(node.closest("label") ?? node)]`));
+      }
+      const ids = reached.map(([id]) => id);
+      for (const id of ["claude", "plan-folder", "plan-first", "weekly", "0", "6", "plan-time", "plan-phone", "plan-cancel", "plan-save"]) assert.ok(ids.includes(id), `${where}: ${id} is reached, ${ids}`);
+      assert.deepEqual(reached.filter(([, seen]) => !seen), [], `${where}: whatever has the focus is in sight`);
+      await run(`$$("#plan-cancel")[0].click()`);
+      await editorGone();
+    }
+    await run(`localStorage.clear()`);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("a long name, a long folder and a long message break nothing in the list of schedules", async () => {
+    const marked = [`「${"資料夾".repeat(19)}」`, `“${"n".repeat(58)}”`];
+    await run(`${planned} openedByApp(9); push({ id: "beside", terminal: 9 }); ${automation}; window.last = { at: day(0, 3), how: "failed", why: "unsent" };
+      window.named = (name) => plans(plan({ name, folder: "/w/" + name.repeat(4) + "/shop", account: name, first: "word\\n".repeat(900), phone: true, on: true, tried: true, next: day(1), last }), plan({ name: "b", folder: "/w/" + name }), plan({ name: "c", tried: true, last: { ...last, how: "missed", why: "" } }))`);
+    for (const beside of [false, true]) {
+      if (beside) await run(`$$("#settings-done")[0].click(); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].checkVisibility()); ${automation}`);
+      for (const width of beside ? [861, 900, 1280] : [560, 861, 1280]) for (const lang of ["en", "zh"]) {
+        await resize(width, 420);
+        for (const name of marked) {
+          await run(`settings.lang = "${lang}"; push({ id: "beside", terminal: 9 }); named(${JSON.stringify(name)})`);
+          await shows(() => run(`const end = $$("#schedules .rows")[0].getBoundingClientRect(), box = (n) => n.getBoundingClientRect(), all = $$("#schedules .pref button");
+            return [$$("#schedules b")[0]?.textContent, $$("#settings-body")[0].scrollWidth > $$("#settings-body")[0].clientWidth, $$("#schedules .rows *").filter((n) => n.checkVisibility() && (box(n).right > end.right || box(n).left < end.left)).length, all.filter((n) => n.scrollWidth > n.clientWidth).length,
+              $$("#schedules .pref").filter((line) => { const at = [...line.querySelectorAll("b, p, button")].filter((n) => n.checkVisibility() && n.textContent).map(box); return at.some((r, i) => at.some((o, k) => k < i && r.left < o.right - 1 && o.left < r.right - 1 && r.top < o.bottom - 1 && o.top < r.bottom - 1)); }).length]`), [name, false, 0, 0, 0], `${lang}, ${width}, ${beside ? "beside an agent" : "alone"}, ${name.slice(0, 4)}`);
+        }
+      }
+    }
+    await run(`$$("#schedules .pref button")[2].click()`);
+    for (const width of [560, 1280]) {
+      await resize(width, 420);
+      await shows(() => run(`return ["#plan", "#plan-what", "#plan-foot"].filter((what) => $$(what)[0].scrollWidth > $$(what)[0].clientWidth)`), [], `${width}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("the log says of a schedule that it ran, waited, was missed or was left out", async () => {
+    await run(`window.entry = (kind, why) => ({ at: Date.now(), kind, name: "nightly", tool: "claude", folder: "/h/shop", why });
+      replies.activity = async () => [entry("started", "schedule"), entry("queued", "schedule"), entry("started", "queue"), entry("missed", "asleep"), entry("skipped", "open"), entry("skipped", "updating"), entry("skipped", "noFolder")];
+      push(); on.noted({ payload: null }); ${automation}`);
+    const log = () => run(`return $$("#did .did").map((n) => n.querySelector("p").textContent)`);
+    await shows(log, ['"nightly" was started. It is one of your schedules.', '"nightly" had to wait in line. It is one of your schedules.', '"nightly" was started. It had waited in line until there was room.', '"nightly" was not started at its time. The computer was asleep.',
+      '"nightly" was not started. Its last run was still open.', '"nightly" was not started. Bellboard was about to close.', '"nightly" was not started. Its folder was not there.']);
+    await run(`settings.lang = "zh"; push()`);
+    await shows(log, ["開啟了「nightly」。這是你設定的排程。", "「nightly」要先輪候。這是你設定的排程。", "開啟了「nightly」。它一直輪候，直至有空位。", "「nightly」到了時間也沒有開啟。當時電腦在睡眠。", "沒有開啟「nightly」。它上一次的執行仍未關閉。", "沒有開啟「nightly」。當時 Bellboard 正準備關閉。", "沒有開啟「nightly」。當時找不到它的資料夾。"]);
   });
 
   await scene("whoever ends the app hears that those in the line will not start", async () => {
@@ -2375,7 +2786,7 @@ try {
     await run(`push({ id: "A", job: "a" }); await bring(0); $$(".xterm-helper-textarea")[0].focus()`);
     await strike(",", 188, 2);
     assert.deepEqual([await settingsAt(), await called("terminal_type")], [[true, "general"], []]);
-    assert.equal(await run(`$$("#settings-nav [data-key=calls]")[0].click(); await wait(50); return $$("#settings-body .pref").length`), 4, "there is no menu bar, and no shell to ask");
+    assert.equal(await run(`$$("#settings-nav [data-key=calls]")[0].click(); await wait(50); return $$("#settings-body .pref").length`), 5, "there is no menu bar, and no shell to ask");
     await send("Emulation.setUserAgentOverride", { userAgent: "" });
   });
 
@@ -4598,6 +5009,94 @@ try {
     await at("idle-close-failed", top);
     await run(`$$("#settings-done")[0].click(); $$(".row .name")[0].click(); on["settings-asked"]({ payload: "automation" })`);
     await at("automation-beside", top, [[1280, 820], [900, 600]]);
+  });
+
+  if (shots) for (const lang of ["en", "zh"]) for (const look of ["light", "dark"]) await scene(`pictures of the schedules: ${lang}, ${look}`, async () => {
+    const [r, g, b] = look === "dark" ? [43, 43, 46] : [236, 236, 238];
+    await send("Emulation.setDefaultBackgroundColorOverride", { color: { r, g, b, a: 1 } });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: look }] });
+    await run(`localStorage.setItem("folders", JSON.stringify(["shop", "notes"].map((name) => "/h/projects/" + name))); localStorage.setItem("tool", "claude"); window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`)));
+    const at = async (name, before = "", sizes = [[1280, 820], [560, 420]]) => {
+      for (const [width, height] of sizes) {
+        await resize(width, height);
+        await run(`${before}; await wait(250)`);
+        writeFileSync(join(shots, `${name}-${width}-${lang}-${look}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+      }
+    };
+    const zh = lang === "zh";
+    const top = `$$("#schedules")[0].scrollIntoView()`;
+    await run(`${accounts} ${planned} paths.antigravity = "/h/bin/agy"; settings.lang = "${lang}"; push({ id: "fix the login page", cwd: "/h/projects/shop" }); ${automation}`);
+    await at("schedules-none", top);
+    await run(`window.last = (how, why = "", more = {}) => ({ tried: true, last: { at: day(0, 3), how, why }, ...more });
+      window.one = plan({ name: ${JSON.stringify(zh ? "每晚執行測試" : "Run the tests")}, folder: "/h/projects/shop", first: "Run all the tests and say what fails." });
+      window.many = [{ ...one, on: true, next: day(1, 3), when: { kind: "daily", at: 180 }, ...last("started") }, plan({ name: ${JSON.stringify(zh ? "整理筆記" : "Tidy the notes")}, folder: "/h/projects/notes", tool: "antigravity", phone: true, on: true, next: day(1, 8), when: { kind: "weekly", days: 0b0111110, at: 480 }, ...last("missed") }),
+        plan({ name: ${JSON.stringify(zh ? "一個名稱很長的排程，它的名稱長得在小視窗裏一行放不下，所以要換行" : "a schedule with a name so long that it has no room on one")}, folder: "/h/" + "a-folder-with-a-long-name/".repeat(5) + "shop", account: "work", phone: true, when: { kind: "every", hours: 6, from: 180 }, on: true, next: day(0, 15), ...last("failed", "noFolder") }),
+        plan({ name: ${JSON.stringify(zh ? "檢查記錄" : "Read the logs")}, tool: "codex", folder: "/h/projects/shop", when: { kind: "weekly", days: 0b0101010, at: 1080 } }), plan({ name: ${JSON.stringify(zh ? "更新套件" : "Update packages")}, folder: "/h/projects/shop", open: true, on: true, next: day(1), ...last("skipped", "open") })];
+      plans(one)`);
+    await at("schedules-new", top);
+    await run(`plans(...many)`);
+    await shows(async () => (await planNames()).length, 5);
+    await at("schedules-many", top, [[1280, 820], [900, 600], [560, 420]]);
+    await at("schedules-many-end", `$$("#schedules > .small")[1].scrollIntoView({ block: "end" })`, [[560, 420]]);
+    await run(`$$("#schedules [role=switch]")[1].focus()`);
+    await strike("Shift", 16); // with the ring of the focus, as with the keyboard
+    await at("schedules-focus", "", [[560, 420]]);
+    // The dialog: a new one, each way to say when, and one that is on and changed.
+    await resize(1280);
+    await run(`$$("#schedule-add")[0].click()`);
+    await shows(() => run(`return $$("#plan")[0].open`), true);
+    await at("plan-new");
+    await fill({ name: zh ? "每晚執行測試" : "Run the tests", first: zh ? "執行所有測試，然後說明有甚麼不通過。" : "Run all the tests and say what fails." });
+    await chooses("weekly");
+    await run(`$$("#plan-days input")[1].focus()`);
+    await strike("Shift", 16);
+    const last = `$$("#plan-what")[0].scrollTop = 1e4`;
+    await at("plan-weekly", last);
+    await chooses("every");
+    await at("plan-every", last);
+    await run(`$$("#plan-phone")[0].click()`);
+    await at("plan-phone", last);
+    for (const code of ["badName", "badTool", "badFolder", "badFirst", "badWhen", "failed"]) {
+      await run(`replies.schedule_put = async () => { throw "${code}"; }`);
+      await saves();
+      await until(async () => assert.ok(await run(`return $$("#plan .error").some((n) => n.checkVisibility())`)));
+      await at(`plan-${code}`);
+    }
+    await chooses("weekly");
+    await run(`$$("#plan-days input").filter((n) => n.checked).forEach((n) => n.click()); replies.schedule_put = async () => { throw "badWhen"; }`);
+    await saves();
+    await until(async () => assert.ok(await run(`return $$("#plan-days-error")[0].checkVisibility()`)));
+    await at("plan-no-day");
+    await run(`$$("#plan-cancel")[0].click()`);
+    await editorGone();
+    await run(`$$("#schedules .pref button")[6].click(); await till(() => $$("#plan")[0].open)`);
+    await fill({ folder: "~/projects/shop" });
+    await at("plan-off");
+    await run(`$$("#plan-cancel")[0].click()`);
+    await editorGone();
+    // What is said when it does not run, and before one is deleted.
+    await run(`replies.schedule_run = async () => { throw "open"; }; $$("#schedules .pref")[4].querySelectorAll("button")[1].click()`);
+    await until(async () => assert.ok(await run(`return $$("#notice")[0].checkVisibility()`)));
+    await at("schedules-failed", top);
+    await run(`$$("#schedules .pref")[4].querySelectorAll("button")[3].click()`);
+    await until(async () => assert.ok(await run(`return $$("#confirm")[0].open`)));
+    await at("schedules-delete");
+    await decide(false);
+    // Beside an agent.
+    await run(`openedByApp(9); push({ id: "fix the login page", cwd: "/h/projects/shop", terminal: 9 }); $$("#settings-done")[0].click(); $$(".row .name")[0].click(); ${automation}`);
+    await at("schedules-beside", top, [[1280, 820], [900, 600]]);
+    await run(`$$("#side-close")[0].click(); const entry = (minutes, kind, why, name = one.name) => ({ at: Date.now() - minutes * 60_000, kind, name, tool: "claude", folder: "/h/projects/shop", why });
+      replies.activity = async () => [entry(5, "started", "schedule"), entry(65, "started", "queue"), entry(70, "queued", "schedule"), entry(500, "missed", "asleep"), entry(1500, "skipped", "open"), entry(1700, "skipped", "updating"), entry(3000, "skipped", "noFolder")];
+      on.noted({ payload: null }); ${automation}`);
+    await at("schedules-log", `$$("#did")[0].scrollIntoView()`);
+    await run(`on["settings-asked"]({ payload: "calls" })`);
+    await at("calls-schedules", `$$("#settings-body")[0].scrollTop = 1e4`);
+    // One that waits in the line, beside one that the user has started themselves.
+    await run(`${full} $$("#settings-done")[0].click(); news({ held: "most", queue: [waiting(["/h/projects/shop", { schedule: one.name, first: one.first }]), waiting(["/h/projects/notes", { schedule: many[2].name, first: "go on", account: "work", phone: true }]), waiting(["/h/projects/shop", { first: "go on" }])] })`);
+    await at("line-schedule", "", [[1280, 820], [560, 420]]);
+    await run(`localStorage.clear()`);
   });
 
   if (shots) for (const lang of ["en", "zh"]) for (const look of ["light", "dark"]) await scene(`pictures of the line: ${lang}, ${look}`, async () => {

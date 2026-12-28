@@ -2,11 +2,12 @@ import { drawQueue, few, goesBy, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
 import { $, askWith, button, confirmed, createMeter, el, put, putMeter, settleLast } from "./dom.js";
-import { daysAgo, duration, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
+import { beginning, daysAgo, duration, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
 import { drawCards, drawFolders, drawOptions, slides } from "./form.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { keysOf, shortcut } from "./keys.js";
-import { closeSettings, drawSettings, openSettings, settingsOpen } from "./settings.js";
+import { drawEditor, openEditor } from "./schedules.js";
+import { closeSettings, drawSettings, openSettings, sectionOpen, settingsOpen } from "./settings.js";
 import * as side from "./side.js";
 import { createSub, drawSubs, focusSub, subItems, subKey, updateSub } from "./subs.js";
 import { sync } from "./sync.js";
@@ -586,11 +587,11 @@ async function startNow(id) {
 }
 
 /** Takes one out of the line. That is a question only when the user has typed something for it: the rest is quickly
- *  chosen again. */
+ *  chosen again, and a schedule keeps its message. */
 async function takeOut(id) {
   const one = inLine(id);
   if (!one) return;
-  if (one.first && !(await confirmed({ title: t("queue.removeH", nameInLine(one)), text: t("queue.remove", one.first), yes: t("remove") }))) return;
+  if (one.first && !one.schedule && !(await confirmed({ title: t("queue.removeH", nameInLine(one)), text: t("queue.remove", one.first), yes: t("remove") }))) return;
   trouble = inLine(id) ? null : { key: "line", text: `${nameInLine(one)}: ${reason("leftLine")}` }; // it had its turn while that was asked
   render();
   if (!trouble) invoke("queue_remove", { id });
@@ -632,6 +633,80 @@ async function readLog() {
   if (ask !== asks) return; // the answer to a later one has more in it
   log = list ?? [];
   renderAwake();
+}
+
+// ---- the schedules of the user: the list is in auto.js, and the dialog for one of them in schedules.js
+let schedules = null; // nobody has asked for them yet
+let readings = 0;
+/** Asked for only while the user looks at them, when they come there or the app has done something. */
+async function readSchedules() {
+  const mine = ++readings;
+  const list = await invoke("schedules").catch(() => null);
+  if (mine !== readings || !list) return; // the answer to a later one is newer
+  schedules = list;
+  renderAwake();
+}
+const readShown = () => (sectionOpen("automation") ? readSchedules() : undefined);
+/** What the user has done with one of them did not work: said above the list while they are there. */
+function scheduleFailed({ name }, code) {
+  trouble = { key: settingsOpen() ? "settings" : "schedule", text: `${name}: ${scheduleReason(code)}` };
+  render();
+}
+const scheduleReason = (code) => wordsFor(code, "plan.error") ?? reason(code);
+const scheduleOf = (id) => schedules?.find((one) => one.id === id);
+
+async function keepSchedule(schedule) {
+  const { id } = await invoke("schedule_put", { schedule });
+  await readSchedules();
+  if (!schedule.id) $("schedules").querySelector(`[data-key="${id}"]`)?.scrollIntoView({ block: "nearest" });
+}
+async function switchSchedule(id, on) {
+  const { next, open, ...schedule } = scheduleOf(id);
+  trouble = null;
+  await keepSchedule({ ...schedule, on }).catch((code) => scheduleFailed(schedule, code));
+  render();
+}
+async function removeSchedule(id) {
+  const one = scheduleOf(id);
+  if (!(await confirmed({ title: t("plan.deleteH", one.name), text: t("plan.deleteText", beginning(one.first), one.open), yes: t("plan.delete") }))) return;
+  trouble = null;
+  await invoke("schedule_remove", { id }).catch((code) => scheduleFailed(one, code));
+  await readSchedules();
+}
+
+/** Where the user is behind the dialogs. */
+const place = () => [side.current.terminal ?? side.current.key, settingsOpen(), showsPast].join();
+let wanted = null; // the run that the user has asked for just now: { id, at, has, until }
+/** Starts one now, because the user says so. They see its terminal then, as after Open in the dialog for a new agent,
+ *  unless they have gone on to something else. One that has to wait says so in the list. */
+async function runSchedule(id) {
+  if (wanted?.id === id && performance.now() < wanted.until) return; // a second click
+  const one = scheduleOf(id);
+  const mine = wanted = { id, at: place(), has: document.activeElement, until: Infinity };
+  trouble = null;
+  render();
+  try {
+    await invoke("schedule_run", { id });
+    // That its terminal is there can be told a moment after the answer. What comes later is not what they wait for.
+    mine.until = performance.now() + 2000;
+  } catch (code) {
+    mine.until = 0;
+    scheduleFailed(one, code);
+  }
+  await readSchedules();
+  if (scheduleOf(id)?.last?.how === "queued") mine.until = 0;
+}
+/** The app has opened a terminal. One that a schedule opens by the clock takes neither the screen nor the keys. */
+function showRun({ id, schedule }) {
+  if (schedule === undefined) return;
+  readShown();
+  if (wanted?.id !== schedule || performance.now() > wanted.until) return;
+  const { at, has } = wanted;
+  wanted = null;
+  if (place() !== at || document.activeElement !== has || document.querySelector("dialog[open]")) return;
+  closeSettings();
+  side.open(null, id);
+  render();
 }
 
 function renderIdle() {
@@ -729,6 +804,7 @@ function render() {
   drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason);
   $("say-text").title = withKeys($("say-text").placeholder, "say");
   renderNew();
+  if (state) drawEditor({ state, tools: state.tools, t, accountsOf, accountWords, chosenName, foldersBefore, inFull, scheduleReason, keepSchedule });
   renderSettings();
   fitNew();
   // Whatever else has moved them, such as rows of the board that are gone. While this runs nobody can have scrolled.
@@ -831,7 +907,7 @@ function renderSettings() {
   // On a Mac the menu of the app says the shortcut. Windows has no such menu.
   button.title = [newer ? t("update.to", newer.version) : "", mac ? "" : withKeys(t("settings"), "settings")].filter(Boolean).join("\n");
   const tools = state?.tools.filter((tool) => tool.id !== SHELL);
-  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle });
+  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle, schedules, readSchedules, switchSchedule, runSchedule, removeSchedule, editSchedule: (id) => openEditor(scheduleOf(id)) });
 }
 function showSettings(id) {
   openSettings(id);
@@ -1008,8 +1084,7 @@ async function start(line = null) {
   if (!chosen) return put($("new-error"), t("launchError.noTool"));
   const [typed, mine] = [$("folder").value.trim(), openings];
   const stays = () => $("new").open && mine === openings; // the user has neither closed it nor begun anew
-  // Where they are behind it. Closing it does not call the agent back, and who goes nowhere else then sees it as always.
-  const place = () => [side.current.terminal ?? side.current.key, settingsOpen(), showsPast].join();
+  // Closing the dialog does not call the agent back, and who goes nowhere else then sees it as always.
   const before = place();
   $("new-start").disabled = true;
   let undo = () => {};
@@ -1156,10 +1231,10 @@ await listen("beat", ({ payload }) => {
   side.readTalk();
 });
 await listen("settings-asked", ({ payload }) => showSettings(payload));
-await listen("terminal-opened", ({ payload }) => adopt(payload));
+await listen("terminal-opened", ({ payload }) => { adopt(payload); showRun(payload); });
 await listen("terminal-behind", ({ payload }) => behind(payload));
 await listen("auto", ({ payload }) => hear(payload));
-await listen("noted", readLog);
+await listen("noted", () => { readLog(); readShown(); });
 await listen("first-unsent", ({ payload: { key, id, why, text } }) => {
   firstUnsent(id, why, text);
   // Said where the user looks now: they think that it works.
@@ -1169,6 +1244,7 @@ await listen("first-unsent", ({ payload: { key, id, why, text } }) => {
 });
 await listen("terminal-ended", ({ payload }) => {
   ended(payload);
+  readShown(); // the schedule that has opened it can run again
   if (terminals.get(payload)?.closing) return closeTab(payload);
   side.forgetOld();
   renderAwake();

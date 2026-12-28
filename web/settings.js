@@ -9,19 +9,22 @@ import { sync } from "./sync.js";
 const ORDER = ["general", "agents", "accounts", "automation", "phone", "calls", "about"];
 const sections = [];
 let chosen = null;
+let entered = null; // the one that the user has come to and that knows it
 let ctx = null; // as the page was last drawn
 
 /** `title`: a key of i18n.js. `draw(root, ctx)`: called when the section is shown and each time the
  *  page is drawn while it is. `root` is always the same node, empty at first; what is in it has to be
  *  updated in place, or a button would be replaced under the mouse. `ctx` is made in app.js.
- *  `mark(ctx)`: what in it wants to be seen, in a few words, or an empty string. */
-export function addSection({ id, title, draw, mark = () => "" }) {
+ *  `mark(ctx)`: what in it wants to be seen, in a few words, or an empty string.
+ *  `enter(ctx)`: called each time the user comes to it, to ask for what is only read then. */
+export function addSection({ id, title, draw, mark = () => "", enter = () => {} }) {
   const [heading, root] = [el("h3"), el("div", "section")];
-  sections.push({ id, title, draw, mark, heading, root, node: el("section", "", heading, root) });
+  sections.push({ id, title, draw, mark, enter, heading, root, node: el("section", "", heading, root) });
   sections.sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
 }
 
 export const settingsOpen = () => !$("settings").hidden;
+export const sectionOpen = (id) => settingsOpen() && chosen?.id === id;
 
 function show(open) {
   $("settings").hidden = !open;
@@ -33,6 +36,7 @@ function show(open) {
 /** Without an id it is the section that was shown last. */
 export function openSettings(id) {
   chosen = sections.find((s) => s.id === id) ?? chosen ?? sections[0];
+  entered = null;
   show(true);
   drawSettings(ctx);
   reveal();
@@ -72,6 +76,9 @@ export function drawSettings(next) {
   }
   put(chosen.heading, ctx.t(chosen.title));
   chosen.draw(chosen.root, ctx);
+  if (entered === chosen) return;
+  entered = chosen;
+  chosen.enter(ctx);
 }
 
 // ---- what a section is made of. Each of these gives a node with an `update`, which takes the same
@@ -118,7 +125,7 @@ export function choice(props) {
   return node;
 }
 
-/** On or off. `label`: for who cannot see the name beside it. */
+/** On or off. `label`: for who cannot see the name beside it. `disabled`: it cannot be moved now. */
 export function toggle(props) {
   let now = {};
   const node = button("switch", () => now.onChange(!now.on));
@@ -128,6 +135,7 @@ export function toggle(props) {
     now = { ...now, ...props };
     node.setAttribute("aria-checked", String(Boolean(now.on)));
     node.setAttribute("aria-label", now.label ?? "");
+    node.disabled = Boolean(now.disabled);
   };
   node.update(props);
   return node;
@@ -249,7 +257,7 @@ addSection({
     put(about, ctx.t("local"));
     drawOwn(rows, ["updates", "usage", ...(mac ? ["barUsage"] : [])], ctx);
     // The board does not work without these, so they have no switch.
-    sync(needed, ["agents", ...(mac ? ["shell"] : []), "line"], (id) => id, () => row({}), (node, id) => {
+    sync(needed, ["agents", ...(mac ? ["shell"] : []), "line", "schedules"], (id) => id, () => row({}), (node, id) => {
       node.update({ label: ctx.t(`needed.${id}.name`), hint: ctx.t(`needed.${id}.hint`) });
     });
   },

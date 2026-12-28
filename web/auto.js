@@ -1,8 +1,9 @@
-// What the app finds and does by itself: the section "Automation" of Settings, and the word above the board that leads
-// there. The app closes nothing. The user does, with the button of each line here. And the new agents that wait in the
-// line above the board until there is room.
+// What the app finds and does by itself: the section "Automation" of Settings, with the user's schedules, and the word
+// above the board that leads there. The app closes nothing. The user does, with the button of each line here. And the new
+// agents that wait in the line above the board until there is room.
 import { $, button, el, put, putCut } from "./dom.js";
-import { daysAgo, lampOf, memory, shortPath } from "./format.js";
+import { daysAgo, lampOf, memory, shortPath, timeOfDay } from "./format.js";
+import { DAYS, WORKDAYS } from "./schedules.js";
 import { addSection, choice, parts, row, toggle } from "./settings.js";
 import { sync } from "./sync.js";
 
@@ -85,17 +86,19 @@ export function drawQueue(node, { auto, most, home, t, span, toolOf, nameInLine,
   keepPlace(rows, () => last, () => sync(rows, auto.queue, ({ id }) => String(id), ({ id }) => {
     const [start, out] = [inList("btn", (event) => onStart(id, event)), inList("btn", (event) => onRemove(id, event))];
     const line = row({ control: el("div", "pair", start, out) });
-    line.parts = { start, out, tool: el("span", "tag"), phone: el("span", "tag"), place: el("span", "place"), begins: el("p", "begins") };
+    line.parts = { start, out, tool: el("span", "tag"), schedule: el("span", "tag"), phone: el("span", "tag"), place: el("span", "place"), begins: el("p", "begins") };
     const words = line.firstElementChild;
-    words.prepend(line.parts.place, el("div", "line", words.firstElementChild, line.parts.tool, line.parts.phone), line.parts.begins);
+    words.prepend(line.parts.place, el("div", "line", words.firstElementChild, line.parts.tool, line.parts.schedule, line.parts.phone), line.parts.begins);
     return line;
   }, (line, one) => {
-    const { start, out, tool, phone, place, begins } = line.parts;
+    const { start, out, tool, schedule, phone, place, begins } = line.parts;
     const at = auto.queue.indexOf(one) + 1;
     const why = auto.held ? t(`queue.why.${one.why}`, most) : t("queue.soon");
     line.update({ label: shortPath(one.folder, home), facts: `${t("waitingFor", whole(span(Date.now() - one.since)))} · ${why}` });
     line.querySelector("b").title = one.folder;
     put(tool, toolOf(one));
+    putCut(schedule, one.schedule ? t("queue.schedule", one.schedule) : "");
+    schedule.hidden = !one.schedule;
     put(phone, t("queue.phone"));
     phone.hidden = !one.phone;
     // These two tell those apart that wait for the same folder.
@@ -147,6 +150,79 @@ function drawLimit(node, { auto, state, set, t }) {
   put(promise, t("limit.promise"));
 }
 
+/** The days on which it runs, as people say it. */
+function daysOf(days, t) {
+  if (days === WORKDAYS) return t("plan.workdays");
+  const names = DAYS.filter((day) => days & (1 << day)).map((day) => t(`plan.day.${day}`));
+  return names.length === DAYS.length ? "" : t("plan.on", ...names);
+}
+
+/** When it runs, in a few words. */
+function whenOf({ kind, days, hours, at, from }, t) {
+  if (kind === "every") return t("plan.every", hours, timeOfDay(from));
+  const on = kind === "weekly" ? daysOf(days, t) : "";
+  return on ? t("plan.weekly", on, timeOfDay(at)) : t("plan.daily", timeOfDay(at));
+}
+
+/** What did not even start, by what was wrong. With any other code it did, and its first message was not sent. */
+const NOT_STARTED = ["noFolder", "notInstalled", "noAccount", "tooLong", "failed"];
+
+/** What became of its last run, or an empty string when there was none. */
+function lastOf({ last, open }, ctx) {
+  const { t } = ctx;
+  if (!last) return "";
+  const at = whole(timeOf(last.at, t));
+  if (last.how === "started") return t(open ? "plan.last.open" : "plan.last.started", at);
+  if (last.how === "failed") return t(NOT_STARTED.includes(last.why) ? "plan.last.failed" : "plan.last.unsent", whyOf(last, ctx), at);
+  const key = last.how === "skipped" ? `plan.last.skipped.${last.why}` : `plan.last.${last.how}`;
+  const words = t(key, at);
+  return words === key ? at : words; // another version of the app has written that
+}
+
+/** What the user has the app start at times of their own. */
+function drawSchedules(node, ctx) {
+  const { schedules, state, toolOf, t } = ctx;
+  if (!isNew(node, schedules, ctx)) return;
+  const [title, about, rows, more, promise] = node.children;
+  const any = Boolean(schedules?.length);
+  put(title, t("plan.h"));
+  put(about, t(any ? "plan.about" : "plan.none"));
+  put(promise, t("plan.promise"));
+  put(more.firstChild, t("plan.add"));
+  about.hidden = more.hidden = !schedules; // the app has not said yet whether there are any
+  rows.hidden = promise.hidden = !any;
+  keepPlace(rows, () => more.firstChild, () => sync(rows, schedules ?? [], ({ id }) => String(id), ({ id }) => {
+    const on = toggle({ onChange: (on) => now.switchSchedule(id, on) });
+    const [run, edit, out] = [button("btn", (event) => { if (event.detail < 2) now.runSchedule(id); }), button("btn", () => now.editSchedule(id)), inList("btn", () => now.removeSchedule(id))];
+    const first = el("span", "small");
+    first.id = `plan-first-${id}`;
+    const line = row({ control: el("div", "plan", el("div", "line", first, on), el("div", "pair", run, edit, out)) });
+    line.parts = { on, run, edit, out, first, phone: el("span", "tag"), when: el("p"), last: el("p", "small") };
+    const words = line.firstElementChild;
+    words.prepend(el("div", "line", words.firstElementChild, line.parts.phone));
+    words.append(line.parts.when, line.parts.last);
+    return line;
+  }, (line, one) => {
+    const { on, run, edit, out, first, phone, when, last } = line.parts;
+    const { id, name, tried } = one;
+    line.update({ label: name, facts: `${toolOf(one)} · ${shortPath(one.folder, state.home)}` });
+    line.querySelector("b").title = one.folder;
+    put(phone, t("plan.onPhone"));
+    phone.hidden = !one.phone;
+    put(when, [whenOf(one.when, t), one.next && t("plan.next", whole(timeOf(one.next, t)))].filter(Boolean).join(" · "));
+    put(last, lastOf(one, ctx));
+    last.classList.toggle("wrong", one.last?.how === "failed" || one.last?.how === "missed");
+    on.update({ on: one.on, label: name, disabled: !tried });
+    put(first, tried ? "" : t("plan.tryFirst"));
+    if (tried) on.removeAttribute("aria-describedby");
+    else on.setAttribute("aria-describedby", first.id);
+    for (const [node, words] of [[run, tried ? "plan.run" : "plan.try"], [edit, "plan.change"], [out, "plan.delete"]]) {
+      put(node, t(words));
+      node.setAttribute("aria-label", t("plan.of", t(words), name));
+    }
+  }));
+}
+
 /** The page's own words for a code that the app wrote down. They are about then: the user reads them later. */
 function whyOf({ why }, { reason, t }) {
   const key = `did.why.${why}`;
@@ -164,19 +240,26 @@ function sentenceOf(one, ctx) {
   return words === key ? name : words;
 }
 
+/** A day and a time of day. Nothing in it goes stale before the day is over. */
 function timeOf(at, t) {
-  const [day, ago] = [new Date(at), daysAgo(Date.now(), at)];
-  const date = ago < 2 ? t(`day.${ago}`) : day.toLocaleDateString(t("htmlLang"), { month: "short", day: "numeric" });
+  const [day, ago, ahead] = [new Date(at), daysAgo(Date.now(), at), daysAgo(at, Date.now())];
+  const near = ahead === 1 ? t("day.next") : ahead > 1 && ahead < 7 ? t(`day.of.${day.getDay()}`) : ago < 2 && ahead < 2 ? t(`day.${ago}`) : "";
+  const date = near || day.toLocaleDateString(t("htmlLang"), { month: "short", day: "numeric" });
   return `${date} ${day.toLocaleTimeString(t("htmlLang"), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`;
 }
 
-let written = []; // what the log was last drawn from
-/** It can be long and changes rarely, so it is not drawn again each time the page is. */
+const written = new Map(); // a part, and what it was last drawn from
+/** Whether this list has to be drawn. It can be long and changes rarely, so that is not so each time the page is. */
+function isNew(node, list, { lang }) {
+  const from = [list, lang, new Date().toDateString()]; // "Today" is another day tomorrow
+  if (written.get(node)?.every((one, i) => one === from[i])) return false;
+  written.set(node, from);
+  return true;
+}
+
 function drawLog(node, ctx) {
-  const { log, lang, state, toolOf, t } = ctx;
-  const from = [log, lang, new Date().toDateString()]; // "Today" is another day tomorrow
-  if (from.every((one, i) => one === written[i])) return;
-  written = from;
+  const { log, state, toolOf, t } = ctx;
+  if (!isNew(node, log, ctx)) return;
   const [title, none, rows] = node.children;
   put(title, t("did.h"));
   put(none, t("did.none"));
@@ -195,13 +278,16 @@ addSection({
   mark: idleWords,
   draw(root, ctx) {
     now = ctx;
-    const [idle, limit, did] = parts(root, () => {
+    const [idle, limit, schedules, did] = parts(root, () => {
       const [about, rows] = [() => el("p", "small"), () => el("div", "rows")];
       const part = (id, ...inside) => Object.assign(el("section", "project", el("h3"), ...inside), { id });
-      return [part("idle-list", about(), rows()), part("limit", rows(), about()), part("did", about(), rows())];
+      const add = Object.assign(button("btn", () => now.editSchedule()), { id: "schedule-add" });
+      return [part("idle-list", about(), rows()), part("limit", rows(), about()), part("schedules", about(), rows(), el("div", "add", add), about()), part("did", about(), rows())];
     });
     drawIdle(idle, ctx);
     drawLimit(limit, ctx);
+    drawSchedules(schedules, ctx);
     drawLog(did, ctx);
   },
+  enter: ({ readSchedules }) => readSchedules(),
 });

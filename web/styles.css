@@ -114,6 +114,7 @@ select {
 .switch i { display: block; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: transform .15s; }
 .switch[aria-checked="true"] { background: var(--accent); }
 .switch[aria-checked="true"] i { transform: translateX(16px); }
+.switch:disabled { opacity: .45; }
 /* Something behind this button wants to be seen. */
 .marked::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 7px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
 
@@ -151,8 +152,8 @@ main { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 28px; }
 #queue .pref > :first-child > :not(.place) { grid-column: 2; }
 .place { color: var(--second); font-variant-numeric: tabular-nums; }
 .begins { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#queue .line { flex-wrap: wrap; gap: 2px 8px; }
-#queue .line > * { min-width: 0; max-width: 100%; }
+:is(#queue, #schedules) .line { flex-wrap: wrap; gap: 2px 8px; }
+:is(#queue, #schedules) .line > * { min-width: 0; max-width: 100%; }
 #queue .tag { overflow: hidden; text-overflow: ellipsis; }
 .pair { display: flex; gap: 8px; }
 .notice { background: var(--card); border: 1px solid var(--orange); border-radius: 12px; padding: 10px 14px; margin: 14px 20px 0; max-height: 30vh; overflow: auto; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
@@ -282,7 +283,13 @@ button.choice:hover { border-color: var(--accent); }
 #load { margin-top: 4px; color: var(--text); font-variant-numeric: tabular-nums; }
 kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--control); box-shadow: inset 0 1px 0 var(--edge); color: var(--text); font: 500 12.5px/1.2 var(--ui); white-space: nowrap; }
 #idle-list .pref { flex-wrap: nowrap; } /* one short button for each: beside the words there is always room for it */
-:is(#idle-list, #queue) .pref .small { word-break: keep-all; } /* also "分鐘" is on one line: Chinese has no spaces to hold together */
+/* The switch of a schedule stands above its buttons, with what has to be done before it can be used. */
+.plan { display: grid; justify-items: end; gap: 10px; }
+.plan .line { align-items: center; }
+#schedules .wrong { color: var(--orange-text); }
+#schedules > .add { margin: 10px 0 0; }
+#schedules > .small:last-child { margin-top: 10px; }
+:is(#idle-list, #queue) .pref .small, #schedules .pref p { word-break: keep-all; } /* also "分鐘" is on one line: Chinese has no spaces to hold together */
 /* What the app did by itself: when, and in words. */
 .did { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 0 12px; padding: 10px 16px; overflow-wrap: anywhere; }
 .did + .did { border-top: 1px solid var(--line); }
@@ -317,6 +324,11 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
   .account-limits .meter i { flex: none; width: 70px; }
 }
 @container (max-width: 480px) { .did { grid-template-columns: minmax(0, 1fr); } }
+/* Here they have no room beside the words, and stand under them, as wide as those. */
+@container (max-width: 510px) {
+  #schedules .control { flex: 1 1 100%; }
+  .plan { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+}
 
 /* ---- one session ---- */
 #side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--bar); }
@@ -409,7 +421,7 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 .term .xterm-cursor { animation: none !important; }
 
 /* ---- the message box ---- */
-:is(.grow, #first-row) textarea {
+:is(.grow, #first-row, .field) textarea {
   font: 13px/18px var(--ui); color: var(--text); width: 100%; min-width: 0; margin: 0; padding: 8px 12px; resize: none; border: 1px solid var(--line); border-radius: 12px;
   background: var(--control); user-select: text; -webkit-user-select: text;
 }
@@ -431,27 +443,38 @@ dialog {
   -webkit-backdrop-filter: blur(40px) saturate(1.8); backdrop-filter: blur(40px) saturate(1.8);
 }
 dialog::backdrop { background: rgba(0, 0, 0, .28); }
-dialog form, #new-form > div { padding: 20px 22px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+dialog form, .tall > form > div { padding: 20px 22px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 /* In a low window only the upper part slides. Nothing can be under the foot, also not what has the focus, and the ring
    of the focus has its room. */
-#new[open], #new-form { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-#new-form { gap: 0; padding: 0; }
-#new-form > #new-what { flex: 0 1 auto; min-height: 0; overflow: hidden auto; padding-bottom: 8px; scroll-padding: 8px; }
-#new-form > #new-foot { flex: none; padding-top: 0; }
-#new-form.slides > #new-foot { padding-top: 10px; border-top: 1px solid var(--line); }
-/* Why the agent would have to wait. The two answers are under it. */
-#held-why { padding: 8px 12px; border: 1px solid var(--orange); border-radius: 12px; background: var(--card); font-weight: 600; }
+.tall[open], .tall > form { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.tall > form { gap: 0; padding: 0; }
+.tall > form > :first-child { flex: 0 1 auto; min-height: 0; overflow: hidden auto; padding-bottom: 8px; scroll-padding: 8px; }
+.tall > form > :last-child { flex: none; padding-top: 0; }
+.tall > .slides > :last-child { padding-top: 10px; border-top: 1px solid var(--line); }
+/* What the user has to know before they press one of the buttons under it. */
+#held-why, #plan-off { padding: 8px 12px; border: 1px solid var(--orange); border-radius: 12px; background: var(--card); font-weight: 600; }
+:is(#plan-off, #plan-phone-hint):empty { display: none; }
 /* What a low window has no room for: the tools that are not here are in Settings too, and how a tool is run is the
    same each time. */
 @media (max-height: 560px) { #absent, #phone-hint:not(:empty) + #launch-hint { display: none; } }
 fieldset { border: 0; margin: 6px 0; padding: 0; min-width: 0; }
-legend, dialog label[for] { font-size: 12.5px; font-weight: 500; color: var(--second); padding: 0; }
+legend, dialog label[for], .label { font-size: 12.5px; font-weight: 500; color: var(--second); padding: 0; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.field + .field { margin-top: 6px; }
+.field .tools { margin-top: 0; }
 .tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); gap: 8px; margin-top: 6px; }
+.tools.thirds { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.thirds .tool { padding-inline: 10px; font-size: 13px; align-items: center; } /* each has room on one line, also in the smallest window */
+.field .line { align-items: center; }
+.days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.days .tool { padding: 7px 2px; border-radius: 10px; text-align: center; }
 .tool { position: relative; display: grid; padding: 9px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--control); font-weight: 500; }
 .tool input { position: absolute; opacity: 0; inset: 0; margin: 0; width: 100%; height: 100%; }
 .tool.chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.tool.focus { outline: 3px solid var(--accent); outline-offset: 2px; }
-input[type="text"] { font: 13px/1.3 var(--code); width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--control); color: var(--text); }
+.tool:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+input:is([type="text"], [type="time"]) { font: 13px/1.3 var(--code); padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--control); color: var(--text); }
+input[type="text"] { width: 100%; }
+input[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--red-text); }
 #first-row { display: grid; gap: 8px; margin-top: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips button { font: 12px/1 var(--ui); padding: 6px 10px; border: 0; border-radius: 999px; background: var(--well); color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
