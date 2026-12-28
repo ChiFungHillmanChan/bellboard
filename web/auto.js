@@ -263,14 +263,16 @@ function isNew(node, list, { lang }, more) {
 
 function drawLog(node, ctx) {
   const { log, state, toolOf, t } = ctx;
-  if (!isNew(node, log, ctx)) return;
+  // An entry can say no account, as each one of an older version does. Then none is named here, also not the usual one.
+  const tools = log.map((one) => toolOf({ ...one, account: one.account ?? null }));
+  if (!isNew(node, log, ctx, tools.join("\n"))) return;
   const [title, none, rows] = node.children;
   put(title, t("did.h"));
   put(none, t("did.none"));
   none.hidden = log.length > 0;
   rows.hidden = !log.length;
-  rows.replaceChildren(...log.map((one) => {
-    const about = [toolOf(one), shortPath(one.folder, state.home)].filter(Boolean).join(" · ");
+  rows.replaceChildren(...log.map((one, i) => {
+    const about = [tools[i], shortPath(one.folder, state.home)].filter(Boolean).join(" · ");
     const last = hasLastWords(one) && one.why ? [el("pre", "", one.why)] : [];
     return el("div", "did", el("span", "at", timeOf(one.at, t)), el("div", "", el("p", "", sentenceOf(one, ctx)), ...last, el("p", "small", about)));
   }));

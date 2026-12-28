@@ -1561,6 +1561,17 @@ try {
     await shows(async () => (await log()).map(([words]) => words).filter((_, i) => [0, 1, 6].includes(i)), ["開啟了「shop」。它一直輪候，直至有空位。", "沒有開啟「shop」。當時找不到它的資料夾。", "「shop」的 Terminal 還未顯示過，它便已結束。它最後的畫面是："]);
   });
 
+  await scene("the log names the account that an agent was started with, and none where it knows none", async () => {
+    await run(`${accounts} const entry = (kind, more) => ({ at: Date.now(), kind, name: "", tool: "claude", folder: "/h/shop", why: "", ...more });
+      replies.activity = async () => [entry("started", { why: "schedule", account: "work" }), entry("started", { why: "queue", account: "" }), entry("started", { why: "schedule" }), entry("skipped", { why: "noFolder" }), entry("started", { why: "queue", tool: "codex", account: "" })];
+      push(); on.noted({ payload: null }); ${automation}`);
+    const about = () => run(`return $$("#did .did").map((n) => n.lastElementChild.lastElementChild.textContent)`);
+    await shows(about, ["Claude Code · work · ~/shop", "Claude Code · usual account · ~/shop", "Claude Code · ~/shop", "Claude Code · ~/shop", "Codex · ~/shop"], "the third is from an older version, and of Codex there is only one account");
+    // The list is seldom drawn. That there is only one account now is a reason to.
+    await run(`madeAccounts.splice(1, 1); push()`);
+    await shows(async () => (await about()).slice(0, 2), ["Claude Code · work · ~/shop", "Claude Code · ~/shop"], "that of an account which is gone is still said, and with one there is nothing to tell apart");
+  });
+
   // ---- the line for new agents
 
   /** `news({ … })`: what the app says of its line now. `waits([folder, more], …)`: these wait in it. `holds(why, more)`: from
