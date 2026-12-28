@@ -804,6 +804,9 @@ function render() {
     node.setAttribute("aria-pressed", String(filter.chosen.has(k)));
     put(node.children[1], String(counts[k]));
     put(node.children[2], t(`count.${k}`));
+    // In a narrow window the word has no room.
+    node.title = `${counts[k]} ${t(`count.${k}`)}`;
+    node.setAttribute("aria-label", node.title);
   });
 
   const source = state?.source;

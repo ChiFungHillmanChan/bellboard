@@ -846,6 +846,16 @@ try {
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
+  await scene("the counts in the bar have a name also where there is no room for their words", async () => {
+    await run(`window.counted = { working: 1, waiting: 0, idle: 2 }; push({ id: "A" })`);
+    for (const [lang, names] of [["en", ["1 working", "0 waiting", "2 idle"]], ["zh", ["1 執行中", "0 等待你", "2 閒置"]]]) for (const width of [1280, 900]) {
+      await resize(width);
+      await run(`settings.lang = "${lang}"; push({ id: "A" })`);
+      await shows(() => run(`return $$("#counts .chip").map((n) => [n.title, n.getAttribute("aria-label"), n.lastElementChild.checkVisibility()])`), names.map((name) => [name, name, width > 960]), `${lang}, ${width}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await scene("the bar says in full what can be opened, where nothing has to give way for that", async () => {
     const TEXTS = { en: ["New agent", "New agent or terminal"], zh: ["開新 Agent", "開新 Agent 或 Terminal"] };
     await run(`${accounts} const [first] = madeAccounts; window.of = (count) => Array.from({ length: count }, (_, i) => ({ ...first, id: "claude@" + i, name: i ? "work" + i : "", limits: [limit(300, 90 - i)] })); window.counted = { working: 3, waiting: 1, idle: 2 };
