@@ -152,9 +152,13 @@ mod system {
         let shell = std::env::var_os("SHELL").map_or_else(|| PathBuf::from("/bin/zsh"), PathBuf::from);
         let mut command = command(start, programs, shell);
         command.stdin(slave.try_clone()?).stdout(slave.try_clone()?).stderr(slave);
-        // SAFETY: both calls are allowed between fork and exec.
+        // SAFETY: all of these calls are allowed between fork and exec.
         unsafe {
             command.pre_exec(|| {
+                // What this app was told to ignore by whoever started it, a program would ignore too: Ctrl+C, for one.
+                for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTSTP, libc::SIGHUP] {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
                 if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
                     return Err(io::Error::last_os_error());
                 }
@@ -583,6 +587,41 @@ mod tests {
         assert!(seen.until("the end"), "it goes on where it was");
         pty.close();
         assert!(seen.ended());
+    }
+
+    /// Whoever has started this app can have let it ignore signals, and a program would go on ignoring them. In a program of
+    /// its own, as the signals are the whole program's.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_can_be_stopped_also_when_this_app_ignores_the_signal() {
+        const HERE: &str = "BELLBOARD_TEST_IGNORES";
+        if std::env::var_os(HERE).is_none() {
+            let itself = std::env::current_exe().unwrap();
+            let run = std::process::Command::new(itself).args(["--exact", "pty::tests::a_program_can_be_stopped_also_when_this_app_ignores_the_signal"]).env(HERE, "1").output().unwrap();
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+            return;
+        }
+        for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTSTP, libc::SIGHUP] {
+            // SAFETY: a plain call, and nothing in this program waits for one of them.
+            unsafe { libc::signal(signal, libc::SIG_IGN) };
+        }
+        let start = Start { program: Path::new("/bin/sleep"), shell: true, files: &[], args: &["60".into()], variable: None, folder: Path::new("/"), cols: 90, rows: 25 };
+        type Way = (&'static str, fn(&Pty));
+        // Ctrl+C in the terminal, and the word that it is closed.
+        let ways: [Way; 2] = [
+            ("Ctrl+C", |pty| pty.write(b"\x03").unwrap()),
+            // SAFETY: a plain call. The program has not ended, so the pid is still its own.
+            ("closed", |pty| assert_eq!(unsafe { libc::kill(pty.pid as i32, libc::SIGHUP) }, 0)),
+        ];
+        for (way, stop) in ways {
+            let (send, ended) = channel();
+            let on_end = move || {
+                let _ = send.send(());
+            };
+            let pty = Pty::open(&start, &Programs::from_dirs(vec![]), Box::new(|_, _| {}), Box::new(on_end)).unwrap();
+            stop(&pty);
+            assert_eq!(ended.recv_timeout(Duration::from_secs(20)), Ok(()), "{way}");
+        }
     }
 
     /// This app can itself have been started from another terminal or by an agent, and a tool that is started in
