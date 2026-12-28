@@ -5077,7 +5077,7 @@ try {
   const said = async () => (await called("say")).map((c) => [c.key, c.text]);
   const hint = "Enter sends, Shift+Enter makes a new line.";
   const ask = "It is asking a question. Answer it first.";
-  const unsent = "It is typed in the terminal but was not sent, because the input line could not be seen. Press Enter in the terminal if it is right.";
+  const unsent = "It is typed in the terminal but was not sent, because Bellboard was not sure that Enter would send exactly this. Look at the terminal, and press Enter there if it is right.";
   /** Agents A, B and so on, each in a terminal of the app, and the first one on the screen. */
   const inTerminals = async (...ids) => {
     await run(`${ids.map((_, i) => `openedByApp(${i + 1});`).join(" ")} push(${ids.map((id, i) => `{ id: "${id}", terminal: ${i + 1} }`)})`);
