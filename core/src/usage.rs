@@ -303,7 +303,7 @@ mod tests {
         fs::write(&claude, script).unwrap();
         fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
         let programs = Programs::from_dirs(vec!["/usr/bin".into(), "/bin".into()]);
-        let account = Account { tool: crate::tools::CLAUDE, name: "work".into(), folder: dir.join(".claude-work"), told: false };
+        let account = Account { name: "work".into(), folder: dir.join(".claude-work"), ..crate::testkit::usual(crate::tools::CLAUDE) };
         ask_claude(&claude, &programs, dir, &account, &dir.join("data/usage"), longest)
     }
 
@@ -440,7 +440,7 @@ sleep 60
         std::fs::write(&codex, script).unwrap();
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
         let programs = Programs::from_dirs(vec!["/usr/bin".into(), "/bin".into()]);
-        let account = Account { tool: crate::tools::CODEX, name: "lab".into(), folder: dir.path().join(".codex-lab"), told: false };
+        let account = Account { name: "lab".into(), folder: dir.path().join(".codex-lab"), ..crate::testkit::usual(crate::tools::CODEX) };
         let started = Instant::now();
         let usage = ask_codex(&codex, &programs, dir.path(), &account, 77).unwrap();
         assert_eq!(usage, Usage { signed_in: Some(true), plan: "pro".into(), email: ".codex-lab".into(), limits: vec![limit("", 300, 7.0, Some(9))], at: Some(77), ..Usage::default() });

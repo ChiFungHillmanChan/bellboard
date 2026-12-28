@@ -93,7 +93,7 @@ pub fn empty_home() -> EmptyHome {
 
 /// The usual account of a tool.
 pub fn usual(tool: &'static str) -> crate::accounts::Account {
-    crate::accounts::Account { tool, name: String::new(), folder: PathBuf::new(), told: false }
+    crate::accounts::Account { tool, name: String::new(), folder: PathBuf::new(), told: false, guest: false }
 }
 
 /// An agent with nothing special about it, in no folder.

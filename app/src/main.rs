@@ -687,7 +687,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             if other.is_some() && (s.tool != CLAUDE || s.job.is_some()) {
                 return Err("cannotContinue");
             }
-            let account = hub.account(s.tool, other.as_ref().unwrap_or(&s.account))?;
+            let account = other.as_ref().map_or_else(|| hub.account(s.tool, &s.account), |other| hub.own_account(s.tool, other))?;
             if s.pid.is_none() && s.job.is_none() && s.session_id.as_deref().is_some_and(|id| hub.is_open(s.tool, id)) {
                 return Err("isOpen");
             }
@@ -1590,7 +1590,7 @@ fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolI
         let _ = searched.send(());
         hub.find_accounts();
         let accounts = lock(&hub.shared).clone();
-        accounts.iter().filter(|a| a.tool == CLAUDE).for_each(|a| hub.clis.of(a).refresh());
+        accounts.iter().filter(|a| a.tool == CLAUDE && !a.guest).for_each(|a| hub.clis.of(a).refresh());
         // Not `refresh_now`: that this was done again does not mean that anything has happened.
         let _ = lock(&hub.wake).send(());
     };

@@ -164,10 +164,15 @@ impl Hub {
         // Of most tools there is only the usual one, and nothing to know about it.
         let tool = by_id(tool).ok_or("notInstalled")?.id;
         if name.is_empty() {
-            return Ok(Account { tool, name: String::new(), folder: PathBuf::new(), told: false });
+            return Ok(Account { tool, name: String::new(), folder: PathBuf::new(), told: false, guest: false });
         }
         // One that was only added is known to the file alone.
         Err(if can_have_several(tool) && !lock(&self.accounts).is_known() { "accountsUnread" } else { "noAccount" })
+    }
+
+    /// One that the user can choose for something that begins.
+    pub fn own_account(&self, tool: &str, name: &str) -> Result<Account, &'static str> {
+        self.account(tool, name).and_then(|account| if account.guest { Err("noAccount") } else { Ok(account) })
     }
 
     /// The account that a conversation from before goes on with when the user names none: the one that they have moved it
@@ -202,7 +207,7 @@ impl Hub {
     /// nobody knows the rules only a named one is certain, and no other is taken in its place.
     pub fn account_for(&self, tool: &str, name: Option<&str>, folder: &Path) -> Result<Account, &'static str> {
         if let Some(name) = name {
-            return self.account(tool, name);
+            return self.own_account(tool, name);
         }
         let list = lock(&self.shared).clone();
         let account = {
@@ -301,6 +306,7 @@ impl Hub {
     fn ask_usage(&self, asked: &mut Asked, again: bool) {
         let programs = self.programs();
         let mut accounts = lock(&self.shared).clone();
+        accounts.retain(|account| !account.guest);
         // What was asked about another folder than the account has now says nothing about it.
         for (account, early, said) in asked.ended().into_iter().filter(|(account, ..)| accounts.contains(account)) {
             self.has_said(asked, &account, early, said);
@@ -401,7 +407,7 @@ pub fn add_account(hub: State<Hub>, tool: &str, name: &str) -> Result<String, &'
 #[tauri::command(async)]
 pub fn rule_put(hub: State<Hub>, tool: &str, folder: &str, name: &str) -> Result<(), &'static str> {
     hub.folder(folder)?;
-    hub.account(tool, name)?;
+    hub.own_account(tool, name)?;
     hub.with_accounts(|accounts| accounts.rule(tool, folder, Some(name)))?;
     hub.refresh_now();
     Ok(())

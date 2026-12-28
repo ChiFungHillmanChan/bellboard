@@ -59,7 +59,9 @@ impl History {
         let mut files: Vec<(&Account, PathBuf, Stamp)> = vec![];
         // Accounts can share their conversations through a link. Those are listed once.
         let mut roots = HashSet::new();
-        for account in accounts {
+        // claude-swap gives its accounts the conversations of the usual one. Where it does not, nobody could go on with them
+        // here: see `Account::guest`.
+        for account in accounts.iter().filter(|a| !a.guest) {
             let root = account.folder.join(if account.tool == CLAUDE { "projects" } else { "sessions" });
             let first = roots.insert(real(&root));
             let paths = match account.tool {

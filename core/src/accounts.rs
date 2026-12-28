@@ -45,6 +45,10 @@ const WAYS: &[Way] = &[
     Way { tool: CODEX, variable: "CODEX_HOME", folder: ".codex", signs: &["sessions"] },
 ];
 
+/// Where claude-swap, a program of somebody else, has the accounts of Claude Code between which it changes: each in a
+/// folder such as `2-me_example.com`. The first is for a Mac and for Windows, the second for Linux.
+const SWAPS: &[&str] = &[".claude-swap-backup/sessions", ".local/share/claude-swap/sessions"];
+
 fn way(tool: &str) -> Option<&'static Way> {
     WAYS.iter().find(|w| w.tool == tool)
 }
@@ -62,6 +66,10 @@ pub struct Account {
     pub folder: PathBuf,
     /// The user's own settings name this folder for the tool.
     pub told: bool,
+    /// Another program looks after this folder and renews its sign-in, so this app only shows the agents that run with it,
+    /// and can go on with one of them. No new agent gets it, and nobody asks it who is signed in: a sign-in that two
+    /// programs renew can be lost to both.
+    pub guest: bool,
 }
 
 impl Account {
@@ -269,6 +277,10 @@ impl Accounts {
     /// with counts first, and then what their shell says: an app from the Dock is told nothing.
     pub fn told(&mut self, tool: &str, folder: Option<PathBuf>) {
         let (Some(way), Some(folder)) = (way(tool), folder.filter(|f| f.is_absolute())) else { return };
+        // A terminal of claude-swap has this for itself alone.
+        if SWAPS.iter().any(|root| folder.starts_with(self.home.join(root))) {
+            return;
+        }
         let name = folder.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(way.folder)?.strip_prefix('-'));
         let told = match name.filter(|n| good(n) && folder.parent() == Some(&self.home)) {
             Some(name) => Told::Account(name.into()),
@@ -291,14 +303,14 @@ impl Accounts {
     pub fn chosen<'a>(&self, list: &'a [Account], tool: &str) -> Option<&'a Account> {
         let own = || if let Some(Told::Account(name)) = self.told.get(tool) { name.as_str() } else { "" };
         let name = self.saved.chosen.get(tool).map_or_else(own, String::as_str);
-        let find = |name: &str| list.iter().find(|a| a.tool == tool && a.name == name);
+        let find = |name: &str| list.iter().find(|a| a.tool == tool && a.name == name && !a.guest);
         find(name).or_else(|| find(""))
     }
 
     /// For the window and the icon's menu. `usages` are by the id of the account. `asks`: one that
     /// is not among them yet will be asked in a moment.
     pub fn info(&self, list: &[Account], usages: &HashMap<String, Usage>, asks: bool) -> Vec<AccountInfo> {
-        let info = list.iter().map(|a| {
+        let info = list.iter().filter(|a| !a.guest).map(|a| {
             let usage = usages.get(&a.id()).cloned().unwrap_or_default();
             AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: self.chosen(list, a.tool) == Some(a), usage, ..AccountInfo::default() }
         });
@@ -310,7 +322,7 @@ impl Accounts {
 
     /// `list`: the accounts that there are.
     pub fn choose(&mut self, list: &[Account], tool: &str, name: &str) -> Result<(), &'static str> {
-        let account = list.iter().find(|a| a.tool == tool && a.name == name).ok_or("noAccount")?;
+        let account = list.iter().find(|a| a.tool == tool && a.name == name && !a.guest).ok_or("noAccount")?;
         self.change(|saved| drop(saved.chosen.insert(account.tool.into(), account.name.clone())))
     }
 
@@ -354,7 +366,7 @@ impl Accounts {
     /// count. The folder can be written as the user types it.
     pub fn rule_for(&self, list: &[Account], tool: &str, folder: &Path) -> Option<&Rule> {
         let folder = whole(&self.home, &folder.to_string_lossy())?.to_string_lossy().into_owned();
-        let holds = |rule: &&Rule| rule.tool == tool && Names::HERE.holds(&rule.folder, &folder) && list.iter().any(|a| rule.is_for(a.tool, &a.name));
+        let holds = |rule: &&Rule| rule.tool == tool && Names::HERE.holds(&rule.folder, &folder) && list.iter().any(|a| !a.guest && rule.is_for(a.tool, &a.name));
         self.saved.rules.iter().filter(holds).max_by_key(|rule| Names::HERE.parts(&rule.folder).len())
     }
 
@@ -380,7 +392,7 @@ impl Accounts {
     /// The account that this conversation was moved to, if it is still there.
     pub fn moved_to<'a>(&self, list: &'a [Account], tool: &str, conversation: &str) -> Option<&'a Account> {
         let (_, name) = self.saved.moved.iter().find(|(id, _)| id == conversation)?;
-        list.iter().find(|a| a.tool == tool && a.name == *name)
+        list.iter().find(|a| a.tool == tool && a.name == *name && !a.guest)
     }
 }
 
@@ -391,7 +403,7 @@ impl Rule {
 }
 
 impl Folders {
-    /// The usual account of each tool first, then the others by name.
+    /// The usual account of each tool first, then the others by name, and then the guests.
     pub fn list(&self) -> Vec<Account> {
         let mut names: Vec<String> = fs::read_dir(&self.home).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
         names.sort();
@@ -399,7 +411,7 @@ impl Folders {
         for way in WAYS {
             let tool = way.tool;
             let told = self.told.get(tool).and_then(|told| if let Told::Folder(folder) = told { Some(folder.clone()) } else { None });
-            let usual = Account { tool, name: String::new(), told: told.is_some(), folder: told.unwrap_or_else(|| self.home.join(way.folder)) };
+            let usual = Account { tool, name: String::new(), told: told.is_some(), folder: told.unwrap_or_else(|| self.home.join(way.folder)), guest: false };
             // Two names for one folder are one account.
             let mut there = vec![real(&usual.folder)];
             list.push(usual);
@@ -408,11 +420,28 @@ impl Folders {
                 let used = self.added.contains(&id(tool, name)) || way.signs.iter().any(|sign| folder.join(sign).exists());
                 if used && folder.is_dir() && !there.contains(&real(&folder)) {
                     there.push(real(&folder));
-                    list.push(Account { tool, name: name.into(), folder, told: false });
+                    list.push(Account { tool, name: name.into(), folder, told: false, guest: false });
+                }
+            }
+            for (name, folder) in self.swaps().into_iter().filter(|_| tool == CLAUDE) {
+                let used = way.signs.iter().any(|sign| folder.join(sign).exists());
+                if used && !there.contains(&real(&folder)) && !list.iter().any(|a| a.tool == tool && a.name == name) {
+                    there.push(real(&folder));
+                    list.push(Account { tool, name, folder, told: false, guest: true });
                 }
             }
         }
         list
+    }
+
+    /// The accounts of claude-swap, by its number for them. The rest of the folder's name is somebody's address, which
+    /// nobody has to see on the board.
+    fn swaps(&self) -> Vec<(String, PathBuf)> {
+        let inside = SWAPS.iter().flat_map(|root| fs::read_dir(self.home.join(root)).into_iter().flatten().flatten());
+        let numbered = inside.filter_map(|e| Some((e.file_name().to_str()?.split_once('-')?.0.parse::<u32>().ok()?, e.path())));
+        let mut numbered: Vec<(u32, PathBuf)> = numbered.collect();
+        numbered.sort();
+        numbered.into_iter().map(|(number, folder)| (format!("swap-{number}"), folder)).collect()
     }
 
     fn folder(&self, way: &Way, name: &str) -> PathBuf {
@@ -434,7 +463,7 @@ impl Folders {
         let folder = self.folder(way, name);
         // Something else has a folder of that name. It is not ours to use.
         fs::create_dir(&folder).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { "accountThere" } else { "failed" })?;
-        Ok(Account { tool: way.tool, name: name.into(), folder, told: false })
+        Ok(Account { tool: way.tool, name: name.into(), folder, told: false, guest: false })
     }
 }
 
@@ -541,6 +570,40 @@ mod tests {
         accounts.told(CLAUDE, Some("/elsewhere".into()));
         assert_eq!(accounts.list()[0].variable(), Some(("CLAUDE_CONFIG_DIR", Some(moved.as_path()))));
         assert_eq!(ids(&accounts), ["claude", "claude@work", "codex"]);
+    }
+
+    /// claude-swap gives each account a folder of its own, and starts Claude Code with it. It changes their sign-ins by
+    /// itself, so this app shows the agents that it finds there and does nothing else with these folders.
+    #[test]
+    fn the_folders_of_claude_swap_are_only_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".claude-swap-backup/sessions");
+        for (name, file) in [("2-me_example.com", ".claude.json"), ("10-work_example.com", ".claude.json"), ("3-new_example.com", ".credentials.json"), ("x-1", ".claude.json"), ("4", ".claude.json")] {
+            fs::create_dir_all(root.join(name)).unwrap();
+            fs::write(root.join(name).join(file), "{}").unwrap();
+        }
+        let mut accounts = there(&dir);
+        let list = accounts.list();
+        assert_eq!(ids(&accounts), ["claude", "claude@swap-2", "claude@swap-10", "codex"], "by their number, without the address of anybody");
+        assert_eq!(list.iter().map(|a| a.guest).collect::<Vec<_>>(), [false, true, true, false]);
+        assert_eq!(list[1].variable(), Some(("CLAUDE_CONFIG_DIR", Some(root.join("2-me_example.com").as_path()))), "for one of its agents that goes on here");
+        // No new agent gets one, whatever is asked for or was written down, and Settings does not have it.
+        assert_eq!(accounts.choose(&list, CLAUDE, "swap-2"), Err("noAccount"));
+        accounts.rule(CLAUDE, "/w/shop", Some("swap-2")).unwrap();
+        accounts.saved.chosen.insert(CLAUDE.into(), "swap-2".into());
+        assert_eq!(accounts.for_folder(&list, CLAUDE, Path::new("/w/shop")), None);
+        assert_eq!(accounts.chosen(&list, CLAUDE), Some(&list[0]));
+        assert_eq!(accounts.info(&list, &HashMap::new(), false).into_iter().map(|i| i.id).collect::<Vec<_>>(), ["claude", "codex"]);
+        accounts.moved("a", Some("swap-2"));
+        assert_eq!(accounts.moved_to(&list, CLAUDE, "a"), None, "its sign-in can be an old one by then");
+        // A terminal of claude-swap can have opened this app. That does not make its folder the usual one.
+        accounts.told(CLAUDE, Some(root.join("2-me_example.com")));
+        assert_eq!(accounts.list(), list);
+        // An account of the user's own with such a name stays theirs.
+        fs::create_dir(dir.path().join(".claude-swap-2")).unwrap();
+        fs::write(dir.path().join(".claude-swap-2/.claude.json"), "{}").unwrap();
+        let named = accounts.list();
+        assert_eq!(named.iter().filter(|a| a.name == "swap-2").map(|a| a.guest).collect::<Vec<_>>(), [false]);
     }
 
     #[cfg(unix)]

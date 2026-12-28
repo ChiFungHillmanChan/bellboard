@@ -993,12 +993,15 @@ function leaveButton() {
 
 /** Claude Code can go on with a conversation with another account. The others have no way to. */
 function renderSideAccount(s) {
-  const list = accountsOf("claude");
+  let list = accountsOf("claude");
+  const its = s.account ?? "";
+  // An agent that claude-swap has started has an account that nobody can choose here. It can still go on with one of these.
+  if (!list.some((a) => a.name === its)) list = [{ id: `own ${its}`, name: its }, ...list];
   const select = $("side-account");
   select.hidden = list.length < 2 || !canChange(s) || side.current.starting !== null;
   if (select.hidden || document.activeElement === select) return;
   sync(select, list, (a) => a.id, (a) => { const o = el("option"); o.value = a.name; return o; }, (o, a) => put(o, t("accounts.with", accountName(a))));
-  select.value = s.account ?? "";
+  select.value = its;
 }
 $("side-account").addEventListener("change", () => {
   const name = $("side-account").value;
