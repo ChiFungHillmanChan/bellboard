@@ -275,7 +275,7 @@ button.choice:hover { border-color: var(--accent); }
 .pref b { font-weight: 500; }
 .pref .control:empty { display: none; }
 .pref .small, .section > .small { text-wrap: pretty; } /* no last line of one word */
-.command { white-space: nowrap; }
+.command, .next { white-space: nowrap; }
 .pref + .pref, .account + .account { border-top: 1px solid var(--line); }
 #fresh.stale .small { color: var(--orange-text); font-weight: 600; }
 #shortcuts .pref { padding-block: 6px; }

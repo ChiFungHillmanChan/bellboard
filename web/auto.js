@@ -197,23 +197,25 @@ function drawSchedules(node, ctx) {
     const first = el("span", "small");
     first.id = `plan-first-${id}`;
     const line = row({ control: el("div", "plan", el("div", "line", first, on), el("div", "pair", run, edit, out)) });
-    line.parts = { on, run, edit, out, first, phone: el("span", "tag"), when: el("p"), last: el("p", "small") };
+    line.parts = { on, run, edit, out, first, phone: el("span", "tag"), when: el("span"), next: el("span", "next"), last: el("p", "small") };
     const words = line.firstElementChild;
     words.prepend(el("div", "line", words.firstElementChild, line.parts.phone));
-    words.append(line.parts.when, line.parts.last);
+    words.append(el("p", "", line.parts.when, line.parts.next), line.parts.last);
     return line;
   }, (line, one) => {
-    const { on, run, edit, out, first, phone, when, last } = line.parts;
+    const { on, run, edit, out, first, phone, when, next, last } = line.parts;
     const { id, name, tried } = one;
     line.update({ label: name, facts: `${toolOf(one)} · ${shortPath(one.folder, state.home)}` });
     line.querySelector("b").title = one.folder;
     put(phone, t("plan.onPhone"));
     phone.hidden = !one.phone;
-    put(when, [whenOf(one.when, t), one.next && t("plan.next", whole(timeOf(one.next, t)))].filter(Boolean).join(" · "));
+    put(when, whenOf(one.when, t) + (one.next ? " · " : ""));
+    put(next, one.next ? t("plan.next", timeOf(one.next, t)) : "");
     put(last, lastOf(one, ctx));
     last.classList.toggle("wrong", one.last?.how === "failed" || one.last?.how === "missed");
     on.update({ on: one.on, label: name, disabled: !tried });
-    put(first, tried ? "" : t("plan.tryFirst"));
+    put(first, t("plan.tryFirst"));
+    first.hidden = tried;
     if (tried) on.removeAttribute("aria-describedby");
     else on.setAttribute("aria-describedby", first.id);
     for (const [node, words] of [[run, tried ? "plan.run" : "plan.try"], [edit, "plan.change"], [out, "plan.delete"]]) {
