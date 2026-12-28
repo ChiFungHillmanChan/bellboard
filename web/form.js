@@ -6,8 +6,7 @@ import { sync } from "./sync.js";
 
 const { invoke } = window.__TAURI__.core;
 
-/** A card around an input that nobody sees, so the ring of the focus is around the card. A script says when: the oldest
- *  WebKit that the app runs in has no `:has()`. */
+/** A card around an input that nobody sees, so the ring of the focus is around the card. A script says when. */
 export function card(input) {
   const node = el("label", "tool", input, el("span"));
   input.addEventListener("focus", () => node.classList.toggle("focus", input.matches(":focus-visible")));
