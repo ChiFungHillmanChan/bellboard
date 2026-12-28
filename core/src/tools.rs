@@ -4,6 +4,7 @@
 use crate::accounts::can_have_several;
 use crate::types::ToolInfo;
 use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Tool {
@@ -11,10 +12,12 @@ pub struct Tool {
     pub name: &'static str,
     /// The command people type.
     pub program: &'static str,
+    /// Only of one that the user has added (see `own`): what they type after the command to sign in.
+    pub own: Option<&'static [&'static str]>,
 }
 
 const fn tool(id: &'static str, name: &'static str, program: &'static str) -> Tool {
-    Tool { id, name, program }
+    Tool { id, name, program, own: None }
 }
 
 pub const CLAUDE: &str = "claude";
@@ -24,6 +27,7 @@ pub const ANTIGRAVITY: &str = "antigravity";
 /// so nobody looks for shells on this computer.
 pub const SHELL: &str = "shell";
 
+/// Those that this app knows by itself. `all` has those of the user too.
 pub const TOOLS: &[Tool] = &[
     tool(CLAUDE, "Claude Code", "claude"),
     tool(CODEX, "Codex", "codex"),
@@ -32,6 +36,7 @@ pub const TOOLS: &[Tool] = &[
     tool("gemini", "Gemini CLI", "gemini"),
     tool("copilot", "GitHub Copilot", "copilot"),
     tool("cursor", "Cursor", "cursor-agent"),
+    tool("muse", "Muse Code", "muse"),
     tool("opencode", "OpenCode", "opencode"),
     tool("qwen", "Qwen Code", "qwen"),
     tool("amp", "Amp", "amp"),
@@ -47,7 +52,28 @@ pub const IS_READ: &[&str] = &[CLAUDE, CODEX, ANTIGRAVITY];
 /// Tools whose makers let a session go on in their own phone app. This app opens no way in itself.
 pub const HAS_PHONE: &[&str] = &[CLAUDE, ANTIGRAVITY];
 
+/// What follows the command to sign in to it, as its maker says or as the program itself says in its help. Nothing: the
+/// program asks when it is opened. A tool for which nobody has seen that said is not here, and gets no button.
+const LOGIN: &[(&str, &[&str])] = &[
+    (CLAUDE, &["auth", "login"]),
+    (CODEX, &["login"]),
+    (ANTIGRAVITY, &["login"]),
+    ("grok", &["login"]),
+    ("gemini", &[]),
+    ("copilot", &["login"]),
+    ("cursor", &["login"]),
+    ("muse", &[]),
+    ("droid", &[]),
+    ("crush", &["login"]),
+    ("goose", &["configure"]),
+];
+
 impl Tool {
+    /// What follows the command to sign in, if that is known.
+    pub fn login(&self) -> Option<&'static [&'static str]> {
+        self.own.or_else(|| LOGIN.iter().find(|(id, _)| *id == self.id).map(|(_, words)| *words))
+    }
+
     /// For the window. `path`: where its program was found.
     pub fn info(&self, path: Option<PathBuf>) -> ToolInfo {
         let has = |list: &[&str]| list.contains(&self.id);
@@ -59,12 +85,32 @@ impl Tool {
             full: has(IS_READ),
             phone: has(HAS_PHONE),
             accounts: can_have_several(self.id),
+            login: self.login().map(|words| [&[self.program], words].concat().join(" ")),
+            own: self.own.is_some(),
         }
     }
 }
 
+/// The agents that the user has added. The whole app asks here what a tool is, and a tool is named by a word that lasts as
+/// long as the app, so an added one is never given back: there are a few of them, and each is some bytes.
+static OWN: RwLock<Vec<&'static Tool>> = RwLock::new(vec![]);
+
+/// From now on these are the agents that the user has added.
+pub(crate) fn set_own(own: Vec<&'static Tool>) {
+    *OWN.write().unwrap_or_else(PoisonError::into_inner) = own;
+}
+
+/// Every agent that can be found and opened: those that this app knows, and then those that the user has added.
+pub fn all() -> Vec<&'static Tool> {
+    TOOLS.iter().chain(OWN.read().unwrap_or_else(PoisonError::into_inner).iter().copied()).collect()
+}
+
+fn find(is: impl Fn(&Tool) -> bool) -> Option<&'static Tool> {
+    TOOLS.iter().find(|t| is(t)).or_else(|| OWN.read().unwrap_or_else(PoisonError::into_inner).iter().copied().find(|t| is(t)))
+}
+
 pub fn by_id(id: &str) -> Option<&'static Tool> {
-    TOOLS.iter().find(|t| t.id == id)
+    find(|t| t.id == id)
 }
 
 /// Programs that run other programs: the agent's name is then in the arguments.
@@ -100,7 +146,8 @@ pub(crate) fn is_runtime(name: &str) -> bool {
 
 pub(crate) fn by_program(name: &str) -> Option<&'static Tool> {
     // Exact case on purpose: "Codex" is the desktop app, "codex" is the agent.
-    TOOLS.iter().find(|t| t.program == stem(name))
+    let program = stem(name);
+    find(|t| t.program == program)
 }
 
 /// The agent that node, python or a shell was started for.
@@ -131,7 +178,8 @@ pub fn which_tool(name: &str, args: &[String]) -> Option<&'static Tool> {
     };
     let rest = args.get(at + 1..).unwrap_or(&[]);
     let is = |list: &[&str], a: &String| list.contains(&a.as_str());
-    let other = rest.first().is_some_and(|a| is(ERRANDS, a)) || rest.iter().take(8).any(|a| is(HELPERS, a));
+    let signs_in = |a: &String| tool.login().and_then(<[_]>::first).is_some_and(|word| a == word);
+    let other = rest.first().is_some_and(|a| is(ERRANDS, a) || signs_in(a)) || rest.iter().take(8).any(|a| is(HELPERS, a));
     (!other).then_some(tool)
 }
 
@@ -242,6 +290,19 @@ mod tests {
         assert_eq!(which("node", "node|/x/node_modules/@google/other/index.js"), None);
         assert_eq!(which("node", "node"), None);
         assert_eq!(which("", ""), None);
+    }
+
+    #[test]
+    fn who_signs_in_does_so_with_the_makers_own_command() {
+        let login = |id: &str| by_id(id).unwrap().info(None).login;
+        assert_eq!([login("claude"), login("codex"), login("muse")], [Some("claude auth login".into()), Some("codex login".into()), Some("muse".into())]);
+        assert_eq!(login("aider"), None);
+        for (id, words) in LOGIN {
+            let tool = by_id(id).unwrap();
+            let line: Vec<String> = [&[tool.program], *words].concat().iter().map(|word| word.to_string()).collect();
+            // The one that asks by itself is an agent as soon as it is open.
+            assert_eq!(which_tool(tool.program, &line).is_none(), !words.is_empty(), "{id}");
+        }
     }
 
     #[test]

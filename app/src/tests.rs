@@ -3,6 +3,7 @@
 use super::*;
 use bellboard_core::clock::Local;
 use bellboard_core::load::Load;
+use bellboard_core::tools::TOOLS;
 use bellboard_core::types::{AccountInfo, Status, Subagent};
 use bellboard_core::usage::Limit;
 use serde_json::json;
@@ -1824,6 +1825,67 @@ fn a_plain_terminal_is_the_users_shell_in_a_folder() {
     until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
     until("and it is off the board", || hub.session(&key).is_none().then_some(()));
     assert!(!folder.join("sent").exists());
+}
+
+/// The user signs in on the tool's own screen. The stand-in keeps what it was started with, and ends at the word "end".
+#[test]
+fn who_signs_in_does_so_in_a_terminal_that_is_their_own() {
+    let place = place(RESTING_STAND_IN);
+    fs::write(place.base.join("bin/codex"), RESTING_STAND_IN).unwrap();
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    let home = place.base.join("home");
+    let sign_in = |tool: &str, account: &str| call(&window, "open_here", json!({ "what": { "signIn": { "tool": tool, "account": account } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    assert_eq!(sign_in("shell", ""), Err(json!("notInstalled")));
+    assert_eq!(sign_in("codex", "nobody"), Err(json!("noAccount")));
+    fs::write(place.base.join("bin/aider"), "").unwrap();
+    assert_eq!(sign_in("aider", ""), Err(json!("noLogin")), "nobody knows how");
+
+    let id = sign_in("codex", "").unwrap().as_u64().unwrap() as u32;
+    let row = until("it is on the board", || hub.session(&format!("shell:{id}")));
+    assert_eq!((row.name.as_str(), row.cwd.as_str(), row.lamp()), ("codex login", home.to_str().unwrap(), Lamp::Open));
+    let file = |name: &str| fs::read_to_string(home.join(name)).unwrap_or_default();
+    until("it has begun", || (!file("account").is_empty()).then_some(()));
+    assert_eq!((file("args"), file("account")), ("login\n".into(), format!("{}\n", place.base.join("codex").display())), "for the account that was named");
+    assert_eq!(call(&window, "say", json!({ "key": row.key, "text": "secret" })), Err(json!("inShell")), "only the user types there");
+    assert!(shows(&hub, id).iter().all(String::is_empty), "and nothing that stands there is kept");
+    let (before, _) = hub.again.now();
+    call(&window, "terminal_type", json!({ "id": id, "text": "end\n" })).unwrap();
+    until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+    until("the accounts are asked again", || (hub.again.now().0 > before).then_some(()));
+}
+
+/// Its program starts another one, so no process has its name for long.
+#[test]
+fn an_agent_that_the_user_adds_is_opened_seen_and_taken_away() {
+    let place = place(CLAUDE_STAND_IN);
+    let program = place.base.join("bin/bb-writer");
+    fs::write(&program, "#!/bin/sh\necho \"$*\" > args\nprintf '\\007'\nexec /bin/sleep 60\n").unwrap();
+    std::process::Command::new("/bin/chmod").arg("+x").arg(&program).status().unwrap();
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    let add = |program: &str| call(&window, "own_add", json!({ "own": { "name": "Writer", "program": program, "login": "" } }));
+    let remove = || call(&window, "own_remove", json!({ "program": "bb-writer" }));
+    let listed = || lock(&hub.tools).iter().filter(|t| t.own).map(|t| (t.id, t.installed)).collect::<Vec<_>>();
+    assert_eq!((add("bb-nobody"), add("codex"), add("zsh")), (Err(json!("notInstalled")), Err(json!("isKnown")), Err(json!("runsOthers"))));
+    assert_eq!(listed(), []);
+    add("bb-writer").unwrap();
+    assert_eq!(listed(), [("bb-writer", true)], "at once, and not with the next search");
+    assert_eq!(lock(&hub.tools).last().map(|t| t.id), Some(SHELL));
+
+    let folder = place.base.join("work");
+    fs::create_dir_all(&folder).unwrap();
+    let what = json!({ "new": { "tool": "bb-writer", "folder": folder, "account": null, "phone": true } });
+    let id = call(&window, "open_here", json!({ "what": what, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap().as_u64().unwrap() as u32;
+    assert_eq!(remove(), Err(json!("ownOpen")), "it would go on where nobody sees it");
+    let row = until("it is on the board, and its bell is heard", || hub.session_in(id).filter(|s| s.lamp() == Lamp::Waiting));
+    assert_eq!((row.tool, row.name.as_str(), row.cwd.as_str()), ("bb-writer", "work", folder.to_str().unwrap()));
+    assert_eq!(fs::read_to_string(folder.join("args")).unwrap(), "\n", "nothing is added to its command");
+    call(&window, "stop", json!({ "key": row.key, "remove": false, "force": false, "window": true })).unwrap();
+    until("it is off the board", || hub.session(&row.key).is_none().then_some(()));
+    remove().unwrap();
+    assert_eq!(listed(), []);
+    assert!(program.is_file(), "its program stays");
 }
 
 /// The user can put an agent aside at any moment, and then the shell or another agent has the keys. So its

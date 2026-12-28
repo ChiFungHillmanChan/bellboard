@@ -146,8 +146,12 @@ struct Listed {
     began: u64,
 }
 
+pub(crate) fn is_shell_name(name: &str) -> bool {
+    SHELLS.contains(&stem(&name.to_lowercase()))
+}
+
 fn is_shell(p: &Listed) -> bool {
-    SHELLS.contains(&stem(&p.name.to_lowercase()))
+    is_shell_name(&p.name)
 }
 
 /// Windows puts this one below a shell that has no window. Nobody has started it.

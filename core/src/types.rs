@@ -246,6 +246,10 @@ pub struct ToolInfo {
     pub phone: bool,
     /// It can have several accounts side by side.
     pub accounts: bool,
+    /// The command with which the user signs in to it, in a terminal of this app: their own words to their own program.
+    pub login: Option<String>,
+    /// The user has added it, and can take it away.
+    pub own: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

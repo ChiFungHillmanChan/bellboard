@@ -87,15 +87,17 @@ let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask",
 const names = ${JSON.stringify(Object.fromEntries(table))};
 /** A tool is found when it has a path here. */
 let paths = { claude: "/h/bin/claude", codex: "/h/bin/codex" };
+let own = []; // those that the user has added, as the app knows them
+const logins = { claude: "claude auth login", codex: "codex login", antigravity: "agy login", muse: "muse" };
 const what = { full: ["claude", "codex", "antigravity"], phone: ["claude", "antigravity"], accounts: ["claude", "codex"] };
-const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
+const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, login: logins[id] ?? null, own: false, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
 replies.set_settings = async ({ patch }) => (settings = { ...settings, ...patch });
 replies.get_version = async () => "1.2.3";
 replies.schedules = async () => [];
 const beat = () => on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1, ...look } });
 const push = (...list) => {
   beat();
-  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [...Object.keys(names).map(tool), { ...tool("shell"), name: "shell", installed: true }], accounts: window.madeAccounts ?? [], rules: window.madeRules ?? [], accountsUnread: window.unread ?? false, events: window.events ?? [], source: "files", lastError: null } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [...Object.keys(names).map(tool), ...own, { ...tool("shell"), name: "shell", installed: true }], accounts: window.madeAccounts ?? [], rules: window.madeRules ?? [], accountsUnread: window.unread ?? false, events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -668,10 +670,10 @@ try {
     const [claude, codex, gemini, antigravity] = [["Claude Code", full, "Found ~/bin/claude"], ["Codex", full, "Found ~/bin/codex"], ["<b>Gemini</b>", basic, `Found ${long}`], ["Antigravity", full, missing]];
     /** All that Bellboard cannot read in full and that are not here, in one row. */
     const others = (names) => ["Other tools Bellboard knows", names, basic, "Not found. Install one and it appears here, at the latest when Bellboard is opened again."];
-    const rest = others("Grok Build, GitHub Copilot, Cursor, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose and <i>Aider</i>");
+    const rest = others("Grok Build, GitHub Copilot, Cursor, Muse Code, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose and <i>Aider</i>");
     assert.deepEqual(await list(), [claude, codex, gemini, antigravity, rest], "those that are found come first");
     assert.deepEqual(await run(`return $$("#settings-body .path").map((n) => n.title)`), ["/h/bin/claude", "/h/bin/codex", long, "", ""], "in full");
-    assert.equal(await run(`return $$("#settings-body .section > p").map((n) => n.textContent).join()`), "Dots (OpenAI), Muse (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears on the board like any other.");
+    assert.equal(await run(`return $$("#settings-body .section > p").map((n) => n.textContent).join()`), "Sign in runs the tool's own command for that in a Bellboard terminal. Passwords and keys that you type go to that tool only. Bellboard neither reads nor keeps them.,Dots (OpenAI), the Muse app (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears on the board like any other.");
     for (const width of [560, 760, 1280]) {
       await resize(width, 420);
       const wide = await run(`await wait(20); const body = $$("#settings-body")[0], card = $$("#settings-body .rows")[0].getBoundingClientRect();
@@ -693,7 +695,66 @@ try {
     await run(`paths = {}; settings.lang = "zh"; push()`);
     const none = await list();
     assert.deepEqual(none.map(([name]) => name), ["Claude Code", "Codex", "Antigravity", "Bellboard 認識的其他工具"]);
-    assert.equal(none[3][1], "Grok Build、<b>Gemini</b>、GitHub Copilot、Cursor、OpenCode、Qwen Code、Amp、Droid、Kiro、Crush、Goose 和 <i>Aider</i>");
+    assert.equal(none[3][1], "Grok Build、<b>Gemini</b>、GitHub Copilot、Cursor、Muse Code、OpenCode、Qwen Code、Amp、Droid、Kiro、Crush、Goose 和 <i>Aider</i>");
+  });
+
+  await scene("a tool is signed in to with its own command, in a terminal here", async () => {
+    await run(`paths.muse = "/h/bin/muse"; paths.aider = "/h/bin/aider"; push(); on["settings-asked"]({ payload: "agents" }); await wait(50)`);
+    const buttons = () => run(`return $$("#settings-body .pref").map((r) => [r.querySelector("b").textContent, ...[...r.querySelectorAll("button")].filter((b) => b.checkVisibility()).map((b) => b.title || b.textContent)])`);
+    const runs = (command) => `Runs “${command}” in a Bellboard terminal`;
+    assert.deepEqual((await buttons()).slice(0, 5), [["Claude Code", runs("claude auth login")], ["Codex", runs("codex login")], ["Muse Code", runs("muse")], ["Aider"], ["Antigravity"]], "not where nobody knows how, and not for one that is not here");
+    // With two accounts it says for which one that is.
+    await run(`window.madeAccounts = [["", false], ["work", true]].map(([name, chosen]) => ({ id: "codex@" + name, tool: "codex", name, chosen, email: "", plan: "", limits: [], signedIn: name ? false : true })); push(); await wait(50)`);
+    assert.equal((await buttons())[1][1], runs("codex login · work"));
+    await run(`calls.length = 0; $$("#settings-body .pref button")[2].click()`);
+    await until(async () => assert.deepEqual((await called("open_here")).map(({ what }) => what), [{ signIn: { tool: "codex", account: "work" } }]));
+    await until(async () => assert.deepEqual(await run(`return [$$("#settings")[0].hidden, $$("#side-name")[0].textContent, $$("#side-tool")[0].textContent, $$(".term").filter((n) => n.checkVisibility()).length]`), [true, "codex login", "Terminal", 1]));
+    // What is typed there goes to the tool alone: the page has no line of its own for it.
+    await run(`push(plain(1, { name: "codex login", cwd: "/h" })); await wait(50)`);
+    assert.deepEqual(await run(`return [$$("#say-text").filter((n) => n.checkVisibility()).length, $$("#side-phone")[0].checkVisibility()]`), [0, false]);
+    // From the account that is signed out, too.
+    await run(`on["settings-asked"]({ payload: "accounts" }); await wait(50); calls.length = 0; $$("#settings-body .account button").find((b) => b.checkVisibility()).click()`);
+    await until(async () => assert.deepEqual((await called("open_here")).map(({ what }) => what), [{ signIn: { tool: "codex", account: "work" } }]));
+    // It cannot start: Settings are there again, with the reason.
+    await run(`replies.open_here = () => Promise.reject("notInstalled"); on["settings-asked"]({ payload: "agents" }); await wait(50); $$("#settings-body .pref button")[0].click()`);
+    await until(async () => assert.deepEqual(await run(`return [$$("#settings")[0].hidden, $$("#notice")[0].textContent]`), [false, "Claude Code: This tool was not found on this computer."]));
+  });
+
+  await scene("the user adds an agent of their own, and takes it away again", async () => {
+    await run(`push(); on["settings-asked"]({ payload: "agents" }); await wait(50); calls.length = 0; replies.own_add = () => Promise.reject(window.why); $$("#own-add")[0].click(); await wait(50)`);
+    assert.deepEqual(await run(`return [$$("#own")[0].open, document.activeElement.id]`), [true, "own-name"]);
+    const fill = (name, program, login) => run(`for (const [id, text] of ${JSON.stringify([["name", name], ["program", program], ["login", login]])}) { const field = $$("#own-" + id)[0]; field.value = text; field.dispatchEvent(new Event("input", { bubbles: true })); }`);
+    const refused = async (why, field, words) => {
+      await run(`window.why = "${why}"; $$("#own-save")[0].click()`);
+      await until(async () => assert.deepEqual(await run(`return [document.activeElement.id, $$("#own .error").map((n) => n.textContent).join(""), $$("#own [aria-invalid=true]").map((n) => n.id).join()]`), [field, words, why === "tooMany" ? "" : field]));
+    };
+    await fill("<b>Writer</b>", " bb-writer ", "auth login");
+    await refused("notInstalled", "own-program", "This command was not found on this computer. Install it first, and check the spelling.");
+    await refused("badLogin", "own-login", "Use only letters, digits, - and _, for example login or auth login.");
+    await refused("tooMany", "own-name", "The list is full. Remove one first.");
+    await fill("<b>Writer</b>", "bb-writer", "auth login");
+    assert.equal(await run(`return $$("#own .error").map((n) => n.textContent).join("")`), "", "it is over once they go on typing");
+    await run(`replies.own_add = async () => null; calls.length = 0; $$("#own-save")[0].click(); await till(() => !$$("#own")[0].open)`);
+    assert.deepEqual(await called("own_add"), [{ own: { name: "<b>Writer</b>", program: "bb-writer", login: "auth login" } }]);
+
+    // It is a tool like the others then, also in the dialog for a new agent, and has a row while its program is away.
+    await run(`own = [{ ...tool("bb-writer"), id: "bb-writer", name: "<b>Writer</b>", installed: true, path: "/h/bin/bb-writer", login: "bb-writer auth login", own: true }]; push(); await wait(50)`);
+    const row = () => run(`const r = $$("#settings-body .pref").find((r) => r.querySelector("b").textContent === "<b>Writer</b>"); return r && [r.querySelector("p:last-child").textContent, ...[...r.querySelectorAll("button")].filter((b) => b.checkVisibility()).map((b) => b.getAttribute("aria-label"))]`);
+    assert.deepEqual(await row(), ["Found ~/bin/bb-writer", "Sign in to <b>Writer</b>", "Remove <b>Writer</b>"]);
+    await run(`own[0] = { ...own[0], installed: false, path: null }; push(); await wait(50)`);
+    assert.deepEqual(await row(), ["Not found. Install it and it appears here, at the latest when Bellboard is opened again.", "Remove <b>Writer</b>"]);
+    for (const [width, height] of [[560, 420], [1280, 820]]) {
+      await resize(width, height);
+      assert.deepEqual(await run(`await wait(20); const body = $$("#settings-body")[0]; return body.scrollWidth - body.clientWidth`), 0, `${width}`);
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+
+    await run(`calls.length = 0; replies.own_remove = () => Promise.reject("ownOpen"); $$("#settings-body [aria-label='Remove <b>Writer</b>']")[0].click(); await till(() => $$("#confirm")[0].open)`);
+    assert.deepEqual(await run(`return [$$("#confirm-h")[0].textContent, $$("#confirm-text")[0].textContent]`), ["Take <b>Writer</b> off the list?", "Bellboard no longer looks for “bb-writer” or shows it. The program and its data stay as they are, and you can add it again at any time."]);
+    await run(`$$("#confirm-yes")[0].click()`);
+    await until(async () => assert.deepEqual([await called("own_remove"), await run(`return $$("#notice")[0].textContent`)], [[{ program: "bb-writer" }], "<b>Writer</b>: It is still running. Stop it first, then remove it."]));
+    await run(`own = []; push(); await wait(50)`);
+    assert.equal(await row(), undefined);
   });
 
   await scene("the phone command is sent only when it stands alone", async () => {

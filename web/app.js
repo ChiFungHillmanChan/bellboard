@@ -1,4 +1,5 @@
 import { drawRule } from "./accounts.js";
+import "./agents.js";
 import { drawQueue, few, goesBy, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
@@ -1055,13 +1056,47 @@ async function removeRule({ tool, folder, name }) {
 /** What the section of the accounts and its dialog are drawn from. */
 const forAccounts = () => ({ state, t, span, toolName, accountName, foldersBefore, chooseAccount, addAccount, looking, lookAgain, keepRule, removeRule, ruleReason, ruleFailed, isMeant: () => meant });
 
+/** The app tells of the new list with the board, which comes right after the answer. */
+const addOwn = (own) => invoke("own_add", { own });
+const ownReason = (code) => wordsFor(code, "own.error", "error") ?? t("error.failed");
+function ownFailed(name, code) {
+  trouble = { key: "settings", text: `${name}: ${ownReason(code)}` };
+  render();
+}
+async function removeOwn(id) {
+  const name = toolName(id);
+  if (await confirmed({ title: t("own.removeH", name), text: t("own.removeText", id), yes: t("remove") })) await invoke("own_remove", { program: id }).catch((code) => ownFailed(name, code));
+}
+/** The tool's own way to sign in, in a terminal here that is the user's own: nothing is typed there but by them. */
+async function signIn(tool, account = chosenName(tool)) {
+  const about = { tool: SHELL, account: null, folder: state.home, name: state.tools.find(({ id }) => id === tool)?.login };
+  if (!about.name || side.current.starting) return;
+  const section = settingsOpen();
+  closeSettings();
+  side.prepare(about);
+  render();
+  const waiting = () => side.current.starting === about;
+  try {
+    const id = await openHere({ signIn: { tool, account: can(tool, "accounts") ? account : null } }, about);
+    if (waiting()) side.open(null, id);
+  } catch (code) {
+    if (waiting()) side.goBack();
+    if (section) openSettings();
+    trouble = { key: "settings", text: `${toolName(tool)}: ${reason(code)}` };
+  }
+  render();
+}
+
+/** What the section of the tools is drawn from. */
+const forOwn = () => ({ t, addOwn, ownReason, ownFailed, removeOwn, signIn, accountOf, chosenName });
+
 function renderSettings() {
   const button = $("open-settings");
   button.classList.toggle("marked", Boolean(newer));
   // On a Mac the menu of the app says the shortcut. Windows has no such menu.
   button.title = [newer ? t("update.to", newer.version) : "", mac ? "" : withKeys(t("settings"), "settings")].filter(Boolean).join("\n");
   const tools = state?.tools.filter((tool) => tool.id !== SHELL);
-  drawSettings({ ...forAccounts(), tools, lang, invoke, set, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle, schedules, starting, readSchedules, switchSchedule, runSchedule, removeSchedule, editSchedule: (id) => openEditor(scheduleOf(id)) });
+  drawSettings({ ...forAccounts(), ...forOwn(), tools, lang, invoke, set, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle, schedules, starting, readSchedules, switchSchedule, runSchedule, removeSchedule, editSchedule: (id) => openEditor(scheduleOf(id)) });
 }
 function showSettings(id) {
   openSettings(id);

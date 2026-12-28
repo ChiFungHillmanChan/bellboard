@@ -8,7 +8,7 @@ use bellboard_core::cli::{login_shell, run_claude_agents, Clis, NOT_INSTALLED};
 use bellboard_core::control::{background, end, place_of, Background};
 use bellboard_core::history::{History, Past};
 use bellboard_core::launch::open_in_terminal;
-use bellboard_core::monitor::{Monitor, Terminal};
+use bellboard_core::monitor::{Monitor, Plain, Terminal};
 use bellboard_core::others::{stamp, OtherTools, Stamp};
 use bellboard_core::procs::{as_reported, running, AgentScanner};
 use bellboard_core::project::typed_folder;
@@ -23,7 +23,8 @@ use bellboard_core::status::State as Said;
 use bellboard_core::status_line;
 use bellboard_core::subagents::record_of;
 use bellboard_core::talk::{read_sub_talk, read_talk, Turn};
-use bellboard_core::tools::{by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, HAS_PHONE, SHELL, TOOLS};
+use bellboard_core::own::Owns;
+use bellboard_core::tools::{all, by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, HAS_PHONE, SHELL};
 use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo};
 use bellboard_core::usage::Usage;
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,7 @@ mod mac;
 mod win;
 mod accounts;
 mod auto;
+mod own;
 mod tray;
 mod update;
 mod words;
@@ -392,6 +394,8 @@ struct Hub {
     looked: (Mutex<Option<Instant>>, Condvar),
     programs: Arc<Mutex<Programs>>,
     tools: Mutex<Vec<ToolInfo>>,
+    /// The agents that the user has added.
+    owns: Mutex<Owns>,
     /// For the small scripts that open a terminal window.
     scratch: PathBuf,
     home: PathBuf,
@@ -622,6 +626,9 @@ enum What {
     Continue { key: String, account: Option<String>, shown: String },
     /// A plain terminal: the user's own shell in this folder.
     Shell { folder: String },
+    /// The tool's own way to sign in, in the user's home folder. It is a plain terminal too: what the user types there, and
+    /// what stands there, is between them and the tool's maker. This app types nothing, keeps nothing and reads nothing of it.
+    SignIn { tool: String, account: Option<String> },
 }
 
 /// Opens a terminal inside the window and returns its number. A new agent that is over the user's limit, or that would
@@ -657,7 +664,7 @@ fn open_here<R: Runtime>(app: AppHandle<R>, what: What, cols: u16, rows: u16, ou
 fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output: Option<Channel<InvokeResponseBody>>, by: By, ready: auto::Ready) -> Result<u32, &'static str> {
     let hub = app.state::<Hub>();
     let find = |tool: &str| hub.program(tool).ok_or("notInstalled");
-    let (mut conversation, mut first) = (None, None);
+    let (mut conversation, mut first, mut runs) = (None, None, None);
     // `ours`: this app starts Claude Code itself, so its questions can come up here.
     // `record`: the file of a conversation that began with another account.
     let (tool, program, folder, args, record, key, ours, account) = match what {
@@ -674,6 +681,14 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             let folder = as_reported(&hub.folder(&folder)?);
             let (program, args) = hub.programs().shell().ok_or("notInstalled")?;
             (SHELL.to_string(), program, folder, args, None, None, false, None)
+        }
+        What::SignIn { tool, account } => {
+            let its = by_id(&tool).ok_or("notInstalled")?;
+            let words = its.login().ok_or("noLogin")?;
+            let program = find(&tool)?;
+            let account = hub.account_for(&tool, account.as_deref(), &hub.home)?;
+            runs = its.info(None).login;
+            (SHELL.to_string(), program, as_reported(&hub.home), words.iter().map(|word| word.to_string()).collect(), None, None, false, Some(account))
         }
         What::Continue { key, account, shown } => {
             let mut s = hub.session_or_past(&key).ok_or("gone")?;
@@ -732,7 +747,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let settings = account.as_ref().filter(|_| ours).and_then(|account| hub.claude_settings(account, &folder));
     let files: Vec<(&str, &Path)> = [("--settings", &settings), ("--resume", &record)].into_iter().filter_map(|(word, file)| Some((word, file.as_deref()?))).collect();
     let variable = account.as_ref().and_then(|account| account.variable());
-    let start = Start { program: &program, shell: plain, files: &files, args: &args, variable, folder: &folder, cols, rows };
+    let start = Start { program: &program, shell: plain && runs.is_none(), files: &files, args: &args, variable, folder: &folder, cols, rows };
     let by_itself = output.is_none();
     let listening = Arc::new(Mutex::new(Listener::default()));
     let screen = if plain { Screen::none(cols, rows) } else { Screen::new(cols, rows) };
@@ -781,7 +796,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             let _ = handle.emit("terminal-behind", id);
         }
     });
-    let handle = app.clone();
+    let (handle, signs_in) = (app.clone(), runs.is_some());
     let on_end = Box::new(move || {
         // Its end does not come before the terminal is on the list and the page is told. One that was closed again before
         // that was never there.
@@ -816,6 +831,9 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         }
         let _ = handle.emit("terminal-ended", id);
         hub.refresh_now();
+        if signs_in {
+            hub.again.want(); // somebody else may be signed in now
+        }
         if let Some((by, tool, folder, account)) = unsent {
             auto::unsent(&hub, by, "ended");
             auto::note(&handle, Kind::Unsent, String::new(), tool, folder.to_string_lossy().into_owned(), account, "ended");
@@ -838,7 +856,8 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         pty.close();
         return Err(why);
     }
-    let terminal = Terminal { id, pid: pty.pid, account: account.as_ref().map(|account| account.name.clone()), key, listening, plain: plain.then(|| folder.clone()) };
+    let own = by_id(&tool).filter(|tool| tool.own.is_some()).map(|tool| (tool.id.to_string(), folder.clone()));
+    let terminal = Terminal { id, pid: pty.pid, account: account.as_ref().map(|account| account.name.clone()), key, listening, plain: plain.then(|| Plain { folder: folder.clone(), runs }), own };
     let first = first.map(|text| First { text, since: Instant::now(), idle: None, typed: 0 });
     // Never a plain terminal: what the user's shell shows is nobody else's, and goes into no log.
     let unseen = by_itself && !plain;
@@ -1539,10 +1558,10 @@ fn tell<R: Runtime>(app: &AppHandle<R>, news: &[Event], snapshot: &Snapshot, set
     });
 }
 
-/// What can be opened here: every tool, and a plain terminal as the last one. The page has its own words
-/// for that.
+/// What can be opened here: every tool, those of the user too, and a plain terminal as the last one. The page has its own
+/// words for that.
 fn installed(hub: &Hub) -> Vec<ToolInfo> {
-    TOOLS.iter().map(|t| t.info(hub.program(t.id))).chain([plain_terminal()]).collect()
+    all().into_iter().map(|t| t.info(hub.program(t.id))).chain([plain_terminal()]).collect()
 }
 
 /// This one is there before anything has been looked for.
@@ -1585,8 +1604,17 @@ fn open_asked<R: Runtime>(app: &AppHandle<R>, file: &Path) {
 fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolInfo>, searched: Sender<()>) {
     let hub = app.state::<Hub>();
     let look = || {
-        let tools = search(&hub);
-        *lock(&hub.tools) = tools;
+        lock(&hub.owns).look_again();
+        loop {
+            let before = all();
+            let found = search(&hub);
+            let mut tools = lock(&hub.tools);
+            // The user can add one while the others are looked for: see `own::told`.
+            if all() == before {
+                *tools = found;
+                break;
+            }
+        }
         let _ = searched.send(());
         hub.find_accounts();
         let accounts = lock(&hub.shared).clone();
@@ -1797,6 +1825,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         looked: Default::default(),
         tools: Mutex::new(vec![plain_terminal()]),
         programs,
+        owns: Mutex::new(Owns::open(data_dir.join("agents.json"))),
         scratch: data_dir.join("launch"),
         home: home.clone(),
         accounts: Mutex::new(accounts),
@@ -1865,6 +1894,8 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             accounts::rule_put,
             accounts::rule_remove,
             accounts::rule_for,
+            own::own_add,
+            own::own_remove,
             auto::activity,
             auto::get_auto,
             auto::queue_start,

@@ -53,8 +53,9 @@ function createAccount({ tool, name }) {
   Object.assign(pick, { type: "radio", name: `account-${tool}` });
   pick.addEventListener("change", () => ctx.chooseAccount(tool, name));
   const small = () => el("p", "small");
-  const p = { pick, name: el("b"), plan: el("span", "tag"), use: el("span", "use"), email: small(), limits: el("div", "account-limits"), full: el("p", "small wrong"), at: small(), old: small() };
-  const node = el("div", "account", el("label", "line", pick, p.name, p.plan, p.use), p.email, p.limits, p.full, p.at, p.old);
+  const enter = button("btn", (event) => { if (event.detail < 2 && ctx.isMeant()) ctx.signIn(tool, name); });
+  const p = { pick, name: el("b"), plan: el("span", "tag"), use: el("span", "use"), email: small(), limits: el("div", "account-limits"), full: el("p", "small wrong"), at: small(), enter, old: small() };
+  const node = el("div", "account", el("label", "line", pick, p.name, p.plan, p.use), p.email, p.limits, p.full, p.at, p.enter, p.old);
   node.parts = p;
   return node;
 }
@@ -82,6 +83,9 @@ function updateAccount(node, a) {
   put(p.full, a.full ? t("accounts.isFull", until(a.until)) : "");
   const unknown = a.tool === "claude" ? "accounts.noneClaude" : state.settings.usage ? "accounts.none" : "accounts.off";
   put(p.at, a.signedIn === false ? t("accounts.signedOut") : a.limits.length ? t("accounts.at", span(Date.now() - a.at)) : t(unknown));
+  p.enter.hidden = a.signedIn !== false || !state.tools.find(({ id }) => id === a.tool)?.login;
+  put(p.enter, t("agents.signIn"));
+  p.enter.setAttribute("aria-label", t("agents.signInName", whole(a)));
   put(p.old, a.tooOld ? t("accounts.tooOld") : a.unanswered ? t("accounts.unanswered") : "");
   for (const part of [p.plan, p.email, p.full, p.old]) part.hidden = !part.textContent;
 }
