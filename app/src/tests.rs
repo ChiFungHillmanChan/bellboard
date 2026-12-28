@@ -2418,6 +2418,10 @@ impl Lined {
     /// With these schedules from before, on and tried, each for a folder of its name. It is 08:56 when the app starts, on
     /// a computer in London without summer time.
     fn with(claude: &str, schedules: &[(&str, Value)]) -> Self {
+        Lined::after(claude, schedules, None)
+    }
+    /// The same, and their file was last written then.
+    fn after(claude: &str, schedules: &[(&str, Value)], written: Option<i64>) -> Self {
         let place = place(claude);
         let saved: Vec<Value> = schedules.iter().zip(1..).map(|((name, more), id)| planned(&place, name, json!({ "id": id, "on": true, "tried": true }), more)).collect();
         fs::create_dir_all(place.base.join("data")).unwrap();
@@ -2463,7 +2467,7 @@ impl Lined {
         let told = Arc::new(Mutex::new(vec![]));
         let tells = told.clone();
         let notify = move |id: &str, title: &str, _: &str| lock(&tells).push((id.to_string(), title.to_string()));
-        start_with(&mut app, installed, auto::Around { working, meter: Box::new(meter), clock: clock_now, steady: steady_now, local, is_dir: Box::new(is_dir), notify: Box::new(notify) }).unwrap();
+        start_with(&mut app, installed, auto::Around { working, meter: Box::new(meter), clock: clock_now, steady: steady_now, local, is_dir: Box::new(is_dir), written: Box::new(move |_| written), notify: Box::new(notify) }).unwrap();
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
         Lined { place, app, window, load, clock, steady, answers, asks, told }
     }
@@ -3683,6 +3687,22 @@ fn a_run_that_did_not_happen_becomes_a_notification() {
     lined.set(json!({ "notify": "waiting" }));
     lined.sleeps_until(at(48 + 9, 30));
     told(&[failed, unsent, (1, "My busy did not run"), (2, "My gone did not run")]);
+}
+
+/// Nobody has seen its minute, and it is not started late.
+#[test]
+fn a_run_that_was_due_while_the_app_was_not_open_is_missed() {
+    let schedules = [("nightly", json!({})), ("off", json!({ "on": false }))];
+    let lined = Lined::after(RESTING_STAND_IN, &schedules, Some(at(-48, 0)));
+    until("that is written down", || (lined.ran(1) == "missed closed").then_some(()));
+    assert_eq!(lined.schedule(1)["last"]["at"], json!(at(9 - 24, 0) * 1000), "the last time at which it was due");
+    until("in the log too", || (lined.log("missed") == [entry("nightly", "closed")]).then_some(()));
+    lined.goes_on_until(at(8, 59));
+    lined.stays();
+    assert_eq!((lined.opened(), lined.log("missed").len(), lined.ran(2)), (0, 1, "never".into()));
+    lined.goes_on_until(at(9, 0));
+    until("the next one runs", || lined.is_open("nightly"));
+    lined.end();
 }
 
 /// Being on the phone sends the conversation to the maker of the tool. The switch is about agents that the user starts.

@@ -13,7 +13,7 @@ use bellboard_core::clock::{self, Local};
 use bellboard_core::load::{smooth, Load, LoadMeter};
 use bellboard_core::procs::Processes;
 use bellboard_core::queue::{full, may_start, Held};
-use bellboard_core::schedule::{next_after, Call, How, Ran, Schedule, Schedules, Watch, FAR, GAP};
+use bellboard_core::schedule::{due_while_closed, next_after, Call, How, Ran, Schedule, Schedules, Watch, FAR, GAP};
 use bellboard_core::screen;
 use bellboard_core::tools::HAS_PHONE;
 use bellboard_core::types::{Lamp, Notify, Session, Snapshot};
@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 /// For this long an agent has to be idle before it is worth a line, in milliseconds.
@@ -221,6 +221,12 @@ pub type Ready<'a> = &'a dyn Fn(bool) -> Result<(), &'static str>;
 /// Reads how full the computer is, again and again.
 pub type Meter = Box<dyn FnMut() -> Load + Send>;
 
+/// Shows a notification of the system: its id, its title and its text.
+pub type Notifies = Box<dyn Fn(&str, &str, &str) + Send + Sync>;
+
+/// When a file was last written, in seconds since 1970, if there is one and the disk can say it.
+pub type Written = Box<dyn Fn(&Path) -> Option<i64> + Send + Sync>;
+
 /// What the line has to know of the whole computer, and the time that the schedules go by. A test has its own: other
 /// agents may work there while it runs, how full it is nobody can say, it cannot wait for nine o'clock, and its disk
 /// answers.
@@ -235,8 +241,8 @@ pub struct Around {
     pub local: fn(i64) -> Local,
     /// Whether a folder is there. It can be on a disk that takes its time, or that never answers.
     pub is_dir: Box<dyn Fn(&Path) -> bool + Send + Sync>,
-    /// Shows a notification of the system: its id, its title and its text.
-    pub notify: Box<dyn Fn(&str, &str, &str) + Send + Sync>,
+    pub written: Written,
+    pub notify: Notifies,
 }
 
 impl Default for Around {
@@ -247,6 +253,10 @@ impl Default for Around {
         };
         let began = Instant::now();
         let steady = move || began.elapsed().as_secs() as i64;
+        let written = |file: &Path| {
+            let time = std::fs::metadata(file).and_then(|meta| meta.modified()).ok()?;
+            time.duration_since(UNIX_EPOCH).ok().map(|since| since.as_secs() as i64)
+        };
         Around {
             working: |board| board.counts.working,
             meter: Box::new(meter),
@@ -254,6 +264,7 @@ impl Default for Around {
             steady: Box::new(steady),
             local: clock::local,
             is_dir: Box::new(Path::is_dir),
+            written: Box::new(written),
             notify: Box::new(system::notify),
         }
     }
@@ -295,6 +306,9 @@ pub struct Planned {
     pub looked: AtomicI64,
     /// Since when the computer is awake, as that look has found it.
     woke: AtomicI64,
+    /// When their file was last written before this app was opened, and when that was, until somebody has looked at what was
+    /// due between the two: see `due_while_closed`. Nothing when the disk does not say it.
+    closed: Mutex<Option<(i64, i64)>>,
 }
 
 /// A run on its way. What it needs can be on a disk that takes hours to answer, or that never does.
@@ -366,14 +380,24 @@ fn in_time(hub: &Hub, called: Moment) -> Result<(), &'static str> {
 
 impl Planned {
     pub fn open(file: PathBuf, around: &Around) -> Self {
+        let written = (around.written)(&file); // before anything here writes it
         let (kept, now) = (Schedules::open(file), (around.clock)());
         Planned {
             none: AtomicBool::new(kept.is_empty()),
             kept: Mutex::new(Kept { list: kept, over: HashMap::new() }),
             watch: Mutex::new(Watch::new(now)),
-            looked: AtomicI64::new(now),
+            looked: AtomicI64::new(now - LOOKS), // so the first look at the board looks at the clock too
             woke: AtomicI64::new(now),
+            closed: Mutex::new(written.map(|written| (written, now))),
         }
+    }
+
+    /// Which of these were due while the app was not open, with the minute. Once, and not before their file could be read.
+    fn missed(&self, list: &[Schedule], local: fn(i64) -> Local) -> Vec<(u64, i64)> {
+        if list.is_empty() && !self.none.load(Ordering::SeqCst) {
+            return vec![];
+        }
+        lock(&self.closed).take().map_or(vec![], |(written, now)| due_while_closed(list, written, now, local))
     }
 
     fn with<T>(&self, act: impl FnOnce(&mut Schedules) -> T) -> T {
@@ -652,17 +676,17 @@ impl Lost {
     fn write_down<R: Runtime>(self, app: &AppHandle<R>) {
         let Lost { by, name, tool, folder, account, due, why } = self;
         let (kind, how, when) = match why {
-            "asleep" | "late" => (Kind::Missed, How::Missed, due),
+            "asleep" | "late" | "closed" => (Kind::Missed, How::Missed, due),
             "open" | "coming" | "updating" | "off" => (Kind::Skipped, How::Skipped, now_ms()),
             _ => (Kind::Skipped, How::Failed, now_ms()),
         };
         if let By::Schedule(id) = by {
             let there = app.state::<Hub>().planned.with(|kept| {
                 let s = at(kept, id)?;
-                // The one that is in the way can still wait in the line, and the list goes on saying so.
-                if !matches!(why, "open" | "coming") || s.last.is_none_or(|ran| ran.how != How::Queued) {
-                    kept.ran(id, Ran { at: when, how, why: why.into() });
-                }
+                // The one that is in the way can still wait in the line, and the list goes on saying so. The file is written
+                // all the same: see `due_while_closed`.
+                let waits = s.last.filter(|ran| matches!(why, "open" | "coming") && ran.how == How::Queued);
+                kept.ran(id, waits.unwrap_or(Ran { at: when, how, why: why.into() }));
                 Some(())
             });
             if there.is_none() {
@@ -876,6 +900,7 @@ fn look_at_clock<R: Runtime>(app: &AppHandle<R>, list: &[Schedule]) {
     drop(watch);
     let of = |id: u64, due: i64, why| list.iter().find(|s| s.id == id).map(|s| Lost::of(s, due * 1000, why));
     let (mut lost, mut due) = (vec![], vec![]);
+    lost.extend(hub.planned.missed(list, hub.around.local).into_iter().filter_map(|(id, at)| of(id, at, "closed")));
     if slept {
         // It would start as the user opens the lid. What they have put in the line themselves stays: they asked for it.
         lost.extend(std::iter::from_fn(|| take_out(app, |one| one.by != By::User)).map(|one| Lost::in_line(one, "asleep")));

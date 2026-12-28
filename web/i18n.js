@@ -189,6 +189,7 @@ export const TEXT = {
         missed: {
           asleep: (at) => `錯過了：當時電腦在睡眠，或它的時鐘被更改過（${at}）`,
           late: (at) => `錯過了：它需要的東西（例如資料夾）沒有及時回應（${at}）`,
+          closed: (at) => `錯過了：當時 Bellboard 沒有開啟（${at}）`,
           other: (at) => `錯過了（${at}）`,
         },
         failed: (why, at) => `未能執行：${why}（${at}）`,
@@ -338,6 +339,7 @@ export const TEXT = {
         schedule: "這是你設定的排程。",
         asleep: "當時電腦在睡眠，或它的時鐘被更改過。",
         late: "它需要的東西（例如資料夾）沒有及時回應。",
+        closed: "當時 Bellboard 沒有開啟。",
         open: "它上一次的執行仍未關閉，或仍在輪候。",
         coming: "它上一次的執行仍未開始，可能在等待它的資料夾。",
         off: "你在那之前剛把它關掉或修改了。",
@@ -622,6 +624,7 @@ export const TEXT = {
         missed: {
           asleep: (at) => `Missed: the computer was asleep, or its clock was changed (${at})`,
           late: (at) => `Missed: something that it needs, such as its folder, did not answer in time (${at})`,
+          closed: (at) => `Missed: Bellboard was not open (${at})`,
           other: (at) => `Missed (${at})`,
         },
         failed: (why, at) => `Failed: ${why} (${at})`,
@@ -771,6 +774,7 @@ export const TEXT = {
         schedule: "It is one of your schedules.",
         asleep: "The computer was asleep, or its clock was changed.",
         late: "Something that it needs, such as its folder, did not answer in time.",
+        closed: "Bellboard was not open.",
         open: "Its last run was still open or waited in line.",
         coming: "Its last run had not begun yet. It may wait for its folder.",
         off: "You switched it off or changed it just before that.",

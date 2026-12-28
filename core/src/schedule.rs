@@ -138,6 +138,20 @@ pub fn next_after(when: &When, after: i64, local: impl Fn(i64) -> Local) -> Opti
     })
 }
 
+/// Those that are on and were due while the app was not open, each once, with the last minute at which it was. `written`:
+/// when the file of the schedules was last written, and `now`: when the app was opened, both in seconds since 1970. Each run
+/// and each change writes that file, also a run that was skipped or missed. So no app that was open has seen a minute that is
+/// later than that. It goes no further back than `FAR`.
+pub fn due_while_closed(schedules: &[Schedule], written: i64, now: i64, local: impl Fn(i64) -> Local) -> Vec<(u64, i64)> {
+    let last = |when: &When| {
+        minutes(written.max(now - FAR), now).rev().find(|minute| {
+            let t = local(*minute);
+            due(when, t) && !again(*minute, t, &local)
+        })
+    };
+    schedules.iter().filter(|s| s.on).filter_map(|s| Some((s.id, last(&s.when)?))).collect()
+}
+
 pub struct Schedules {
     file: PathBuf,
     list: Vec<Schedule>,
@@ -501,6 +515,25 @@ mod tests {
         }
         assert_eq!(times, [-2, -1, 1, 2].map(|hours| AUTUMN + hours * HOUR));
         assert_eq!(next(Every { hours: 1, from: 0 }, SPRING - HOUR), Some(SPRING), "02:00, as there is no 01:00");
+    }
+
+    #[test]
+    fn what_was_due_while_the_app_was_not_open_is_said_once() {
+        let nine = Daily { at: at(9, 0) };
+        let off = Schedule { on: false, ..running(3, nine) };
+        let all = [running(1, nine), running(2, Every { hours: 1, from: at(0, 30) }), off];
+        let due = |written, now| due_while_closed(&all, written, now, here);
+        assert_eq!(due(on(0, 8, 45), on(0, 9, 10)), [(1, on(0, 9, 0))], "over one minute at which one was due");
+        assert_eq!(due(on(0, 8, 45), on(3, 12, 0)), [(1, on(3, 9, 0)), (2, on(3, 11, 30))], "over several: only the last one of each");
+        assert_eq!(due(on(0, 9, 0) + 2, on(0, 9, 29)), [], "that of nine has run, and has written the file");
+        assert_eq!(due(on(0, 8, 45), on(0, 9, 0) + 10), [(1, on(0, 9, 0))], "a watch that begins now does not see this minute any more");
+        assert_eq!(due(on(0, 8, 45), on(0, 9, 0) - 1), []);
+        assert_eq!(due(on(1, 0, 0), on(0, 10, 0)), [], "the clock was set back");
+        assert_eq!(due(on(-400, 0, 0), on(0, 10, 0)), [(1, on(0, 9, 0)), (2, on(0, 9, 30))], "for more than a year");
+        // The second 01:30 of that night is none.
+        let half_past_one = [running(1, Daily { at: at(1, 30) })];
+        assert_eq!(due_while_closed(&half_past_one, AUTUMN - HOUR, AUTUMN + HOUR, london), [(1, AUTUMN - 1800)]);
+        assert_eq!(due_while_closed(&half_past_one, AUTUMN - 1800, AUTUMN + HOUR, london), []);
     }
 
     fn there(dir: &tempfile::TempDir) -> PathBuf {
