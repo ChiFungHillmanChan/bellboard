@@ -251,7 +251,7 @@ fn offers_choice(rows: &[String]) -> bool {
     rows.iter().rev().find_map(|row| marked(inside(row))).is_some_and(|first| {
         let first = first.trim_start_matches(is_space);
         let rest = first.trim_start_matches(|c: char| c.is_ascii_digit());
-        rest.len() < first.len() && rest.strip_prefix('.').is_some_and(|rest| rest.starts_with(char::is_whitespace))
+        rest.len() < first.len() && rest.strip_prefix('.').is_some_and(|rest| rest.starts_with(is_space))
     })
 }
 
@@ -720,7 +720,9 @@ mod tests {
             assert_eq!((refuses(&empty, "hello"), typed_alone(&empty, "hello")), (None, false), "{empty:#?}");
         }
         assert!(typed_alone(&screen(&["» hello", "  ⠈      ⠁", "  model"]), "hello"), "a row of dots is empty");
-        assert_eq!(refuses(&screen(&["›⠁1. Update now", "  2. Skip"]), "hello"), Some("asking"));
+        for list in ["›⠁1. Update now", "› 1.⠂Update now"] {
+            assert_eq!(refuses(&screen(&[list, "  2. Skip"]), "hello"), Some("asking"), "{list}");
+        }
         for shown in drawn(&["⠁⠂ hello ⠃"]) {
             assert!(typed_alone(&shown, "⠁⠂ hello ⠃") && !typed_alone(&shown, "hello"), "{shown:#?}");
         }
