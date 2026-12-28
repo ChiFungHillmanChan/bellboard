@@ -106,6 +106,7 @@ export const TEXT = {
       phone: {
         claude: "使用 Claude 官方的 Remote Control。在手機的 Claude app 開啟 Code 分頁便會看到它，也可以在手機上回答問題。連線期間，對話內容會儲存在 Anthropic 的伺服器。電腦要保持開啟。",
         antigravity: "使用 Antigravity 官方的 Remote Control。連線期間，對話內容會經過 Google 的伺服器。電腦要保持開啟。",
+        copilot: "使用 GitHub Copilot 官方的遙距操作，在 GitHub Mobile 或 GitHub.com 繼續。連線期間，session 的內容會傳送到 GitHub。電腦要保持開啟。第一次使用時，要先在 Copilot 輸入 /environments，把 Incoming connections 內的 Accept remote connections 開啟。Bellboard 看不到 Copilot 是否正在提問：請先看看它的 Terminal，確定輸入列是空的。Bellboard 會在那裏輸入 /remote on，由你自己按 Enter。",
       },
       updateH: (version, open) => (open ? `更新到 ${version}，並關閉這裏的所有 Terminal？` : `更新到 ${version}？`),
       update: (open, waiting) => `${open ? "在這個視窗內執行的 agent 和其他程式會停止，因為 Bellboard 要重新開啟。Agent 的對話會保留，之後可以在「以前的對話」繼續。" : "Bellboard 要重新開啟。"}${lostZh(waiting)}`,
@@ -382,7 +383,7 @@ export const TEXT = {
         ended: "它的工具在那之前已經結束。",
       },
     },
-    phoneAbout: "Claude Code 和 Antigravity 各有官方的 Remote Control，可以用手機繼續操作 agent。這是 Anthropic 和 Google 自己的服務，Bellboard 只負責把它開啟：Bellboard 沒有伺服器，也不會開放任何連接埠。",
+    phoneAbout: "Claude Code、Antigravity 和 GitHub Copilot 各有官方的遙距操作，可以用手機繼續操作 agent。這是 Anthropic、Google 和 GitHub 自己的服務，Bellboard 只負責把它開啟：Bellboard 沒有伺服器，也不會開放任何連接埠。",
     needed: {
       agents: { name: "列出 Claude Code 的 agent", hint: "如已安裝 Claude Code，Bellboard 每 30 秒會在這部電腦為它的每個帳戶執行一次「claude agents --json」；看板要靠它找到在背景執行的 agent，所以沒有開關。" },
       shell: { name: "尋找你的工具", hint: "開啟時，Bellboard 會像新開的 Terminal 視窗一樣執行你的 shell，只讀取程式的位置，以及 Claude Code 和 Codex 使用哪個資料夾；沒有這些，看板便可能找不到你的工具，所以沒有開關。" },
@@ -422,6 +423,7 @@ export const TEXT = {
     phone: "用手機繼續",
     phoneL: "同時可以用手機操作",
     phoneCodex: "Codex 要在 ChatGPT 桌面程式內設定手機連線，不能由這裏開啟。",
+    phoneCopilot: "開啟後，可以用它的 Terminal 上方的手機按鈕連接手機。",
     phoneHere: "只適用於在這個視窗開啟的 agent。",
     newAgent: "開新 Agent",
     newTerminal: "開新 Terminal",
@@ -565,6 +567,7 @@ export const TEXT = {
       phone: {
         claude: "Uses Claude's own Remote Control. It shows up in the Code tab of the Claude app on your phone, where you can also answer questions. While connected, the conversation is stored on Anthropic's servers. This computer has to stay on.",
         antigravity: "Uses Antigravity's own Remote Control. While connected, the conversation passes through Google's servers. This computer has to stay on.",
+        copilot: "Uses GitHub Copilot's own remote control, to go on in GitHub Mobile or on GitHub.com. While connected, what happens in the session is sent to GitHub. This computer has to stay on. Before the first time, type /environments in Copilot and turn on Accept remote connections under Incoming connections. Bellboard cannot see whether Copilot is asking something: look at its terminal first, and make sure that its input line is empty. Bellboard types /remote on there, and you press Enter.",
       },
       updateH: (version, open) => (open ? `Update to ${version} and close every terminal here?` : `Update to ${version}?`),
       update: (open, waiting) => `${open ? "Agents and other programs that run inside this window stop, because Bellboard has to open again. The conversations of agents are kept; you can go on with them under Past." : "Bellboard has to open again."}${lostEn(waiting)}`,
@@ -841,7 +844,7 @@ export const TEXT = {
         ended: "Its tool had ended before that.",
       },
     },
-    phoneAbout: "Claude Code and Antigravity each have a remote control of their own, to go on with an agent from a phone. It is a service of their makers, Anthropic and Google. Bellboard only turns it on: it has no server and opens no port.",
+    phoneAbout: "Claude Code, Antigravity and GitHub Copilot each have a remote control of their own, to go on with an agent from a phone. It is a service of their makers, Anthropic, Google and GitHub. Bellboard only turns it on: it has no server and opens no port.",
     needed: {
       agents: { name: "List the agents of Claude Code", hint: "Every 30 seconds, if Claude Code is installed, Bellboard runs “claude agents --json” on this computer, once for each of its accounts; the board needs it to find agents that run in the background, so it has no switch." },
       shell: { name: "Find your tools", hint: "When it starts, Bellboard runs your shell the way a new terminal window does, and reads only where programs are and which folders Claude Code and Codex use; without that the board may not find your tools, so it has no switch." },
@@ -881,6 +884,7 @@ export const TEXT = {
     phone: "Continue on phone",
     phoneL: "Also use it from my phone",
     phoneCodex: "For Codex, set up the phone connection in the ChatGPT desktop app. It cannot be turned on from here.",
+    phoneCopilot: "Once it is open, the phone button above its terminal connects it to your phone.",
     phoneHere: "Only for agents that open in this window.",
     newAgent: "New agent",
     newTerminal: "New terminal",

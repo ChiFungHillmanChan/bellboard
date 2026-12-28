@@ -49,8 +49,15 @@ pub const TOOLS: &[Tool] = &[
 
 /// Tools whose state, questions, conversation and use this app reads. Of the others it knows that they are open.
 pub const IS_READ: &[&str] = &[CLAUDE, CODEX, ANTIGRAVITY];
-/// Tools whose makers let a session go on in their own phone app. This app opens no way in itself.
+/// Tools that can be started with a way for their makers' own phone app. This app opens no way in itself.
 pub const HAS_PHONE: &[&str] = &[CLAUDE, ANTIGRAVITY];
+/// What the user types in a session that is open to have it on their phone, as the tool's maker says.
+const REMOTE: &[(&str, &str)] = &[(CLAUDE, "/remote-control"), (ANTIGRAVITY, "/remote-control"), ("copilot", "/remote on")];
+
+/// See `REMOTE`.
+pub fn remote(id: &str) -> Option<&'static str> {
+    REMOTE.iter().find(|(tool, _)| *tool == id).map(|(_, command)| *command)
+}
 
 /// What follows the command to sign in to it, as its maker says or as the program itself says in its help. Nothing: the
 /// program asks when it is opened. A tool for which nobody has seen that said is not here, and gets no button.
@@ -84,6 +91,7 @@ impl Tool {
             path: path.map(|path| path.to_string_lossy().into_owned()),
             full: has(IS_READ),
             phone: has(HAS_PHONE),
+            remote: remote(self.id),
             accounts: can_have_several(self.id),
             login: self.login().map(|words| [&[self.program], words].concat().join(" ")),
             own: self.own.is_some(),

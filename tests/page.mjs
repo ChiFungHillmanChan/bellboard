@@ -89,8 +89,9 @@ const names = ${JSON.stringify(Object.fromEntries(table))};
 let paths = { claude: "/h/bin/claude", codex: "/h/bin/codex" };
 let own = []; // those that the user has added, as the app knows them
 const logins = { claude: "claude auth login", codex: "codex login", antigravity: "agy login", muse: "muse" };
+const remotes = { claude: "/remote-control", antigravity: "/remote-control", copilot: "/remote on" };
 const what = { full: ["claude", "codex", "antigravity"], phone: ["claude", "antigravity"], accounts: ["claude", "codex"] };
-const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, login: logins[id] ?? null, own: false, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
+const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, login: logins[id] ?? null, remote: remotes[id] ?? null, own: false, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
 replies.set_settings = async ({ patch }) => (settings = { ...settings, ...patch });
 replies.get_version = async () => "1.2.3";
 replies.schedules = async () => [];
@@ -647,7 +648,7 @@ try {
     await run(`push(); on["settings-asked"]({ payload: "phone" }); await wait(50); window.first = $$("#settings-body [role=switch]")[0]`);
     const words = await run(`const { TEXT } = await import("/i18n.js"); return TEXT.en.confirm.phone`);
     const said = await run(`return $$("#settings-body")[0].textContent`);
-    for (const part of [words.claude, words.antigravity, "Claude Code", "Antigravity", "no server", "no port"]) assert.ok(said.includes(part), part);
+    for (const part of [words.claude, words.antigravity, words.copilot, "Claude Code", "Antigravity", "GitHub Copilot", "no server", "no port"]) assert.ok(said.includes(part), part);
     const knob = () => run(`await wait(50); const all = $$("#settings-body [role=switch]"); return [all.length, all[0] === first, first.getAttribute("aria-label"), first.getAttribute("aria-checked"), document.activeElement === first]`);
     const name = "Connect every new agent to the phone";
     assert.deepEqual(await knob(), [1, true, name, "false", false]);
@@ -696,6 +697,21 @@ try {
     const none = await list();
     assert.deepEqual(none.map(([name]) => name), ["Claude Code", "Codex", "Antigravity", "Bellboard 認識的其他工具"]);
     assert.equal(none[3][1], "Grok Build、<b>Gemini</b>、GitHub Copilot、Cursor、Muse Code、OpenCode、Qwen Code、Amp、Droid、Kiro、Crush、Goose 和 <i>Aider</i>");
+  });
+
+  await scene("the phone command of Copilot is typed, and only the user presses Enter", async () => {
+    await run(`paths.copilot = "/h/bin/copilot"; window.copilot = (more) => push({ id: "C", tool: "copilot", key: "copilot:9-1", sessionId: null, status: "open", terminal: 1, ...more });
+      openedByApp(1, "copilot"); copilot(); await wait(50); $$(".row .name")[0].click(); await till(() => $$("#side-phone")[0].checkVisibility()); calls.length = 0; $$("#side-phone")[0].click(); await till(() => $$("#confirm")[0].open)`);
+    assert.match(await run(`return $$("#confirm-text")[0].textContent`), /sent to GitHub.*make sure that its input line is empty.*types \/remote on there, and you press Enter/);
+    await run(`show(0, "\\u001b[2J\\u001b[H❯ /remote on"); $$("#confirm-yes")[0].click(); await wait(300)`);
+    assert.deepEqual((await called("to_phone")).map((c) => c.step), ["type"], "also where it could see that the command stands alone");
+    await until(async () => assert.ok(await run(`return Boolean(document.activeElement.closest(".term"))`), "the keys are there, for Enter"));
+    for (const status of ["waiting", "busy"]) assert.equal(await run(`copilot({ status: "${status}" }); await wait(50); return $$("#side-phone")[0].checkVisibility()`), false, status);
+    // Such a one of a tool that is read is known to be busy with something, or to be quiet.
+    assert.equal(await run(`push({ id: "A", terminal: 1, status: "open" }); await wait(50); return $$("#side-phone")[0].checkVisibility()`), false);
+    const hint = () => run(`await wait(50); return [$$("#phone-check")[0].hidden, $$("#phone-hint")[0].textContent]`);
+    await run(`$$("[data-new]").find((n) => n.checkVisibility()).click(); await wait(50); $$("#tools input[value=copilot]")[0].click()`);
+    assert.deepEqual(await hint(), [true, "Once it is open, the phone button above its terminal connects it to your phone."]);
   });
 
   await scene("a tool is signed in to with its own command, in a terminal here", async () => {

@@ -694,6 +694,7 @@ fn a_tool_that_is_found_says_where_it_is_and_what_can_be_done_with_it() {
     }
     let with = |has: fn(&ToolInfo) -> bool| tools.iter().filter(|t| has(t)).map(|t| t.id).collect::<Vec<_>>();
     assert_eq!((with(|t| t.full), with(|t| t.phone), with(|t| t.accounts)), (vec![CLAUDE, CODEX, ANTIGRAVITY], vec![CLAUDE, ANTIGRAVITY], vec![CLAUDE, CODEX]));
+    assert_eq!(with(|t| t.remote.is_some()), [CLAUDE, ANTIGRAVITY, "copilot"]);
 
     // One that is installed while the app runs is there at the next look.
     fs::write(place.base.join("bin/crush"), "").unwrap();
@@ -1825,6 +1826,39 @@ fn a_plain_terminal_is_the_users_shell_in_a_folder() {
     until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
     until("and it is off the board", || hub.session(&key).is_none().then_some(()));
     assert!(!folder.join("sent").exists());
+}
+
+/// Nobody knows whether Copilot asks something, so only the user presses Enter.
+#[test]
+fn the_phone_command_of_a_tool_that_is_not_read_is_typed_and_not_sent() {
+    let place = place(CLAUDE_STAND_IN);
+    let program = place.base.join("bin/copilot");
+    fs::write(&program, "#!/bin/sh\nstty -icanon -echo\n[ -e rings ] && printf '\\007'\nwhile piece=$(dd bs=64 count=1 2>/dev/null) && [ -n \"$piece\" ]; do printf %s \"$piece\" >> keys; done\n").unwrap();
+    std::process::Command::new("/bin/chmod").arg("+x").arg(&program).status().unwrap();
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    let open = |name: &str| {
+        let folder = place.base.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        if name == "rings" {
+            fs::write(folder.join("rings"), "").unwrap();
+        }
+        let what = json!({ "new": { "tool": "copilot", "folder": folder, "account": null, "phone": true } });
+        let id = call(&window, "open_here", json!({ "what": what, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap().as_u64().unwrap() as u32;
+        (id, folder)
+    };
+    let (id, folder) = open("quiet");
+    let key = until("it is on the board", || hub.session_in(id).filter(|s| s.lamp() == Lamp::Open)).key;
+    let phone = |key: &str, step| to_phone(app.state(), key, step);
+    assert_eq!((phone(&key, Step::Enter), phone(&key, Step::Undo)), (Err("notAlone"), Err("notAlone")));
+    phone(&key, Step::Type).unwrap();
+    until("it is typed", || (fs::read_to_string(folder.join("keys")).unwrap_or_default() == "/remote on").then_some(()));
+    assert_eq!(phone(&key, Step::Enter), Err("notAlone"), "that is for the user");
+
+    let (id, folder) = open("rings");
+    let key = until("it waits for something", || hub.session_in(id).filter(|s| s.lamp() == Lamp::Waiting)).key;
+    assert_eq!(phone(&key, Step::Type), Err("notIdle"), "it would be an answer");
+    assert!(!folder.join("keys").exists());
 }
 
 /// The user signs in on the tool's own screen. The stand-in keeps what it was started with, and ends at the word "end".

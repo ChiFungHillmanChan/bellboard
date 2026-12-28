@@ -208,7 +208,7 @@ addSection({
   draw(root, ctx) {
     const [about, makers, own] = parts(root, () => [el("p", "small"), el("div", "rows"), el("div", "rows")]);
     put(about, ctx.t("phoneAbout"));
-    sync(makers, ctx.tools.filter((tool) => tool.phone), (tool) => tool.id, () => row({}), (node, { id, name }) => {
+    sync(makers, ctx.tools.filter((tool) => tool.remote), (tool) => tool.id, () => row({}), (node, { id, name }) => {
       node.update({ label: name, hint: ctx.t(`confirm.phone.${id}`) });
     });
     drawOwn(own, ["phoneNew"], ctx);

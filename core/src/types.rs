@@ -247,8 +247,10 @@ pub struct ToolInfo {
     pub path: Option<String>,
     /// Its state, questions, conversation and use are read. Of the others it is known that they are open.
     pub full: bool,
-    /// Its maker has a remote control that can be switched on from here.
+    /// It can be started with its maker's own remote control on.
     pub phone: bool,
+    /// What switches that on in a session that is open.
+    pub remote: Option<&'static str>,
     /// It can have several accounts side by side.
     pub accounts: bool,
     /// The command with which the user signs in to it, in a terminal of this app: their own words to their own program.
