@@ -242,14 +242,14 @@ const onCard = (act) => (event) => {
   const full = s && side.fullOf(s, state.accounts);
   if (full && event.detail < 2 && isMeant(settleFull, event)) act(s, full, event);
 };
+/** The card goes. The same whether the user waits, or has only read that no other account has room. */
 $("side-full-wait").addEventListener("click", onCard((s, full, { detail }) => {
   side.wait(s, full);
   render();
-  // The button is gone, and the keys go to what the user can do next. Whoever has used a key does not land in a terminal:
-  // there the next one would be typed.
-  if (detail) return side.current.terminal === null ? undefined : showTerminal(side.current.terminal);
-  ($("say-text").disabled || !$("say-text").offsetWidth ? $("side-close") : $("say-text")).focus();
+  if (detail && side.current.terminal !== null) showTerminal(side.current.terminal, false);
 }));
+// A click there takes the keys from nothing: the user can be in the middle of a message.
+$("side-full").addEventListener("mousedown", (event) => event.preventDefault());
 $("side-full-go").addEventListener("click", onCard((s, { next }) => (canChange(s) ? bringHere(s, next) : openNew({ tool: s.tool, folder: s.cwd, account: next }))));
 
 // ---- the strip of the terminals in this window
@@ -850,11 +850,13 @@ function render() {
   renderTabs();
   renderSubs(open);
   renderSideAccount(viewed);
+  const [has, card] = [document.activeElement, cardOf];
   moved(settleFull, renderFull(open));
   $("side-phone").hidden = !open?.terminal || side.isPlain() || !can(open.tool, "phone") || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason);
   $("say-text").title = withKeys($("say-text").placeholder, "say");
+  if (card !== null && card === side.current.key && has?.closest("#side-full") && !has.offsetWidth) leaveButton();
   renderNew();
   if (state) drawEditor({ state, tools: state.tools, t, accountsOf, accountWords, chosenName, foldersBefore, inFull, scheduleReason, scheduleFailed, keepSchedule });
   if (state) drawRule(forAccounts());
@@ -922,19 +924,37 @@ function fitNew(inFrame = false) {
 const sizes = new ResizeObserver(() => fitNew(true));
 sizes.observe(bar);
 
+let cardOf = null; // the agent whose card is in the panel
+
 /** Draws the card of the agent in the panel if its account is full, and answers all that decides what its buttons do. */
 function renderFull(s) {
   const full = s && !side.current.sub && !side.current.starting ? side.fullOf(s, state.accounts) : null;
+  cardOf = full ? s.key : null;
   $("side-full").hidden = !full;
+  $("say").classList.toggle("covered", Boolean(full));
   if (!full) return "";
   const { until, next } = full;
   const other = next !== null; // an empty name is that of the usual one
-  put($("side-full-text"), t("accounts.full", s.account, until ? untilOf(until * 1000, t) : ""));
-  put($("side-full-note"), t("accounts.alone"));
-  $("side-full-note").hidden = !other || s.tool !== "claude";
-  $("side-full-wait").parentElement.hidden = !other;
+  put($("side-full-text"), t("accounts.full", s.account, untilOf(until * 1000, t)));
+  // Claude Code itself waits only for a reset that is less than a day away, and not in the background.
+  const left = until * 1000 - Date.now();
+  put($("side-full-note"), other && s.tool === "claude" && !s.job && left > 0 && left < 86_400_000 ? t("accounts.alone") : "");
+  const words = $("side-full-text").parentElement;
+  const all = words.textContent.trim();
+  if (words.title !== all) words.title = all;
+  const wait = t(other ? "accounts.wait" : "accounts.seen");
+  put($("side-full-wait"), wait);
+  $("side-full-wait").setAttribute("aria-label", t("accounts.about", wait, nameOf(s), accountName({ name: s.account })));
+  $("side-full-go").hidden = !other;
   putCut($("side-full-go"), other ? t(canChange(s) ? "accounts.goOn" : "accounts.startWith", next) : "");
   return JSON.stringify([s.key, next, canChange(s)]);
+}
+
+/** The button of the card that had the keys is gone. They go to what the user can do next, and not to the terminal: there
+ *  the next one would be typed. */
+function leaveButton() {
+  const next = [$("side-full-wait"), $("say-text"), $("side-close")].find((node) => node.offsetWidth && !node.disabled);
+  next?.focus();
 }
 
 /** Claude Code can go on with a conversation with another account. The others have no way to. */

@@ -429,22 +429,6 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 /* Programs can switch the blinking on, and then it never stops. */
 .term .xterm-cursor { animation: none !important; }
 
-/* ---- the account of this agent is full ---- */
-.full { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 10px 18px; padding: 9px 14px; border: 1px solid var(--orange); border-radius: 12px; background: var(--card); }
-.full > :first-child { flex: 1 1 250px; min-width: 0; overflow-wrap: anywhere; }
-.full p { font-size: 13px; }
-.full .small { font-size: 12px; }
-.full .pair { min-width: 0; max-width: 100%; }
-#side-full-go { overflow: hidden; text-overflow: ellipsis; }
-/* In a low window the terminal needs the room more: the buttons stay beside the words, and the words are one text. */
-@media (max-height: 560px) {
-  .full { gap: 4px 12px; margin: 6px 18px; padding: 4px 12px; }
-  .full > :first-child { flex-basis: 190px; line-height: 17px; }
-  .full p { display: inline; font-size: 12px; }
-  #side-full-text::after { content: " "; }
-  #side-full-go { max-width: 220px; }
-}
-
 /* ---- the message box ---- */
 :is(.grow, #first-row, .field) textarea {
   font: 13px/18px var(--ui); color: var(--text); width: 100%; min-width: 0; margin: 0; padding: 8px 12px; resize: none; border: 1px solid var(--line); border-radius: 12px;
@@ -460,6 +444,21 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 /* Room for two lines, always: a longer sentence must not push the terminal. */
 #say-note { grid-column: 1 / -1; height: 34px; font-size: 12px; line-height: 17px; color: var(--second); text-wrap: pretty; }
 .say.alert #say-note { color: var(--orange-text); }
+
+/* ---- the account of this agent is full ---- */
+/* Two lines, and in full under the pointer. Where there is no message box it has its own place. */
+.full { flex: none; display: flex; align-items: center; gap: 12px; height: 40px; margin: 8px 12px; padding: 0 6px 0 12px; border: 1px solid var(--orange); border-radius: 12px; background: var(--card); }
+.full > :first-child { flex: 1; min-width: 0; font-size: 12px; line-height: 17px; }
+.full p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+#side-full-said { color: var(--orange-text); }
+:is(#side-full-said, #side-full-said:not([hidden]) + p) { -webkit-line-clamp: 1; }
+.full .pair { flex: none; }
+.full .btn { padding: 6px 12px; }
+#side-full-go { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+/* On the note of the message box, which has room for two lines at all times: together they are as high as the box alone.
+   The note stays there for who does not see it. */
+.say:not([hidden]) + .full { position: relative; margin: -44px 12px 4px; }
+.say.covered #say-note { opacity: 0; }
 
 /* ---- new agent ---- */
 dialog {

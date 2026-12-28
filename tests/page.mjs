@@ -3229,7 +3229,7 @@ try {
 
   /** `at(days, hour)`: that day at that hour, in seconds, as the app gives such a time. `isFull(i, until, next)`: that account
    *  is at its limit. `rule(folder, name, tool)`: one that the app has. */
-  const limits = `${accounts} window.at = (days, hour, minute = 0) => { const day = new Date(); day.setDate(day.getDate() + days); return day.setHours(hour, minute, 0, 0) / 1000; };
+  const limits = `${accounts} window.at = (days, hour, minute = 0) => { const day = new Date(); day.setDate(day.getDate() + days); return Math.floor(day.setHours(hour, minute, 59) / 1000); };
     window.isFull = (i, until, next) => Object.assign(madeAccounts[i], { full: true, until, next, limits: [{ ...limit(300, 100), resetsAt: until }] });
     window.isFree = (i) => Object.assign(madeAccounts[i], { full: false, until: null, next: null });
     window.rule = (folder, name, tool = "claude") => ({ tool, folder, name });
@@ -3237,13 +3237,13 @@ try {
   const inAccounts = `on["settings-asked"]({ payload: "accounts" })`;
 
   await scene("an account says its plan, its limits and when they start again, and what is wrong with it", async () => {
-    await run(`${limits} madeAccounts[0].signedIn = false; madeAccounts[0].limits = []; isFull(1, at(0, 23, 59), null); Object.assign(madeAccounts[2], { plan: "plus", limits: [{ ...limit(10080, 14), resetsAt: at(1, 9) }] }); push(); ${inAccounts}`);
+    await run(`${limits} madeAccounts[0].signedIn = false; madeAccounts[0].limits = []; isFull(1, at(0, 23, 59), null); Object.assign(madeAccounts[2], { plan: "plus", limits: [{ ...limit(10080, 14), resetsAt: at(1, 9) }, { ...limit(300, 62), resetsAt: at(-1, 9) }] }); push(); ${inAccounts}`);
     const seen = () => run(`return $$(".account").map((n) => [n.querySelector("b").textContent, n.querySelector(".tag").textContent, ...[...n.querySelectorAll(".account-limits .resets, :scope > .small")].filter((p) => p.checkVisibility()).map((p) => p.textContent.replace(/as of .+/, "as of then"))])`);
     await shows(seen, [
       ["usual account", "max", "Not signed in. Open an agent with it, and the tool asks you to sign in."],
       ["work", "max", "<b>me@example.com</b>", "resets 23:59", "At its limit until 23:59.", "as of then"],
-      ["usual account", "plus", "resets tomorrow 09:00", "as of then"],
-    ]);
+      ["usual account", "plus", "resets tomorrow 09:00", "", "as of then"],
+    ], "a reset that is over is not one to come");
     // A Claude Code that is too old is never asked who is signed in. What its agents say of the limits is there all the same.
     await run(`Object.assign(madeAccounts[0], { signedIn: undefined, plan: "", tooOld: true }); isFull(1, null, null); push()`);
     const old = "Not asked who is signed in: that needs Claude Code 2.1.317 or newer.";
@@ -3401,9 +3401,9 @@ try {
     assert.deepEqual((await saved()).at(-1).account, "");
   });
 
-  /** The card of the agent in the panel: its sentence, the one under that, and its buttons. */
-  const fullCard = () => run(`const node = $$("#side-full")[0]; return node.checkVisibility() ? [...node.querySelectorAll("p, button")].filter((n) => n.checkVisibility()).map((n) => n.textContent) : null`);
-  const goesOnAlone = "Claude Code goes on by itself after the reset.";
+  /** The card of the agent in the panel: its sentence, the one behind that, and its buttons. */
+  const fullCard = () => run(`const node = $$("#side-full")[0]; return node.checkVisibility() ? [...node.querySelectorAll("#side-full-text, #side-full-note, button")].filter((n) => n.textContent && n.checkVisibility()).map((n) => n.textContent) : null`);
+  const goesOnAlone = "Claude Code can go on by itself after the reset, if it stays open.";
 
   await scene("an agent whose account is full has a card with equal choices, and nothing happens without a click", async () => {
     await run(`${limits} isFull(0, at(0, 23, 59), "work"); window.board = () => push({ id: "A", terminal: 1 }, { id: "B" }, { id: "W", account: "work", key: "claude@work:W" }); openedByApp(1); board(); $$(".row .name")[0].click()`);
@@ -3418,9 +3418,20 @@ try {
       await run(`isFull(0, ${until}, "work"); board()`);
       await shows(async () => (await fullCard())[0], `The usual account is at its limit${words}.`);
     }
+    // Claude Code waits by itself only for a reset that is less than a day away, and no promise is made for any other.
+    for (const [until, note] of [["Date.now() / 1000 + 23.9 * 3600", [goesOnAlone]], ["Date.now() / 1000 + 24.1 * 3600", []], ["null", []], ["Date.now() / 1000 - 60", []]]) {
+      await run(`isFull(0, ${until}, "work"); board()`);
+      await shows(async () => (await fullCard()).slice(1), [...note, "Wait", "Go on with work"], until);
+    }
+    assert.equal((await fullCard())[0], "The usual account is at its limit.", "and a time that is over is none");
     await run(`isFull(0, at(0, 23, 59), "work"); settings.lang = "zh"; board()`);
-    await shows(fullCard, ["平時的帳戶已達用量上限，直至 23:59。", "重設後，Claude Code 會自行繼續。", "等待", "用 work 繼續"]);
+    const zh = ["平時的帳戶已達用量上限，直至 23:59。", "如果它一直開着，Claude Code 可以在重設後自行繼續。", "等待", "用 work 繼續"];
+    await shows(fullCard, zh);
+    // Who does not see the card hears of which agent and which account it speaks. All of its words are under the pointer.
+    const says = () => run(`return [$$("#side-full-wait")[0].getAttribute("aria-label"), $$("#side-full-text")[0].closest("[title]")?.title]`);
+    assert.deepEqual(await says(), ["等待：A，平時的帳戶", zh.slice(0, 2).join(" ")]);
     await run(`settings.lang = "en"; board()`);
+    assert.deepEqual(await says(), ["Wait: A, usual account", `${usual} ${goesOnAlone}`]);
 
     // One of another account that has room has none.
     await run(`$$(".row .name")[2].click()`);
@@ -3445,31 +3456,118 @@ try {
     await shows(fullCard, null, "it goes on with one that has room");
   });
 
-  await scene("Wait takes the card away from this agent until its account is free or is full anew", async () => {
-    await run(`${limits} isFull(0, at(0, 23, 50), "work"); window.board = () => push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }); openedByApp(1); openedByApp(2); board(); $$(".row .name")[0].click()`);
-    const there = async () => (await fullCard())?.length ?? 0;
-    const waits = async () => { await run(calm); await click("#side-full-wait"); await shows(there, 0); await terminalHasKeys(); };
+  // The same button, also where no other account has room. Then there is nothing to wait for but only something to read.
+  for (const [word, next] of [["Wait", `"work"`], ["Dismiss", "null"]]) await scene(`${word} takes the card away from this agent until its account is free or is full anew`, async () => {
+    await run(`${limits} isFull(0, at(0, 23, 50), ${next}); window.board = () => push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }); openedByApp(1); openedByApp(2); board(); $$(".row .name")[0].click()`);
+    const there = async () => (await fullCard())?.includes(word) ?? false;
+    const waits = async () => { await run(calm); await click("#side-full-wait"); await shows(fullCard, null); await terminalHasKeys(); };
     const shown = (i, name) => run(`$$(".row .name")[${i}].click(); await till(() => $$("#side-name")[0].textContent === "${name}"); await framed()`);
-    await shows(there, 4);
+    await shows(there, true);
     await waits();
     await shown(1, "B");
-    assert.equal(await there(), 4, "the other one has been asked nothing yet");
+    assert.equal(await there(), true, "the other one has been asked nothing yet");
     await shown(0, "A");
-    await run(`board(); isFull(0, at(0, 23, 50) + 20, "work"); board(); await framed()`);
-    assert.equal(await there(), 0, "it is the same limit, and its time is not always told to the second");
-    await run(`isFull(0, at(2, 9), "work"); board()`);
-    await shows(there, 4, "another limit is full now, and that is longer than the user has said they would wait");
+    await run(`board(); isFull(0, at(0, 23, 50) + 20, ${next}); board(); await framed()`);
+    assert.equal(await fullCard(), null, "it is the same limit, and its time is not always told to the second");
+    await run(`isFull(0, at(2, 9), ${next}); board()`);
+    await shows(there, true, "another limit is full now, and that is longer than the user has said they would wait");
     await waits();
     // Free and full again while nobody looks at the window.
-    await run(`look = { visible: false, front: false }; beat(); isFree(0); board(); isFull(0, at(2, 9), "work"); board(); look = {}; beat(); board()`);
-    await shows(there, 4);
+    await run(`look = { visible: false, front: false }; beat(); isFree(0); board(); isFull(0, at(2, 9), ${next}); board(); look = {}; beat(); board()`);
+    await shows(there, true);
     // With a key: the message box is the next thing to do, and not the terminal, where the next Enter would be typed.
     await run(`$$("#side-full-wait")[0].focus()`);
     await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
-    await shows(async () => [await there(), await run(`return document.activeElement.id`)], [0, "say-text"]);
-    await run(`isFull(1, at(0, 23, 50), ""); push({ id: "A", terminal: 1, account: "work" }, { id: "B", terminal: 2 })`);
-    await shows(there, 4, "it has another account now, and nobody has said that they wait for that one");
+    await shows(async () => [await fullCard(), await run(`return document.activeElement.id`)], [null, "say-text"]);
+    await run(`isFull(1, at(0, 23, 50), ${next === "null" ? next : `""`}); push({ id: "A", terminal: 1, account: "work" }, { id: "B", terminal: 2 })`);
+    await shows(there, true, "it has another account now, and nobody has said that they wait for that one");
     assert.deepEqual(await called("open_here"), []);
+  });
+
+  await scene("a click on the card of a full account takes the keys from nothing, and the card leaves them where the user goes on", async () => {
+    await run(`${limits} window.board = (more) => push({ id: "A", terminal: 1, ...more }); window.anew = (next, more) => { isFree(0); board(more); isFull(0, at(0, 23, 59), next); board(more); }; openedByApp(1); anew("work"); $$(".row .name")[0].click()`);
+    await terminalHasKeys();
+    const has = () => run(`await framed(); return document.activeElement.id`);
+    // In the middle of a message.
+    await run(`$$("#say-text")[0].focus()`);
+    await press("abc");
+    await click("#side-full-text");
+    assert.equal(await has(), "say-text");
+    await run(calm);
+    await click("#side-full-wait");
+    await shows(fullCard, null);
+    assert.equal(await has(), "say-text");
+    await press("def");
+    assert.deepEqual([await run(`return $$("#say-text")[0].value`), await called("terminal_type")], ["abcdef", []]);
+    // It goes by itself while one of its buttons has the keys, or only that button goes.
+    const card = (focus, then) => run(`anew("work"); $$("#side-full-${focus}")[0].focus(); ${then}`);
+    for (const [focus, then, where, why] of [
+      ["wait", "isFree(0); board()", "say-text", "the account has room again"],
+      ["go", "isFree(0); board()", "say-text", "and the same from the other button"],
+      ["go", "madeAccounts[0].next = null; board()", "side-full-wait", "no other account has room any more"],
+      ["wait", `board(asks("t", "Bash", "npm test")); isFree(0); board(asks("t", "Bash", "npm test"))`, "side-close", "nobody can type to it now"],
+    ]) {
+      await card(focus, then);
+      assert.equal(await has(), where, why);
+    }
+  });
+
+  await scene("in every window the card of a full account leaves the terminal all its rows, and is in sight itself", async () => {
+    const long = "a-long-name-of-24-letters";
+    await run(`${limits} madeAccounts.push({ ...madeAccounts[1], id: "claude@${long}", name: "${long}" }); openedByApp(1);
+      window.board = (helped, account = "") => push({ id: "A", key: "claude:A", account, terminal: 1, ...(helped && { subagentTotal: 1, subagentRunning: 1, subagents: [{ id: "s", type: "Explore", description: "Find it", state: "running", lastAt: Date.now() }] }) });
+      board(); $$(".row .name")[0].click()`);
+    for (const [width, height] of [[560, 420], [861, 420], [900, 420], [1280, 420], [560, 480], [1280, 820]]) {
+      await resize(width, height);
+      for (const lang of ["en", "zh"]) for (const helped of [false, true]) {
+        const [rows, cards] = await run(`${sees} const rows = () => [...$$(".term .xterm-rows")[0].children].map((n) => n.getBoundingClientRect()), box = () => $$("#terms")[0].getBoundingClientRect();
+          const inside = () => rows().every(({ bottom }) => bottom <= box().bottom);
+          /** Where all stands that the user can aim at, and how much there is of the terminal. */
+          const places = () => ["#side-tabs", "#side-stop", "#terms", "#say-text", "#say-send"].map((what) => { const { top, bottom } = $$(what)[0].getBoundingClientRect(); return top + " " + bottom; }).join();
+          settings.lang = "${lang}"; [0, 1, 3].forEach(isFree); board(${helped});
+          await till(() => $$("#side-subs")[0].checkVisibility() === ${helped} && inside() && rows().at(-1).bottom + rows()[0].height + 8 > box().bottom);
+          const [before, many, cards] = [places(), rows().length, []];
+          for (const [i, until, next] of [[0, at(0, 23, 59), null], [0, at(0, 23, 59), "work"], [0, at(1, 9), "${long}"], [3, at(3, 9), "${long}"], [3, null, ""], [3, at(9, 9), null]]) {
+            [0, 1, 3].forEach(isFree); isFull(i, until, next); board(${helped}, madeAccounts[i].name);
+            const [card, words] = ["#side-full", "#side-full-text"].map((what) => $$(what)[0]), buttons = [...card.querySelectorAll("button")].filter((n) => n.checkVisibility());
+            const { left, right } = words.parentElement.getBoundingClientRect();
+            cards.push([card.checkVisibility(), places() === before, inside(), buttons.length, buttons.every(sees), right - left > 140, card.scrollWidth <= card.clientWidth]);
+          }
+          await framed(); await framed();
+          return [[many >= 5, rows().length === many, inside()], cards]`);
+        const what = `${width}x${height}, ${lang}${helped ? ", with the line of the subagents" : ""}`;
+        assert.deepEqual(cards, [1, 2, 2, 2, 2, 1].map((n) => [true, true, true, n, true, true, true]), what);
+        assert.deepEqual(rows, [true, true, true], what);
+      }
+    }
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("a question that fills the terminal is answered from the board, also with the card of a full account there", async () => {
+    await run(`${limits} openedByApp(1); window.board = (helped, more) => push({ id: "A", terminal: 1, ...(helped && { subagentTotal: 1, subagentRunning: 1, subagents: [{ id: "s", type: "Explore", description: "Find it", state: "running", lastAt: Date.now() }] }), ...more }); board(); $$(".row .name")[0].click()`);
+    let number = 0;
+    for (const width of [861, 900, 1280]) for (const helped of [false, true]) for (const next of [`"work"`, "null"]) {
+      await resize(width, 420);
+      const asking = `asks("t${++number}", "Bash", "npm run migrate -- --everything ${number}")`;
+      await run(`isFree(0); board(${helped}); const rows = () => [...$$(".term .xterm-rows")[0].children].map((n) => n.getBoundingClientRect()), box = () => $$("#terms")[0].getBoundingClientRect().bottom;
+        await till(() => $$("#side-subs")[0].checkVisibility() === ${helped} && rows().at(-1).bottom <= box() && rows().at(-1).bottom + rows()[0].height + 8 > box());
+        const { ask } = ${asking};
+        show(0, "\\x1b[2J\\x1b[3J\\x1b[H" + [ask.text, ...Array(rows().length - 4).fill("  one more line"), "Do you want to proceed?", "❯ 1. Yes", "  2. No"].join("\\n"));
+        isFull(0, at(0, 23, 59), ${next}); board(${helped}, ${asking}); await framed(); ${calm}`);
+      const what = `${width}, ${next}${helped ? ", with the line of the subagents" : ""}`;
+      await run(`$$(".ask .go")[0].click()`);
+      await shows(async () => [(await called("answer")).at(-1)?.ask, await run(`return $$("#side-error")[0].textContent`)], [`t${number}`, ""], what);
+    }
+    // The card lies on the note under the message box. What the user has to know of that it says itself, and a hint it does not.
+    const said = () => run(`await framed(); const node = $$("#side-full-said")[0]; return node.checkVisibility() ? node.textContent : null`);
+    assert.equal(await said(), "It is asking a question. Answer it first.");
+    await run(`board()`);
+    assert.equal(await said(), null);
+    await run(`replies.say = async () => { throw "taken"; }; const box = $$("#say-text")[0]; box.value = "go on"; box.dispatchEvent(new Event("input", { bubbles: true })); $$("#say-send")[0].click()`);
+    await shows(said, "Something else is already typed on the input line in the terminal. Send it or clear it there first.");
+    await run(`push({ id: "O", key: "claude:O" }); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].textContent === "O" && $$("#side-full")[0].checkVisibility())`);
+    assert.equal(await said(), null, "that it has to be moved here first is no news");
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("an agent of Codex cannot go on with another account, so its card opens the dialog for a new one", async () => {
@@ -3485,25 +3583,27 @@ try {
     assert.deepEqual((await called("open_here")).map(({ what }) => what.new.account), ["home"]);
     // A session of Claude Code in the background cannot go on with another account either.
     await run(`isFull(0, at(0, 23, 59), "work"); push({ id: "J", job: "j", kind: "background" }); await till(() => $$(".row .name")[0].textContent === "J"); $$(".row .name")[0].click()`);
-    await shows(fullCard, ["The usual account is at its limit until 23:59.", goesOnAlone, "Wait", "Start a new agent with work"]);
-    // Nobody else has room, or there is no other: that is all there is to say.
+    await shows(fullCard, ["The usual account is at its limit until 23:59.", "Wait", "Start a new agent with work"], "in the background it does not go on by itself");
+    // Nobody else has room, or there is no other: that is all there is to say. The user can still send it away.
     await run(`isFull(2, at(0, 23, 59), null); board(); await till(() => $$(".row .name")[0].textContent === "C"); $$(".row .name")[0].click()`);
-    await shows(fullCard, ["The usual account is at its limit until 23:59."]);
+    await shows(fullCard, ["The usual account is at its limit until 23:59.", "Dismiss"]);
     await run(`isFull(0, at(0, 23, 59), null); push({ id: "A" }); await till(() => $$(".row .name")[0].textContent === "A"); $$(".row .name")[0].click()`);
-    await shows(fullCard, ["The usual account is at its limit until 23:59."]);
+    await shows(fullCard, ["The usual account is at its limit until 23:59.", "Dismiss"]);
+    await run(`settings.lang = "zh"; push({ id: "A" })`);
+    await shows(async () => [await fullCard(), await run(`return $$("#side-full-wait")[0].getAttribute("aria-label")`)], [["平時的帳戶已達用量上限，直至 23:59。", "知道了"], "知道了：A，平時的帳戶"]);
   });
 
   await scene("a click that was meant for something else never reaches the card of a full account", async () => {
     await run(`${limits} madeAccounts.push({ ...madeAccounts[1], id: "claude@home", name: "home" }); window.board = () => push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }); openedByApp(1); openedByApp(2); board(); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].textContent === "A"); ${calm}`);
     const did = () => run(`await framed(); return [$$("dialog[open]").length, $$("#side-full")[0].checkVisibility()]`);
     const hit = (what, detail) => run(`$$("${what}")[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} }))`);
-    /** What is above it stays where it is. */
-    const tops = () => run(`return ["#side-tabs", "#side-stop", "#terms", "#say-text", "#say-send"].map((what) => $$(what)[0].getBoundingClientRect().top)`);
-    const before = await tops();
+    /** All that was there before stays where it is, and as high. */
+    const places = () => run(`return ["#side-tabs", "#side-stop", "#terms", "#say-text", "#say-send"].map((what) => { const { top, bottom } = $$(what)[0].getBoundingClientRect(); return [top, bottom]; })`);
+    const before = await places();
     await run(`isFull(0, at(0, 23, 59), "work"); board()`);
     await hit("#side-full-go", 1);
     assert.deepEqual(await did(), [0, true], "it has come up under the pointer");
-    assert.deepEqual(await tops(), before, "and has moved nothing that the user aims at");
+    assert.deepEqual(await places(), before, "and has moved nothing that the user aims at");
     await run(calm);
     await run(`madeAccounts[0].next = "home"; board()`);
     await hit("#side-full-go", 1);
@@ -5915,10 +6015,16 @@ try {
     await at("panel", "", [wide, middle, small]);
     await run(`isFull(0, at(0, 23, 59), "work"); fill()`);
     await at("card", "", [wide, middle, small]);
+    // The low windows, where the terminal has few rows: with the line of the subagents, and while the agent asks.
+    const low = [[1280, 420], [900, 420], [861, 420], small];
     await run(`isFull(0, at(1, 9), "a-long-name-of-24-letters"); agents[0].subagentTotal = 1; agents[0].subagents = [{ id: "s", type: "Explore", description: "Find where it is saved", state: "running", lastAt: Date.now() }]; fill()`);
-    await at("card-long", "", [wide, middle, small]);
-    await run(`isFull(0, at(0, 23, 59), null); fill()`);
-    await at("card-alone", "", [wide, small]);
+    await at("card-long", "", [wide, middle]);
+    await at("card-long-low", "", low);
+    await run(`window.quiet = { ...agents[0] }; Object.assign(agents[0], asks("t", "Bash", "npm run migrate")); show(0, "\\x1b[2J\\x1b[H Do you want to proceed?\\n ❯ 1. Yes\\n   2. Yes, and do not ask again\\n   3. No, and tell Claude what to do\\n\\n Esc to cancel"); isFull(0, at(0, 23, 59), "work"); fill()`);
+    await at("card-asks-low", "", low);
+    await run(`agents[0] = quiet; isFull(0, at(0, 23, 59), null); fill()`);
+    await at("card-alone", "", [wide]);
+    await at("card-alone-low", "", low);
     await run(`isFree(0); isFull(2, at(0, 23, 59), "home"); fill(); $$(".row .name")[2].click()`);
     await at("card-codex", "", [wide, middle, small]);
     await run(`isFull(2, null, null); fill()`);

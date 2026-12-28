@@ -1,6 +1,6 @@
 // The message box under a terminal. What is typed here is given to the app as it is. The app types it on
 // the agent's own input line, and presses Enter only when it stands alone there (`say_to` in Rust).
-import { $, put } from "./dom.js";
+import { $, put, putCut } from "./dom.js";
 import { lampOf } from "./format.js";
 import { canMove, current, isOpen, isPlain } from "./side.js";
 import { terminals } from "./term.js";
@@ -61,8 +61,13 @@ export function drawCompose(session, name, t, reason) {
   if (one?.note?.lamp === "idle" && lamp === "working") one.note = null;
   if (one?.note) one.note.lamp = lamp;
   const note = one?.note;
-  put($("say-note"), closed ?? (!note ? t("say.hint") : note.first && note.code !== "unsent" ? t("say.first", reason(note.code)) : reason(note.code)));
-  $("say").classList.toggle("alert", closed === null ? Boolean(note) : lamp === "waiting" && id !== null);
+  const says = closed ?? (!note ? t("say.hint") : note.first && note.code !== "unsent" ? t("say.first", reason(note.code)) : reason(note.code));
+  const alert = closed === null ? Boolean(note) : lamp === "waiting" && id !== null;
+  put($("say-note"), says);
+  $("say").classList.toggle("alert", alert);
+  // The card of a full account lies on that.
+  $("side-full-said").hidden = !alert || $("say").hidden;
+  putCut($("side-full-said"), says);
   box.placeholder = t("say.to", name);
   box.setAttribute("aria-label", box.placeholder);
   changed();

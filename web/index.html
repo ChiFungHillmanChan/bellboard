@@ -79,15 +79,16 @@
     <div class="side-sub" id="side-sub" hidden><button type="button" class="btn" id="side-back"></button><b id="side-sub-name"></b><span class="state" id="side-sub-state"></span></div>
     <div class="talk" id="talk" tabindex="0"></div>
     <div class="terms" id="terms" role="tabpanel"></div>
-    <!-- Under the terminal, so that nothing above it moves when it comes or goes. Neither button is the one to press. -->
-    <div class="full" id="side-full" hidden>
-      <div role="status"><p id="side-full-text"></p><p class="small" id="side-full-note"></p></div>
-      <div class="pair"><button type="button" class="btn" id="side-full-wait" data-t="accounts.wait"></button><button type="button" class="btn" id="side-full-go"></button></div>
-    </div>
     <div class="say" id="say" hidden>
       <div class="grow"><textarea id="say-text" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="say-note"></textarea></div>
       <button type="button" class="btn go" id="say-send" data-t="say.send"></button>
       <p id="say-note" role="status"></p>
+    </div>
+    <!-- It lies on the note above, and says it itself where the user has to know it. So the terminal keeps its size when it
+         comes or goes, and nothing moves. None of its buttons is the one to press. -->
+    <div class="full" id="side-full" hidden>
+      <div><p id="side-full-said" aria-hidden="true"></p><p role="status"><span id="side-full-text"></span> <span id="side-full-note"></span></p></div>
+      <div class="pair"><button type="button" class="btn" id="side-full-wait"></button><button type="button" class="btn" id="side-full-go"></button></div>
     </div>
   </aside>
 </div>

@@ -129,8 +129,9 @@ export function timeOf(at, t, today = t("day.0"), tomorrow = t("day.next")) {
   return [date, day.toLocaleTimeString(t("htmlLang"), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })].filter(Boolean).join(" ");
 }
 
-/** The same within a sentence: only the time of day when that is today. */
-export const untilOf = (at, t) => timeOf(at, t, "", t("day.tomorrow"));
+/** Until when something is so, within a sentence: only the time of day when that is today, and nothing for a time that is
+ *  over or not known. */
+export const untilOf = (at, t) => (at > Date.now() ? timeOf(at, t, "", t("day.tomorrow")) : "");
 
 const letters = (text) => text.replace(/[^\p{L}\p{N}]/gu, "");
 

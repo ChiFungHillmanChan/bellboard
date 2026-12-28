@@ -148,6 +148,7 @@ test("a time is said with its day, and within a sentence without today", ({ mock
   assert.deepEqual(times.map((time) => timeOf(time, en)), ["Today 23:59", "Tomorrow 00:05", "Tue 09:00", "Jan 13 09:00"]);
   assert.deepEqual(times.map((time) => untilOf(time, zh)), ["23:59", "明日 00:05", "星期二 09:00", "1月13日 09:00"]);
   assert.deepEqual([at(0, 5, 9), at(0, 2, 9)].map((time) => timeOf(time, en)), ["Yesterday 09:00", "Jan 2 09:00"]);
+  assert.deepEqual([at(0, 6, 23, 29), at(0, 5, 9), 0, NaN].map((time) => untilOf(time, en)), ["", "", "", ""], "nothing lasts until a time that is over, or that nobody knows");
 });
 
 test("days are counted by the calendar, not by 24 hours", () => {

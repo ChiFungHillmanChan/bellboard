@@ -68,13 +68,14 @@ function updateAccount(node, a) {
   put(p.plan, a.plan);
   put(p.use, choice ? t(a.chosen ? "accounts.used" : "accounts.use") : "");
   put(p.email, a.email);
-  const until = (seconds) => (seconds ? untilOf(seconds * 1000, t) : "");
+  const until = (seconds) => untilOf(seconds * 1000, t);
   sync(p.limits, a.limits, (l) => `${l.models ?? ""}:${l.minutes}`, () => el("div", "line", el("span", "small"), createMeter(), el("span", "resets")), (line, l) => {
     const [name, meter, resets] = line.children;
     const length = l.minutes % 1440 ? t("accounts.hours", l.minutes / 60) : t("dur.d", l.minutes / 1440);
     put(name, [l.models, length].filter(Boolean).join(" · "));
     putMeter(meter, l.percent);
-    put(resets, l.resetsAt ? t("accounts.resets", until(l.resetsAt)) : "");
+    const again = until(l.resetsAt);
+    put(resets, again && t("accounts.resets", again));
   });
   put(p.full, a.full ? t("accounts.isFull", until(a.until)) : "");
   const unknown = a.tool === "claude" ? "accounts.noneClaude" : state.settings.usage ? "accounts.none" : "accounts.off";
