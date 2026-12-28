@@ -428,7 +428,9 @@ struct Hub {
     /// What the app did by itself. Its file is written while this is held, so nobody waits for it who holds
     /// something else, or who draws the window.
     activities: Mutex<Activities>,
-    /// What `auto` has found, and the new agents that wait for a place. The last lock of all: see `auto::Line`.
+    /// What `auto` has found, and the new agents that wait for a place. The last lock of all: see `auto::Line`. One lock
+    /// is not here: `claude_settings` has it while it writes the settings that a Claude Code of this app starts with. It is
+    /// taken while no other one is held, and no other one is taken under it.
     line: Mutex<auto::Line>,
     /// How full the computer is. There only while the user wants to be warned of that.
     meter: Mutex<Option<auto::Meter>>,
@@ -687,7 +689,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             let words = match (s.tool, s.job, s.session_id, s.record) {
                 (CLAUDE, Some(job), ..) => vec!["attach".to_string(), job],
                 (tool, None, Some(id), Some(file)) => {
-                    conversation = Some(id.clone()).filter(|_| tool == CLAUDE);
+                    conversation = (tool == CLAUDE).then(|| id.clone());
                     if s.pid.is_some_and(|pid| hub.is_open_elsewhere(tool, &id, pid)) {
                         return Err("isOpen");
                     }
