@@ -1915,7 +1915,9 @@ try {
     await run(`settings.lang = "zh"; push({ id: "A" })`);
     await button("/w/one", 0);
     await shows(said, "Claude Code, /w/one: 未能開啟它的 Terminal。");
-    await run(`settings.lang = "en"; push({ id: "A" })`);
+    await run(`settings.lang = "en"; push({ id: "A" }); replies.queue_start = async () => { throw "off"; }`);
+    await button("/w/one", 0);
+    await shows(said, "Claude Code, /w/one: Its schedule was changed or deleted at that moment, so it was not started.");
     // The app has begun with it already.
     await run(`replies.queue_start = async () => { throw "gone"; }`);
     await button("/w/one", 0);

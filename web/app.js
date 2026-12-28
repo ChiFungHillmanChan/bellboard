@@ -584,7 +584,8 @@ async function startNow(id) {
   render();
   await invoke("queue_start", { id }).catch((code) => {
     if (code === "gone") return; // it is being opened already
-    trouble = { key: "line", text: `${nameInLine(one)}: ${code === "failed" ? t("queue.failed") : reason(code)}` };
+    // Its schedule can have been changed while it was being opened.
+    trouble = { key: "line", text: `${nameInLine(one)}: ${code === "failed" ? t("queue.failed") : code === "off" ? t("queue.off") : reason(code)}` };
     render();
   });
 }
