@@ -13,7 +13,9 @@ Bug reports and pull requests are welcome. For a larger change, please open an i
 
 ## Add a tool
 
-One line in `core/src/tools.rs` is enough for a tool to show up, open and stop. Showing its current step needs a reader for its records; `core/src/codex.rs` and `core/src/antigravity.rs` are examples.
+To use a tool of your own you need no code: add it in Settings, under Agents.
+
+For a tool that everybody should find, one line in `core/src/tools.rs` is enough for it to show up, open and stop. Its sign-in command has a table of its own there; put one in only when the maker or the program's own help says it. Showing its current step needs a reader for its records; `core/src/codex.rs` and `core/src/antigravity.rs` are examples.
 
 ## Before you open a pull request
 

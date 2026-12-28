@@ -1,5 +1,22 @@
 # Changelog
 
+## Not released yet
+
+**More agents on the board**
+
+- Agents that [claude-swap](https://pypi.org/project/claude-swap/) has started are shown. Its accounts are not offered for new agents.
+- On a Mac, conversations that the Codex desktop app has open are shown, to read. You answer and stop them in that app.
+- Muse Code is one of the tools, found by the name of its command. It has not been tried with the real program yet.
+
+**Your own agent, and signing in**
+
+- Add an agent of your own in Settings, under Agents, with a name and its command. It needs no code.
+- "Sign in" runs the tool's own command in a terminal in the window. Bellboard has no sign-in page and sees no password.
+
+**On your phone**
+
+- "Continue on phone" for GitHub Copilot types its own command, and you press Enter. This has not been tried with the real program yet.
+
 ## 0.3.0
 
 **Your accounts and how much is used**

@@ -627,7 +627,7 @@ enum What {
     /// A plain terminal: the user's own shell in this folder.
     Shell { folder: String },
     /// The tool's own way to sign in, in the user's home folder. It is a plain terminal too: what the user types there, and
-    /// what stands there, is between them and the tool's maker. This app types nothing, keeps nothing and reads nothing of it.
+    /// what stands there, is between them and the tool's maker. This app types nothing there, and writes nothing of it down.
     SignIn { tool: String, account: Option<String> },
 }
 

@@ -34,6 +34,8 @@ You also need at least one of the [tools below](#tools). When a new version is o
 
 - **How much is used:** the icon's menu and the window show the limits of your plans in Claude Code, Codex and Antigravity; the window also says when they start again. On a Mac you can have them beside the icon in the menu bar as well.
 - **Several accounts:** for Claude Code and Codex you can add another account, for example to keep work and private apart. Each has a folder of its own, such as `~/.claude-work`, through the tool's own setting for it: [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/authentication.md#log-in-with-multiple-accounts) or [`CODEX_HOME`](https://learn.chatgpt.com/docs/config-file/config-advanced). You sign in on the tool's own screen. Folders with such names that you have already are found.
+- **Sign in:** Settings, under Agents, has a "Sign in" button for each tool whose maker says how. It runs the tool's own command, such as `codex login`, in a terminal in the window. What you type there goes to that tool only.
+- **[claude-swap](https://pypi.org/project/claude-swap/):** agents that it has started are on the board. Its accounts are not offered for new agents, because claude-swap renews those sign-ins itself, and two programs that do so can sign each other out.
 - **Changing accounts:** choose the account for new agents in the icon's menu or in the window, or for one agent when you open it. A Claude Code conversation can go on with another account, after you say yes, and stays with it. If you delete the folder of the account you chose, new agents get the usual one again.
 
 Bellboard never reads, copies or moves a sign-in, and never changes accounts by itself. Several accounts are not a way around a maker's limits; the terms of each maker apply.
@@ -46,6 +48,7 @@ Bellboard has no server, so it uses what the makers offer. You need nothing else
 
 - **Claude Code:** tick "Also use it from my phone" when you open an agent, or press "Continue on phone" on one that is idle. It then shows up in the Claude app under Code, where you can also answer its questions. Type `/remote-control` in its terminal for a QR code. This is Claude's own [Remote Control](https://code.claude.com/docs/en/remote-control); it needs a Claude subscription, not an API key.
 - **Antigravity:** the same two buttons turn on its own [Remote Control](https://antigravity.google/docs/remote-control).
+- **GitHub Copilot:** "Continue on phone" above its terminal types `/remote on` for you, and you press Enter: Bellboard cannot see whether Copilot is asking something at that moment. It is Copilot's own [remote control](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/steer-remotely), and has to be allowed once in Copilot, under `/environments`.
 - **Codex:** the phone connection is set up in the [ChatGPT desktop app](https://learn.chatgpt.com/docs/remote-connections), not from here.
 
 It is off until you turn it on, for each agent. While it is on, the conversation goes through the maker's servers. Your computer has to stay on and awake.
@@ -68,10 +71,12 @@ It follows the light or dark look of your system, in English and 繁體中文.
 | Claude Code | yes | yes | yes | yes | yes, in Bellboard |
 | Codex | yes | yes | yes | yes | approvals, in Bellboard |
 | Antigravity (`agy`) | yes | | yes | | shown, answered in its terminal |
-| Grok Build, Gemini CLI, GitHub Copilot, Cursor, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose, Aider | that it is open, where, and for how long | | | | in its terminal |
+| Grok Build, Gemini CLI, GitHub Copilot, Cursor, Muse Code, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose, Aider, and your own | that it is open, where, and for how long | | | | in its terminal |
 
 All of them can be opened, used and stopped in Bellboard. Good to know:
 
+- **Your own agent:** Settings, under Agents, "Add an agent": a name and the command that you type for it. It needs no code. It shows as waiting for you when it rings the terminal bell or reports its state in a terminal of Bellboard.
+- **The Codex app:** on a Mac, conversations that OpenAI's desktop app has open are on the board while they work and for an hour after. You can read them here, and answer them there. On Windows the system does not say which ones are open, so they are not shown.
 - Codex, Antigravity and others report in their terminal that they wait for you, through an open standard ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)). Bellboard hears that, or a plain terminal bell, from agents that run inside it. They do not write it down, so for a Codex or Antigravity session in another terminal the board shows "working" at that moment.
 - For a Claude Code session outside Bellboard the board always shows that it waits for you. What it asks can be shown only when your Claude Code has a `PreToolUse` hook, because otherwise it writes the question down after the answer.
 - On Windows the limits of Claude Code are not shown when you have a status line of your own, or when the path of your user folder has a space or special letters in it.
