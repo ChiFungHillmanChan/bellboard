@@ -214,6 +214,9 @@ async function scene(name, play) {
   // the toolbar of Chrome takes it away, and on Windows a new page does not get it back. A field can be chosen then all
   // the same, but nothing hears of it: xterm draws no cursor, and a tool is not told that it is in front.
   await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  // Nor does it find what the scene before has left in the browser, as the tool and the folder that were used last: a
+  // scene goes the same way by itself and after all the others.
+  if (played > 1) await run(`localStorage.clear()`);
   await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
   for (let i = 0; i < 100 && !(await run(`return Boolean(window.on?.["quit-asked"])`).catch(() => false)); i++) await new Promise((done) => setTimeout(done, 50));
   await until(async () => assert.ok(await run(`return document.hasFocus()`), `the page has the focus when this begins: ${name}`));
