@@ -22,7 +22,7 @@ This is the most that the app may use, in percent of one core of an Apple-silico
 | The window is in front, and nothing happens | 1.5 | 1.5 | 1 |
 | Six agents in the window write 100 lines a second each, none of them on the screen | | 1.5 | 1 |
 
-With the window hidden it is 1 for all of it together. A program that writes as fast as it can has limits too: 700 MB for the page with long lines and 550 MB with short ones, and all drawn within a second after its end or after Ctrl+C.
+With the window hidden it is 1 for all of it together. These are the numbers of the app and its window, without the tools' own programs that it runs. A program that writes as fast as it can has limits too: 700 MB for the page with long lines and 550 MB with short ones, and all drawn within a second after its end or after Ctrl+C.
 
 If your change draws something, looks for something regularly or touches the terminals, please measure before and after it, on a Mac with an unlocked screen:
 
@@ -47,6 +47,6 @@ node tests/page.mjs                # needs Chrome
 node scripts/notices.mjs           # after a change to Cargo.lock
 ```
 
-GitHub runs the same tests on a Mac and on Windows. `main` takes changes only through a pull request, and only when both builds are green. Please do not put real conversations, names or paths into tests; make them up, as `tests/demo-home.mjs` does.
+GitHub runs the same tests on a Mac and on Windows, except for those of the app's commands (`app/src/tests.rs`), which run on the Mac only. `main` takes changes only through a pull request, and only when both builds are green. Please do not put real conversations, names or paths into tests; make them up, as `tests/demo-home.mjs` does.
 
 By contributing you agree that your work is under the [MIT License](LICENSE).
