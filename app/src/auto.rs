@@ -514,7 +514,8 @@ fn comes(hub: &Hub, id: u64, called: Moment, due: Option<i64>) -> Result<Arc<Com
         Some(other) if other.goes.get() == Some(&true) => return Err("open"),
         // It goes by what the user has changed since, and never starts, however long its disk still takes.
         Some(other) if other.is_over() => {}
-        Some(other) if !other.is_given_up() => return Err("open"),
+        // Nobody can see it yet. One that the user has asked for can wait for its disk like that as long as this takes.
+        Some(other) if !other.is_given_up() => return Err("coming"),
         // What it needs has not answered to this moment. Another one would only wait beside it.
         Some(_) if due.is_some() => return Err("late"),
         _ => {}
@@ -632,7 +633,7 @@ impl Lost {
         let Lost { by, name, tool, folder, due, why } = self;
         let (kind, how, when) = match why {
             "asleep" | "late" => (Kind::Missed, How::Missed, due),
-            "open" | "updating" | "off" => (Kind::Skipped, How::Skipped, now_ms()),
+            "open" | "coming" | "updating" | "off" => (Kind::Skipped, How::Skipped, now_ms()),
             _ => (Kind::Skipped, How::Failed, now_ms()),
         };
         if let By::Schedule(id) = by {

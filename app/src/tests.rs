@@ -3060,6 +3060,23 @@ fn a_run_does_not_wait_for_a_disk_that_has_not_answered_the_last_one() {
     lined.end();
 }
 
+/// The user has asked for a run, and its folder does not answer. There is no terminal that they could close.
+#[test]
+fn a_run_that_is_due_while_the_last_one_waits_for_its_disk_says_so() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("slow", json!({}))]);
+    lined.goes_on_until(at(8, 57));
+    lined.disk(0);
+    let clicked = lined.runs(1);
+    lined.asks(1);
+    lined.goes_on_until(at(9, 0));
+    until("the list says so", || (lined.ran(1) == "skipped coming").then_some(()));
+    until("and the log", || (lined.log("skipped") == [entry("slow", "coming")]).then_some(()));
+    assert_eq!((lined.run(1), lined.schedule(1)["open"].clone()), (Err(json!("coming")), json!(false)));
+    lined.disk(usize::MAX);
+    assert_eq!((clicked.join().unwrap(), lined.ran(1), lined.opened()), (Ok(()), "started".into(), 1));
+    lined.end();
+}
+
 /// How long a run has waited does not change with what the clock says.
 #[test]
 fn a_run_is_late_also_when_the_clock_is_set_back() {
@@ -3349,8 +3366,8 @@ fn a_schedule_runs_once_however_many_ask_for_it_at_once() {
     until("one of them has started it", || (lined.log("started") == [entry("nightly", "schedule")]).then_some(()));
     lined.goes_on_until(at(9, 2));
     lined.stays();
-    assert!(said.iter().all(|said| matches!(said, Ok(()) | Err("open"))) && said.iter().filter(|said| said.is_ok()).count() <= 1, "{said:?}");
-    assert_eq!((lined.opened(), lined.log("started")), (1, vec![entry("nightly", "schedule")]));
+    assert!(said.iter().all(|said| matches!(said, Ok(()) | Err("open" | "coming"))) && said.iter().filter(|said| said.is_ok()).count() <= 1, "{said:?}");
+    assert_eq!((lined.opened(), lined.log("started").len()), (1, 1));
     lined.end();
 }
 

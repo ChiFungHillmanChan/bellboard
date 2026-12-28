@@ -2474,7 +2474,7 @@ try {
     assert.deepEqual(await run(`return $$("#schedules .pref")[1].querySelectorAll("button").length + $$("#schedules .pref button").slice(0, 4).map((n) => " " + n.textContent + "/" + n.getAttribute("aria-label")).join()`), "4 /nightly, Run now/Run now: nightly, Edit/Edit: nightly, Delete/Delete: nightly", "for who cannot see the line");
     assert.deepEqual(await run(`return $$("#schedules .pref").map((n) => n.querySelectorAll("button")[1].textContent)`), ["Run now", "Run now", "Try now", ...Array(7).fill("Run now")]);
     // Each of the others that can stand there has words too, in both languages.
-    for (const lang of ["en", "zh"]) for (const [how, whys] of [["missed", ["asleep", "late"]], ["skipped", ["open", "removed", "off", "closed", "updating"]], ["failed", ["noFolder", "notInstalled", "noAccount", "tooLong", "failed", "asking", "taken", "noLine", "unsent", "notIdle", "gone", "ended", "oneLine"]]]) {
+    for (const lang of ["en", "zh"]) for (const [how, whys] of [["missed", ["asleep", "late"]], ["skipped", ["open", "coming", "removed", "off", "closed", "updating"]], ["failed", ["noFolder", "notInstalled", "noAccount", "tooLong", "failed", "asking", "taken", "noLine", "unsent", "notIdle", "gone", "ended", "oneLine"]]]) {
       await run(`settings.lang = "${lang}"; push(); plans(...${JSON.stringify(whys)}.map((why) => plan({ name: why, ...last("${how}", why) })))`);
       const said = await until(async () => { const list = await planList(); assert.deepEqual([list.map(([name]) => name), list.every((one) => one.length === 4)], [whys, true]); return list.map((one) => one[3]); });
       assert.deepEqual([new Set(said).size, said.filter((text) => /undefined|\w\.\w|: \(/.test(text))], [whys.length, []], `${lang}, ${how}: ${said}`);
@@ -3035,15 +3035,15 @@ try {
 
   await scene("the log says of a schedule that it ran, waited, was missed or was left out", async () => {
     await run(`window.entry = (kind, why) => ({ at: Date.now(), kind, name: "nightly", tool: "claude", folder: "/h/shop", why });
-      replies.activity = async () => [entry("started", "schedule"), entry("queued", "schedule"), entry("started", "queue"), entry("missed", "asleep"), entry("skipped", "open"), entry("skipped", "updating"), entry("skipped", "noFolder"), entry("missed", "late"), entry("unsent", "ended"), entry("skipped", "off")];
+      replies.activity = async () => [entry("started", "schedule"), entry("queued", "schedule"), entry("started", "queue"), entry("missed", "asleep"), entry("skipped", "open"), entry("skipped", "updating"), entry("skipped", "noFolder"), entry("missed", "late"), entry("unsent", "ended"), entry("skipped", "off"), entry("skipped", "coming")];
       push(); on.noted({ payload: null }); ${automation}`);
     const log = () => run(`return $$("#did .did").map((n) => n.querySelector("p").textContent)`);
     await shows(log, ['"nightly" was started. It is one of your schedules.', '"nightly" had to wait in line. It is one of your schedules.', '"nightly" was started. It had waited in line until there was room.', '"nightly" was not started at its time. The computer was asleep.',
       '"nightly" was not started. Its last run was still open or waited in line.', '"nightly" was not started. Bellboard was about to close.', '"nightly" was not started. Its folder was not there.',
-      '"nightly" was not started at its time. Something that it needs, such as its folder, did not answer in time.', 'The first message for "nightly" was not sent. Its tool had ended before that.', '"nightly" was not started. You switched it off or changed it just before that.']);
+      '"nightly" was not started at its time. Something that it needs, such as its folder, did not answer in time.', 'The first message for "nightly" was not sent. Its tool had ended before that.', '"nightly" was not started. You switched it off or changed it just before that.', '"nightly" was not started. Its last run had not begun yet. It may wait for its folder.']);
     await run(`settings.lang = "zh"; push()`);
     await shows(log, ["開啟了「nightly」。這是你設定的排程。", "「nightly」要先輪候。這是你設定的排程。", "開啟了「nightly」。它一直輪候，直至有空位。", "「nightly」到了時間也沒有開啟。當時電腦在睡眠。", "沒有開啟「nightly」。它上一次的執行仍未關閉，或仍在輪候。", "沒有開啟「nightly」。當時 Bellboard 正準備關閉。", "沒有開啟「nightly」。當時找不到它的資料夾。",
-      "「nightly」到了時間也沒有開啟。它需要的東西（例如資料夾）沒有及時回應。", "給「nightly」的第一則訊息沒有送出。它的工具在那之前已經結束。", "沒有開啟「nightly」。你在那之前剛把它關掉或修改了。"]);
+      "「nightly」到了時間也沒有開啟。它需要的東西（例如資料夾）沒有及時回應。", "給「nightly」的第一則訊息沒有送出。它的工具在那之前已經結束。", "沒有開啟「nightly」。你在那之前剛把它關掉或修改了。", "沒有開啟「nightly」。它上一次的執行仍未開始，可能在等待它的資料夾。"]);
   });
 
   await scene("whoever ends the app hears that those in the line will not start", async () => {
