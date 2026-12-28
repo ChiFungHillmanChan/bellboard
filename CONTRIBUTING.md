@@ -10,7 +10,7 @@ Bug reports and pull requests are welcome. For a larger change, please open an i
 - **It never reads secrets**: no key files, no login files of any tool. It does not write to a tool's folder or change its settings.
 - **It does not guess.** When it is not certain what a session is doing, it says so.
 - **Text from a session is never HTML.** It enters the page through `textContent` only.
-- **It starts nothing that the user has not set up.** By itself it starts an agent only for a schedule or from the line, and writes that into its log. It never answers a tool's question.
+- **It starts no agent that the user has not set up.** By itself it starts an agent only for a schedule or from the line, and writes that into its log. It never answers a tool's question.
 - **It costs little to keep open.** See below.
 
 ## The budget

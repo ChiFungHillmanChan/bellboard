@@ -86,7 +86,7 @@ It is off until you turn it on, for each agent. A switch in Settings ticks the b
 - **Only on your computer.** No server, no Bellboard account, no tracking. It asks GitHub when it starts and once a day whether there is a new version. It asks the tools' own programs who is signed in and how much of your plan is used: Codex and Antigravity every five minutes, Claude Code at most every 30 minutes for each account, and sooner when you add an account, sign in or press "Look again". You can turn off both. Every 30 seconds it also runs `claude agents --json` for each Claude Code account, to find agents that run in the background. That has no switch. [What it reads and writes](SECURITY.md#what-it-can-do).
 - **It does not guess.** When it is not certain what a session is doing, the board says so.
 - **It never answers for you.** There is no automatic approval, and there will not be.
-- **It starts only what you have set up.** It can start an agent by itself, only for a schedule that you made or an agent that you put in line, and each time is written down where you can read it.
+- **It starts no agent that you have not set up.** It can start an agent by itself, only for a schedule that you made or an agent that you put in line, and each time is written down where you can read it.
 - **It stays small.** It does not manage worktrees or show diffs. Other good tools do.
 
 It follows the light or dark look of your system, in English and 繁體中文.
