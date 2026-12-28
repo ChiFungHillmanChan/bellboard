@@ -1,9 +1,10 @@
+import { drawRule } from "./accounts.js";
 import { drawQueue, few, goesBy, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
-import { $, askWith, button, confirmed, createMeter, el, put, putMeter, settleLast } from "./dom.js";
-import { beginning, daysAgo, duration, lampOf, matches, recapOf, shortPath, withoutFolder } from "./format.js";
-import { drawCards, drawFolders, drawOptions, slides } from "./form.js";
+import { $, askWith, button, confirmed, createMeter, el, put, putCut, putMeter, settleLast } from "./dom.js";
+import { beginning, daysAgo, duration, lampOf, matches, recapOf, shortPath, untilOf, withoutFolder } from "./format.js";
+import { accountIn, createRuleOf, drawCards, drawFolders, drawOptions, slides } from "./form.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { keysOf, shortcut } from "./keys.js";
 import { drawEditor, openEditor } from "./schedules.js";
@@ -36,8 +37,20 @@ const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 const toolName = (id) => (id === SHELL ? t("terminal") : state?.tools.find((tool) => tool.id === id)?.name ?? id);
 const sessions = () => state?.groups.flatMap((g) => g.sessions) ?? [];
-/** The tool, and the account if it is not the usual one. */
-const toolOf = (s) => toolName(s.tool) + (s.account ? ` · ${s.account}` : "");
+/** The tool, and the account. The usual one is named only where there is another. `null`: it is not decided yet, as for a
+ *  schedule without one, or there is none. */
+const toolOf = (one) => toolName(one.tool) + accountOf(one);
+const accountOf = ({ tool, account = "" }) => (account || (account === "" && accountsOf(tool).length > 1) ? ` · ${accountName({ name: account })}` : "");
+/** The same in a tag of two parts: where there is no room, the tool gives way before the account. */
+function putTool({ tag, tool, account }, one) {
+  put(tool, toolName(one.tool));
+  put(account, accountOf(one));
+  if (tag.title !== toolOf(one)) tag.title = toolOf(one);
+}
+function createTool() {
+  const [tool, account] = [el("span"), el("span")];
+  return { tag: el("span", "tag two", tool, account), tool, account };
+}
 const nameOf = (s) => s.name || lastPart(s.cwd) || toolName(s.tool);
 /** What tells an agent from the others on the board with the same name: its folder, its tool, both, or nothing. */
 function apart(s) {
@@ -221,6 +234,24 @@ $("side-stop").addEventListener("click", once(() => {
   else if (side.current.terminal !== null) invoke("terminal_close", { id: side.current.terminal });
 }));
 
+// The card of an agent whose account is full. Until the user says something, nothing happens.
+/** Codex has no way to go on with a conversation with another account, and nor has Claude Code in the background. */
+const canChange = (s) => s?.tool === "claude" && Boolean(s.sessionId) && !s.job;
+const onCard = (act) => (event) => {
+  const s = find(side.current.key);
+  const full = s && side.fullOf(s, state.accounts);
+  if (full && event.detail < 2 && isMeant(settleFull, event)) act(s, full, event);
+};
+$("side-full-wait").addEventListener("click", onCard((s, full, { detail }) => {
+  side.wait(s, full);
+  render();
+  // The button is gone, and the keys go to what the user can do next. Whoever has used a key does not land in a terminal:
+  // there the next one would be typed.
+  if (detail) return side.current.terminal === null ? undefined : showTerminal(side.current.terminal);
+  ($("say-text").disabled || !$("say-text").offsetWidth ? $("side-close") : $("say-text")).focus();
+}));
+$("side-full-go").addEventListener("click", onCard((s, { next }) => (canChange(s) ? bringHere(s, next) : openNew({ tool: s.tool, folder: s.cwd, account: next }))));
+
 // ---- the strip of the terminals in this window
 let strip = []; // their numbers, as they stand there
 const STARTING = "starting"; // the one that has no number yet
@@ -295,6 +326,8 @@ const askId = (s) => s.ask?.id ?? (s.says ? `${s.terminal}:${s.says.number}` : u
 const settle = { shown: "", until: 0 };
 const settleLine = { shown: "", until: 0 }; // the same for the agents that wait in the line, which are under the cards
 const settlePlans = { shown: "", until: 0 }; // and for the list of schedules in Settings
+const settleRules = { shown: "", until: 0 }; // and for that of the accounts by folder
+const settleFull = { shown: "", until: 0 }; // and for the card of a full account, in the panel
 const hold = (place) => { place.until = performance.now() + 600; };
 /** `now`: all that decides where something stands. */
 const moved = (place, now) => { if (place.shown !== now) { place.shown = now; hold(place); } };
@@ -416,7 +449,7 @@ const lastPart = (path) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 function createRow(session) {
   const act = (run) => () => { const s = find(session.key); if (s) run(s); };
   const name = button("name", act(openSide));
-  const tool = el("span", "tag");
+  const tool = createTool();
   const kind = el("span", "tag kind");
   const status = el("span", "state");
   const meter = el("span", "meter", el("i", "", el("b")), el("span"));
@@ -429,7 +462,7 @@ function createRow(session) {
     render();
   });
   const subs = el("div", "subs");
-  const row = el("div", "row", el("span", "lamp"), el("div", "", el("div", "line", name, tool, kind, status, age, end), el("div", "line", doing, meter, ago), toggle, subs));
+  const row = el("div", "row", el("span", "lamp"), el("div", "", el("div", "line", name, tool.tag, kind, status, age, end), el("div", "line", doing, meter, ago), toggle, subs));
   // The name is the button for the keyboard; the mouse can use the whole row.
   row.addEventListener("click", (event) => { if (!event.target.closest("button, .subs") && !String(getSelection())) act(openSide)(); });
   row.parts = { name, tool, kind, status, meter, age, end, doing, ago, toggle, subs };
@@ -452,7 +485,7 @@ function updateRow(row, s) {
   side.drawMeter(p.meter, s.meter, t);
   put(p.name, nameOf(s));
   p.name.title = s.cwd;
-  put(p.tool, toolOf(s));
+  putTool(p.tool, s);
   p.kind.hidden = s.kind !== "background";
   put(p.kind, t("background"));
   const state = t(`state.${s.status === "shell" ? "shell" : lamp}`);
@@ -544,8 +577,8 @@ function renderPast() {
     put(node.parts.name, day);
     node.parts.rows.hidden = !list.length;
     sync(node.parts.rows, list, (p) => p.key, (p) => {
-      const parts = { name: button("name", () => openSide(now(p) ?? p)), tool: el("span", "tag"), open: el("span", "state"), age: el("span", "age"), folder: el("div", "doing") };
-      const row = el("div", "row", el("span", "lamp"), el("div", "", el("div", "line", parts.name, parts.tool, parts.open, parts.age), el("div", "line", parts.folder)));
+      const parts = { name: button("name", () => openSide(now(p) ?? p)), tool: createTool(), open: el("span", "state"), age: el("span", "age"), folder: el("div", "doing") };
+      const row = el("div", "row", el("span", "lamp"), el("div", "", el("div", "line", parts.name, parts.tool.tag, parts.open, parts.age), el("div", "line", parts.folder)));
       row.addEventListener("click", (event) => { if (!event.target.closest("button") && !String(getSelection())) parts.name.click(); });
       row.parts = parts;
       return row;
@@ -554,7 +587,7 @@ function renderPast() {
       row.dataset.state = open ? lampOf(open) : "past";
       row.classList.toggle("chosen", side.current.key === (open?.key ?? p.key));
       put(row.parts.name, nameOf(p));
-      put(row.parts.tool, toolOf(p));
+      putTool(row.parts.tool, p);
       put(row.parts.open, open ? t("isOpen") : "");
       put(row.parts.folder, shortPath(p.cwd, state?.home ?? ""));
       put(row.parts.age, new Date(p.at).toLocaleTimeString(t("htmlLang"), { hour: "2-digit", minute: "2-digit" }));
@@ -582,8 +615,10 @@ async function askAuto() {
   return now;
 }
 
+/** One of the line has its account already. The app names there only one that is not the usual one. */
+const toolInLine = (one) => toolOf({ ...one, account: one.account ?? "" });
 /** What one of the line is called: it has no name yet, and nothing tells it from the others but this. */
-const nameInLine = (one) => [one.schedule && t("queue.schedule", one.schedule), toolOf(one), shortPath(one.folder, state?.home ?? "")].filter(Boolean).join(", ");
+const nameInLine = (one) => [one.schedule && t("queue.schedule", one.schedule), toolInLine(one), shortPath(one.folder, state?.home ?? "")].filter(Boolean).join(", ");
 const inLine = (id) => auto.queue.find((one) => one.id === id);
 
 /** Starts one of the line now. Beside the button stands what it waits for, so there is no question. */
@@ -615,7 +650,7 @@ function renderQueue() {
   const { queue } = auto;
   $("queue").hidden = showsPast || !queue.length;
   const act = (run) => (id, event) => { if (isMeant(settleLine, event)) run(id); };
-  drawQueue($("queue"), { auto, most: state?.settings.mostWorking, home: state?.home ?? "", t, span, toolOf, nameInLine, onStart: act(startNow), onRemove: act(takeOut) }, bar.querySelector("[data-new]"));
+  drawQueue($("queue"), { auto, most: state?.settings.mostWorking, home: state?.home ?? "", t, span, toolOf: toolInLine, nameInLine, onStart: act(startNow), onRemove: act(takeOut) }, bar.querySelector("[data-new]"));
   $("in-line").hidden = !queue.length;
   put($("in-line"), queue.length ? t("queue.count", queue.length) : "");
   $("in-line").title = t("queue.open");
@@ -729,7 +764,7 @@ function renderIdle() {
 }
 
 function render() {
-  const guarded = [[settle, "asks"], [settleLine, "queue"], [settlePlans, "schedules"]].map(([place, id]) => [place, id, buttonsAt(id)]);
+  const guarded = [[settle, "asks"], [settleLine, "queue"], [settlePlans, "schedules"], [settleRules, "account-rules"], [settleFull, "side-full"]].map(([place, id]) => [place, id, buttonsAt(id)]);
   document.documentElement.lang = t("htmlLang");
   for (const node of document.querySelectorAll("[data-t]")) put(node, t(node.dataset.t));
 
@@ -794,6 +829,7 @@ function render() {
   // What has happened before this is drawn: the user has come to the list, or the panel has made it narrower. All else is
   // seen at the end.
   moved(settlePlans, JSON.stringify([sectionOpen("automation"), side.isOpen(), side.isWide()]));
+  moved(settleRules, JSON.stringify([sectionOpen("accounts"), side.isOpen(), side.isWide(), state?.rules]));
   for (const known of [sent, read, reading]) for (const id of known.keys()) if (!all.some((s) => askId(s) === id)) known.delete(id);
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
   renderQueue();
@@ -814,12 +850,14 @@ function render() {
   renderTabs();
   renderSubs(open);
   renderSideAccount(viewed);
+  moved(settleFull, renderFull(open));
   $("side-phone").hidden = !open?.terminal || side.isPlain() || !can(open.tool, "phone") || lampOf(open) !== "idle";
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason);
   $("say-text").title = withKeys($("say-text").placeholder, "say");
   renderNew();
   if (state) drawEditor({ state, tools: state.tools, t, accountsOf, accountWords, chosenName, foldersBefore, inFull, scheduleReason, scheduleFailed, keepSchedule });
+  if (state) drawRule(forAccounts());
   renderSettings();
   fitNew();
   // Whatever else has moved them, such as rows of the board that are gone. While this runs nobody can have scrolled.
@@ -829,6 +867,8 @@ function render() {
 let told = null; // the language that the menu bar and the notifications use
 function onState(next) {
   state = next;
+  state.rules ??= [];
+  side.hearFull(state.accounts);
   lang = pickLang(state.settings.lang, navigator.language);
   if (told !== lang) invoke("page_language", { zh: (told = lang) === "zh" });
   remember(sessions());
@@ -844,7 +884,8 @@ const chosenName = (tool) => accountsOf(tool).find((a) => a.chosen)?.name ?? "";
 /** In the bar: every account by its fullest limit, and the fullest first, as many as there is room for. */
 function renderUsage() {
   const used = (state?.accounts ?? []).filter((a) => a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) })).sort((a, b) => b.most - a.most);
-  const name = (a) => toolOf({ tool: a.tool, account: a.name }).replace("Claude Code", "Claude");
+  // There is little room here, so the usual one has no name.
+  const name = (a) => [toolName(a.tool), a.name].filter(Boolean).join(" · ").replace("Claude Code", "Claude");
   $("usage").hidden = !used.length;
   $("usage").title = [t("sections.accounts"), ...used.map((a) => `${name(a)} ${Math.round(a.most)}%`)].join("\n");
   sync($("usage"), used, (a) => a.id, () => createMeter(el("em")), (node, a) => {
@@ -881,11 +922,26 @@ function fitNew(inFrame = false) {
 const sizes = new ResizeObserver(() => fitNew(true));
 sizes.observe(bar);
 
+/** Draws the card of the agent in the panel if its account is full, and answers all that decides what its buttons do. */
+function renderFull(s) {
+  const full = s && !side.current.sub && !side.current.starting ? side.fullOf(s, state.accounts) : null;
+  $("side-full").hidden = !full;
+  if (!full) return "";
+  const { until, next } = full;
+  const other = next !== null; // an empty name is that of the usual one
+  put($("side-full-text"), t("accounts.full", s.account, until ? untilOf(until * 1000, t) : ""));
+  put($("side-full-note"), t("accounts.alone"));
+  $("side-full-note").hidden = !other || s.tool !== "claude";
+  $("side-full-wait").parentElement.hidden = !other;
+  putCut($("side-full-go"), other ? t(canChange(s) ? "accounts.goOn" : "accounts.startWith", next) : "");
+  return JSON.stringify([s.key, next, canChange(s)]);
+}
+
 /** Claude Code can go on with a conversation with another account. The others have no way to. */
 function renderSideAccount(s) {
   const list = accountsOf("claude");
   const select = $("side-account");
-  select.hidden = list.length < 2 || s?.tool !== "claude" || !s.sessionId || Boolean(s.job) || side.current.starting !== null;
+  select.hidden = list.length < 2 || !canChange(s) || side.current.starting !== null;
   if (select.hidden || document.activeElement === select) return;
   sync(select, list, (a) => a.id, (a) => { const o = el("option"); o.value = a.name; return o; }, (o, a) => put(o, t("accounts.with", accountName(a))));
   select.value = s.account ?? "";
@@ -915,7 +971,29 @@ const chooseAccount = (tool, name) => change(async () => {
   await invoke("choose_account", { tool, name });
   return { accounts: state.accounts.map((a) => (a.tool === tool ? { ...a, chosen: a.name === name } : a)) };
 });
-const addAccount = () => openNew(true);
+const addAccount = () => openNew({ account: ANOTHER });
+
+let looking = false; // the tools are being asked, because the user wants to know it now
+async function lookAgain() {
+  if (looking) return;
+  looking = true;
+  render();
+  await invoke("ask_accounts").catch(() => {});
+  looking = false;
+  renderAwake();
+}
+
+/** The app tells of the rules with the board, which comes right after the answer. */
+const keepRule = (rule) => invoke("rule_put", rule);
+const ruleReason = (code) => (code === "noFolder" ? t("launchError.noFolder") : reason(code));
+function ruleFailed(folder, code) {
+  trouble = { key: "settings", text: `${shortPath(folder, state.home)}: ${ruleReason(code)}` };
+  render();
+}
+const removeRule = ({ tool, folder }) => invoke("rule_remove", { tool, folder }).catch((code) => ruleFailed(folder, code));
+
+/** What the section of the accounts and its dialog are drawn from. */
+const forAccounts = () => ({ state, t, span, toolName, accountName, foldersBefore, chooseAccount, addAccount, looking, lookAgain, keepRule, removeRule, ruleReason, ruleFailed, isMeant: () => meant });
 
 function renderSettings() {
   const button = $("open-settings");
@@ -923,7 +1001,7 @@ function renderSettings() {
   // On a Mac the menu of the app says the shortcut. Windows has no such menu.
   button.title = [newer ? t("update.to", newer.version) : "", mac ? "" : withKeys(t("settings"), "settings")].filter(Boolean).join("\n");
   const tools = state?.tools.filter((tool) => tool.id !== SHELL);
-  drawSettings({ state, tools, lang, invoke, t, span, toolName, accountName, set, chooseAccount, addAccount, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle, schedules, starting, isMeant: () => meant, readSchedules, switchSchedule, runSchedule, removeSchedule, editSchedule: (id) => openEditor(scheduleOf(id)) });
+  drawSettings({ ...forAccounts(), tools, lang, invoke, set, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle, schedules, starting, readSchedules, switchSchedule, runSchedule, removeSchedule, editSchedule: (id) => openEditor(scheduleOf(id)) });
 }
 function showSettings(id) {
   openSettings(id);
@@ -938,7 +1016,7 @@ $("settings-done").addEventListener("click", leaveSettings);
 let meant = true; // whether the last click there was aimed at what it has reached
 // What went wrong there is over once the user does something else there. Heard before the button itself is.
 $("settings").addEventListener("click", (event) => {
-  meant = isMeant(settlePlans, event); // what goes now moves the list too, and that is no reason to take no click
+  meant = [settlePlans, settleRules].every((place) => isMeant(place, event)); // what goes now moves the list too, and that is no reason to take no click
   if (trouble?.key !== "settings" || !event.target.closest("button, input")) return;
   trouble = null;
   render();
@@ -972,6 +1050,7 @@ async function update() {
 // ---- a new agent
 let chosen = null;
 let account = ""; // its name, or ANOTHER
+let byHand = false; // the user has said which account, since the dialog opened: no rule for a folder counts then
 const ANOTHER = "+"; // no account can have this name
 let phone = false; // whether the user can go on with it on a phone, where its maker has a way for that
 let held = null; // what the app said of the computer when it would hold this agent, while the user is asked about that
@@ -996,8 +1075,11 @@ const goesOutside = () => $("outside").checked && chosen !== SHELL;
 function renderNew() {
   if (!$("new").open || !state) return;
   put($("new-h"), t(chosen === SHELL ? "newTerminal" : "newAgent"));
-  drawCards($("tools"), "tool", state.tools.filter((tool) => tool.installed).map(({ id }) => [id, toolName(id)]), chosen, (id) => { chosen = id; account = chosenName(chosen); put($("new-error"), ""); renderNew(); });
+  drawCards($("tools"), "tool", state.tools.filter((tool) => tool.installed).map(({ id }) => [id, toolName(id)]), chosen, (id) => { chosen = id; byHand = false; put($("new-error"), ""); renderNew(); });
   const accounts = accountsOf(chosen);
+  const rule = byHand ? null : ruleOf(chosen, $("folder").value.trim(), state.rules);
+  if (!byHand) account = rule?.name ?? chosenName(chosen);
+  putCut($("account-why"), rule ? t("accounts.fromRule", shortPath(rule.folder, state.home)) : "");
   $("account-row").hidden = !can(chosen, "accounts") || !accounts.length;
   drawOptions($("account"), [...accounts.map((a) => [a.name, accountWords(a)]), [ANOTHER, t("accounts.add")]], account);
   $("account-name").hidden = account !== ANOTHER;
@@ -1018,9 +1100,10 @@ function renderNew() {
   for (const id of ["held-why", "held-anyway", "held-wait"]) $(id).hidden = held === null;
   put($("held-why"), held ? heldWords(held) : "");
   $("launch-hint").hidden = held !== null; // the question has its place
-  drawFolders($("folders"), foldersBefore(), state.home, (folder) => { $("folder").value = shortPath(folder, state.home); put($("new-error"), ""); unhold(); });
+  drawFolders($("folders"), foldersBefore(), state.home, (folder) => { $("folder").value = shortPath(folder, state.home); put($("new-error"), ""); held = null; renderNew(); });
   markEdge();
 }
+const ruleOf = createRuleOf(renderNew);
 const markEdge = slides($("new-form"));
 
 let hadKeys = document.body; // what had the keys last behind the dialogs, also when it has gone since, as an answered card has
@@ -1029,17 +1112,22 @@ document.addEventListener("focusin", ({ target }) => { if (!target.closest("dial
  *  but the next key can still be meant for it, or for what comes after it. */
 const atNothing = () => document.activeElement === document.body && hadKeys.offsetWidth > 0 && !hadKeys.disabled;
 
-function openNew(another = false) {
+/** `what`: what it is filled in with, any of { tool, folder, account }. The user can still change all of it. */
+function openNew(what = {}) {
   if (!state || $("new").open) return;
+  const another = what.account === ANOTHER;
   hadKeys = document.activeElement; // what went before this has nothing to do with the new agent
   put($("new-error"), "");
   held = null;
   openings++;
   const usable = (id) => state.tools.some((tool) => tool.id === id && tool.installed);
+  if (usable(what.tool)) chosen = what.tool;
   if (!usable(chosen)) chosen = [localStorage.getItem("tool"), ...state.tools.map((tool) => tool.id)].find(usable) ?? null;
+  if (what.folder) $("folder").value = shortPath(what.folder, state.home);
   $("folder").value ||= shortPath(recent[0] ?? state.groups[0]?.root ?? "", state.home);
   if (another && !can(chosen, "accounts")) chosen = state.tools.find((tool) => tool.accounts && tool.installed)?.id ?? chosen;
-  account = another ? ANOTHER : chosenName(chosen);
+  byHand = another || (what.account !== undefined && chosen === what.tool); // or `renderNew` decides
+  if (byHand) account = what.account;
   $("account-name").value = "";
   phone = state.settings.phoneNew; // each time a new choice: it sends the conversation to the maker's servers
   $("new").showModal();
@@ -1050,7 +1138,8 @@ function openNew(another = false) {
   field.focus({ preventScroll: true });
   field.scrollIntoView({ block: "nearest" });
 }
-$("account").addEventListener("change", () => { account = $("account").value; renderNew(); if (account === ANOTHER) $("account-name").focus(); });
+$("folder").addEventListener("input", renderNew);
+$("account").addEventListener("change", () => { account = $("account").value; byHand = true; renderNew(); if (account === ANOTHER) $("account-name").focus(); });
 $("account-name").addEventListener("input", renderNew);
 $("phone").addEventListener("change", () => { phone = $("phone").checked; renderNew(); });
 $("outside").addEventListener("change", renderNew);
@@ -1110,6 +1199,7 @@ async function start(line = null) {
     const folder = inFull(typed);
     const own = can(chosen, "accounts");
     // From now on it is there, also if the rest fails: the tool asks the user to sign in to it.
+    if (own && !byHand) account = await accountIn(chosen, typed, state.rules, chosenName);
     if (own && account === ANOTHER) account = await invoke("add_account", { tool: chosen, name: $("account-name").value });
     const name = own ? account : null;
     if (goesOutside()) await invoke("launch", { tool: chosen, folder: typed, account: name });

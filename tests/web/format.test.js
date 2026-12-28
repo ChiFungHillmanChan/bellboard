@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { beginning, clock, daysAgo, duration, freshness, lampOf, matches, memory, menuOf, minutesOf, promptHas, recapOf, screenHas, shortPath, timeOfDay, withoutFolder } from "../../web/format.js";
+import { beginning, clock, daysAgo, duration, freshness, lampOf, matches, memory, menuOf, minutesOf, promptHas, recapOf, screenHas, shortPath, timeOf, timeOfDay, untilOf, withoutFolder } from "../../web/format.js";
+import { t as translate } from "../../web/i18n.js";
 
 test("lampOf follows the same rule as the counts in core/src/monitor.rs", () => {
   const l = (status, pid = 1) => lampOf({ status, pid });
@@ -136,6 +137,17 @@ test("a long text is known by how it begins", () => {
   assert.equal(beginning("  go on\n\n with   the tests "), "go on with the tests");
   assert.equal(beginning("字".repeat(120)), "字".repeat(120));
   assert.equal(beginning("👍".repeat(121)), `${"👍".repeat(119)}…`, "no character is cut in two");
+});
+
+test("a time is said with its day, and within a sentence without today", ({ mock }) => {
+  const at = (month, day, hour, minute = 0) => new Date(2027, month, day, hour, minute).getTime();
+  mock.timers.enable({ apis: ["Date"], now: at(0, 6, 23, 30) }); // a Wednesday
+  const [en, zh] = ["en", "zh"].map((lang) => (key, ...args) => translate(lang, key, ...args));
+  const times = [at(0, 6, 23, 59), at(0, 7, 0, 5), at(0, 12, 9), at(0, 13, 9)];
+  assert.deepEqual(times.map((time) => untilOf(time, en)), ["23:59", "tomorrow 00:05", "Tue 09:00", "Jan 13 09:00"], "a week later is not today's name again");
+  assert.deepEqual(times.map((time) => timeOf(time, en)), ["Today 23:59", "Tomorrow 00:05", "Tue 09:00", "Jan 13 09:00"]);
+  assert.deepEqual(times.map((time) => untilOf(time, zh)), ["23:59", "明日 00:05", "星期二 09:00", "1月13日 09:00"]);
+  assert.deepEqual([at(0, 5, 9), at(0, 2, 9)].map((time) => timeOf(time, en)), ["Yesterday 09:00", "Jan 2 09:00"]);
 });
 
 test("days are counted by the calendar, not by 24 hours", () => {

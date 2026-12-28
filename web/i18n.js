@@ -6,6 +6,11 @@ const inOneLine = (names, comma, and) => [names.slice(0, -1).join(comma), names.
 /** The line for new agents is only in the memory of the app, so it is gone when that ends. */
 const lostZh = (waiting) => (waiting ? `輪候中的 ${waiting} 個 agent 不會再開啟。` : "");
 const lostEn = (waiting) => (waiting ? ` ${waiting} agent${s(waiting)} in line will not start.` : "");
+/** Between Chinese and a word or a number in Latin letters there is a space. */
+const afterZh = (text) => (/^[!-~]/.test(text) ? ` ${text}` : text);
+/** Until when an account is at its limit, if that is known. */
+const untilZh = (time) => `已達用量上限${time ? `，直至${afterZh(time)}` : ""}。`;
+const untilEn = (time) => `at its limit${time ? ` until ${time}` : ""}.`;
 
 export const TEXT = {
   zh: {
@@ -35,7 +40,25 @@ export const TEXT = {
       hours: (n) => `${n} 小時`,
       resets: (time) => `${time} 重設`,
       at: (d) => `${d}前的數字`,
-      hint: "登入只在各工具自己的畫面進行。Bellboard 不會讀取或搬動登入資料，也不會自行轉換帳戶。",
+      promise: "Bellboard 不會自行轉換帳戶，也不會觸碰任何登入資料。",
+      isFull: untilZh,
+      tooOld: "未有查詢誰已登入：這需要 Claude Code 2.1.317 或更新的版本。",
+      again: "重新查詢",
+      looking: "正在查詢……",
+      rules: "按資料夾使用帳戶",
+      rulesAbout: "如果多條規則都適用，以最接近的資料夾為準。你在開啟 agent 時親自選擇的帳戶，優先於所有規則。",
+      rule: (account) => `在這個資料夾和它下面的所有資料夾，新 agent 會使用 ${account}。`,
+      addRule: "為資料夾選擇帳戶…",
+      removeRule: (folder, account) => `移走：${folder}，${account}`,
+      ruleH: "為資料夾選擇帳戶",
+      ruleL: "在這個資料夾和它下面的所有資料夾，新 agent 會使用",
+      ruleSave: "儲存",
+      fromRule: (folder) => `根據 ${folder} 的規則`,
+      full: (name, time) => `${name ? `${name} ` : "平時的帳戶"}${untilZh(time)}`,
+      alone: "重設後，Claude Code 會自行繼續。",
+      wait: "等待",
+      goOn: (name) => (name ? `用 ${name} 繼續` : "用平時的帳戶繼續"),
+      startWith: (name) => (name ? `用 ${name} 開新 agent` : "用平時的帳戶開新 agent"),
       add: "加入另一個帳戶…",
       addHint: (folder) => `會建立資料夾 ${folder}，設定、對話和登入都與平時的帳戶分開。開啟後，工具會請你登入。名稱只可用英文字母、數字、- 和 _。`,
     },
@@ -258,7 +281,7 @@ export const TEXT = {
       notify: { name: "通知", hint: "只在你沒有看着這個視窗時發出。" },
       onClose: { name: "關閉視窗後", hint: "Bellboard 繼續執行，這裏的 agent 和 Terminal 便會繼續；結束程式時，它們會一併結束。" },
       updates: { name: "檢查新版本", hint: "開啟時和每日一次，Bellboard 會到 github.com 讀取一個列出最新版本的公開小檔案，不會傳送你的任何資料。" },
-      usage: { name: "向各工具查詢用量", hint: "每五分鐘，以及你登入帳戶期間，Bellboard 會在這部電腦執行「claude auth status」、「codex app-server」和「agy usage」；這些程式可能會向各自的公司（Anthropic、OpenAI、Google）查詢。" },
+      usage: { name: "向各工具查詢用量", hint: "Bellboard 會在這部電腦執行「codex app-server」和「agy usage」（每五分鐘），以及「claude auth status」（每個帳戶最多每 30 分鐘一次）。它會先用「claude --version」查看版本，不會查詢 2.1.317 之前的 Claude Code。加入帳戶、登入帳戶或按「重新查詢」時，會提早查詢。這些程式可能會向各自的公司（Anthropic、OpenAI、Google）查詢。" },
       barUsage: { name: "在選單列顯示用量", hint: "在圖示旁邊顯示各帳戶用得最多的一項限額（最多四個帳戶），只用已有的數字，不會另外查詢。" },
       phoneNew: { name: "每個新 agent 都連接手機", hint: "在這個視窗開啟 Claude Code 或 Antigravity 時，會預先剔選「同時可以用手機操作」，每次都可以取消。已經開啟的 agent 不會改變。" },
     },
@@ -335,7 +358,7 @@ export const TEXT = {
     pastNone: "沒有符合的對話",
     isOpen: "現正開啟",
     goOn: "繼續這個對話",
-    day: { 0: "今日", 1: "昨日", next: "明日", of: ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"] },
+    day: { 0: "今日", 1: "昨日", next: "明日", tomorrow: "明日", of: ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"] },
     dismiss: "關閉",
     waitingFor: (d) => `已等了 ${d}`,
     recap: {
@@ -433,7 +456,25 @@ export const TEXT = {
       hours: (n) => `${n} h`,
       resets: (time) => `resets ${time}`,
       at: (d) => `as of ${d} ago`,
-      hint: "You sign in only on the tool's own screen. Bellboard never reads or moves a sign-in, and never changes accounts by itself.",
+      promise: "Bellboard never changes the account by itself and never touches a sign-in.",
+      isFull: (time) => `At${untilEn(time).slice(2)}`,
+      tooOld: "Not asked who is signed in: that needs Claude Code 2.1.317 or newer.",
+      again: "Look again",
+      looking: "Looking…",
+      rules: "Accounts by folder",
+      rulesAbout: "Where several rules fit, the one of the nearest folder counts. An account that you pick yourself for an agent comes before all of them.",
+      rule: (account) => `In this folder and below, new agents use ${account}.`,
+      addRule: "Choose an account for a folder…",
+      removeRule: (folder, account) => `Remove: ${folder}, ${account}`,
+      ruleH: "An account for a folder",
+      ruleL: "In this folder and below, new agents use",
+      ruleSave: "Save",
+      fromRule: (folder) => `From the rule for ${folder}`,
+      full: (name, time) => `${name || "The usual account"} is ${untilEn(time)}`,
+      alone: "Claude Code goes on by itself after the reset.",
+      wait: "Wait",
+      goOn: (name) => `Go on with ${name || "the usual account"}`,
+      startWith: (name) => `Start a new agent with ${name || "the usual account"}`,
       add: "Add another account…",
       addHint: (folder) => `Makes the folder ${folder}, with settings, conversations and sign-in apart from the usual account. The tool then asks you to sign in. Use letters, digits, - and _ only.`,
     },
@@ -656,7 +697,7 @@ export const TEXT = {
       notify: { name: "Notifications", hint: "They come only while you are not looking at this window." },
       onClose: { name: "When the window closes", hint: "Agents and terminals in here go on while Bellboard keeps running, and end when it quits." },
       updates: { name: "Look for a newer version", hint: "When it starts and once a day, Bellboard reads one small public file on github.com that names the newest version, and sends nothing about you." },
-      usage: { name: "Ask the tools how much is used", hint: "Every five minutes, and while you sign in to an account, Bellboard runs “claude auth status”, “codex app-server” and “agy usage” on this computer; these programs may ask their makers (Anthropic, OpenAI, Google)." },
+      usage: { name: "Ask the tools how much is used", hint: "On this computer Bellboard runs “codex app-server” and “agy usage” every five minutes, and “claude auth status” at most every 30 minutes for each account. It asks “claude --version” first, and leaves a Claude Code older than 2.1.317 alone. It asks sooner when you add an account, sign in, or press Look again. These programs may ask their makers (Anthropic, OpenAI, Google)." },
       barUsage: { name: "Show use in the menu bar", hint: "Puts the fullest limit of each account (at most four) beside the icon, from the numbers that are already here; nothing more is called." },
       phoneNew: { name: "Connect every new agent to the phone", hint: "For Claude Code and Antigravity, when you open them in this window: “Also use it from my phone” starts ticked, and you can clear it each time. Agents that are open stay as they are." },
     },
@@ -733,7 +774,7 @@ export const TEXT = {
     pastNone: "No conversation matches",
     isOpen: "open now",
     goOn: "Continue this conversation",
-    day: { 0: "Today", 1: "Yesterday", next: "Tomorrow", of: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] },
+    day: { 0: "Today", 1: "Yesterday", next: "Tomorrow", tomorrow: "tomorrow", of: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] },
     dismiss: "Dismiss",
     waitingFor: (d) => `waiting for ${d}`,
     recap: {

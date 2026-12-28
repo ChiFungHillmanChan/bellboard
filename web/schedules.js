@@ -1,7 +1,7 @@
 // The dialog in which the user sets up a schedule: what starts, and when. The list of them is in auto.js. Whether it is
 // right is for the app to say (`check` in core/src/schedule.rs). The page only says it beside the field.
-import { $, confirmed, el, put } from "./dom.js";
-import { card, drawCards, drawFolders, drawOptions, slides } from "./form.js";
+import { $, confirmed, el, put, putCut } from "./dom.js";
+import { accountIn, card, createRuleOf, drawCards, drawFolders, drawOptions, slides } from "./form.js";
 import { minutesOf, shortPath, timeOfDay } from "./format.js";
 import { sync } from "./sync.js";
 
@@ -17,7 +17,7 @@ const FIELDS = { badName: "plan-name", badTool: "plan-tools", badFolder: "plan-f
 
 let ctx = null; // as the page was last drawn
 let old = null; // the one that is changed, as it was when the dialog opened, or null for a new one
-let now = {}; // what is chosen: { tool, account, kind, days, phone }. The rest is in its field.
+let now = {}; // what is chosen: { tool, account, byHand, kind, days, phone }. The rest is in its field. `byHand`: the user has picked the account
 let bad = null; // what the app has said of it last: { field, words }
 let openings = 0; // how often the dialog was opened: an answer that comes late may be about another one
 let saving = 0; // which of these the app has been asked to save, and has not answered yet
@@ -38,10 +38,13 @@ function accounts() {
   return had && !list.some(([name]) => name === had) ? [...list, [had, had]] : list;
 }
 const account = () => (can("accounts") ? now.account : null);
+/** Whether the account is still the one that a new agent would get in this folder. One that is saved keeps its own. */
+const follows = () => can("accounts") && !now.byHand && now.tool !== old?.tool;
+const ruleOf = createRuleOf(() => drawEditor(ctx));
 /** Whether it would start something else than what the user has tried. The app has the same rule (`put`). */
 const isOther = () => old !== null && (old.tool !== now.tool || old.folder !== folder() || (old.account ?? "") !== (account() ?? ""));
 /** All that the user can have typed and chosen. */
-const filled = () => JSON.stringify([now, ["name", "folder", "first", "time", "hours"].map((id) => $(`plan-${id}`).value)]);
+const filled = () => JSON.stringify([{ ...now, account: follows() ? null : now.account, byHand: null }, ["name", "folder", "first", "time", "hours"].map((id) => $(`plan-${id}`).value)]);
 
 export function openEditor(schedule = null) {
   if (!ctx?.state || $("plan").open) return;
@@ -50,7 +53,7 @@ export function openEditor(schedule = null) {
   const first = [localStorage.getItem("tool"), ...ctx.tools.map(({ id }) => id)].find((id) => ctx.tools.some((tool) => tool.id === id && tool.full && tool.installed));
   const tool = schedule?.tool ?? first ?? null;
   // For the phone each new one begins without it, whatever the switch for new agents says: nobody may be looking.
-  now = { tool, account: schedule ? schedule.account ?? "" : ctx.chosenName(tool), kind: when?.kind ?? "daily", days: when?.days ?? WORKDAYS, phone: schedule?.phone ?? false };
+  now = { tool, account: schedule ? schedule.account ?? "" : ctx.chosenName(tool), byHand: false, kind: when?.kind ?? "daily", days: when?.days ?? WORKDAYS, phone: schedule?.phone ?? false };
   bad = null;
   openings++;
   $("plan-name").value = schedule?.name ?? "";
@@ -82,7 +85,10 @@ export function drawEditor(next) {
   if (!$("plan").open) return;
   const { t } = ctx;
   put($("plan-h"), t(old ? "plan.edit" : "plan.add"));
-  drawCards($("plan-tools"), "plan-tool", tools().map(({ id, name }) => [id, name]), now.tool, (tool) => change({ tool, account: tool === old?.tool ? old.account ?? "" : ctx.chosenName(tool) }));
+  drawCards($("plan-tools"), "plan-tool", tools().map(({ id, name }) => [id, name]), now.tool, (tool) => change({ tool, account: tool === old?.tool ? old.account ?? "" : ctx.chosenName(tool), byHand: false }));
+  const rule = follows() ? ruleOf(now.tool, $("plan-folder").value.trim(), ctx.state.rules) : null;
+  if (follows()) now.account = rule?.name ?? ctx.chosenName(now.tool);
+  putCut($("plan-account-why"), rule ? t("accounts.fromRule", shortPath(rule.folder, ctx.state.home)) : "");
   const list = accounts();
   $("plan-account-row").hidden = !can("accounts") || !list.length;
   drawOptions($("plan-account"), list, now.account);
@@ -126,7 +132,7 @@ function change(what, ...fields) {
   drawEditor(ctx);
 }
 for (const id of ["plan-name", "plan-folder", "plan-first", "plan-time"]) $(id).addEventListener("input", () => change({}, id));
-$("plan-account").addEventListener("change", () => change({ account: $("plan-account").value }));
+$("plan-account").addEventListener("change", () => change({ account: $("plan-account").value, byHand: true }));
 $("plan-phone").addEventListener("change", () => change({ phone: $("plan-phone").checked }));
 $("plan-cancel").addEventListener("click", ({ detail }) => { if (detail < 2) leave(); }); // a double click says it once
 // On the document, because nothing in the dialog has the focus after a click beside its fields.
@@ -165,10 +171,12 @@ async function save() {
   const [mine, says] = [openings, when()];
   const same = !isOther() && old ? old.account : account(); // as it was written down, also if that says nothing
   const schedule = { id: old?.id ?? 0, name: $("plan-name").value.trim(), tool: now.tool ?? "", folder: folder(), account: same, first: $("plan-first").value, phone: now.phone && can("phone"), when: says, on: Boolean(old?.on) && !isOther() };
+  const given = follows() ? accountIn(schedule.tool, $("plan-folder").value.trim(), ctx.state.rules, ctx.chosenName) : schedule.account;
   saving = mine;
   leaves = false;
   drawEditor(ctx);
-  const code = await ctx.keepSchedule(schedule).then(() => null, String);
+  const keep = async () => ctx.keepSchedule({ ...schedule, account: await given });
+  const code = await keep().then(() => null, String);
   if (saving === mine) saving = 0;
   if (mine !== openings || !$("plan").open) {
     // Whoever has not waited for the answer hears all the same that nothing was saved.

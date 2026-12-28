@@ -321,10 +321,11 @@ export async function look(id, read = () => {}) {
   }
 }
 
-/** A terminal that the page did not ask for: the app has opened it, or it was there before the page. */
+/** A terminal that the page did not ask for: the app has opened it, or it was there before the page. Only the board says
+ *  with which account. */
 export function adopt({ id, cols, rows, ...about }) {
   if (terminals.has(id)) return;
-  const entry = create(about);
+  const entry = create({ account: null, ...about });
   entry.box.hidden = true;
   entry.term.resize(cols, rows);
   add(id, entry);

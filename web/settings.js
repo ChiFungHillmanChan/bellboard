@@ -1,6 +1,6 @@
 // The Settings view: the list of sections, and the one that is chosen. It covers the board, and is
 // drawn where the board is drawn, so it stands still while nobody looks.
-import { $, button, createMeter, el, put, putMeter } from "./dom.js";
+import { $, button, el, put } from "./dom.js";
 import { clock, freshness, shortPath } from "./format.js";
 import { keysOf } from "./keys.js";
 import { sync } from "./sync.js";
@@ -289,64 +289,3 @@ addSection({
     cost.update({ label: t("about.cost"), hint: t("cost", beat.rssMb, beat.cpuPct.toFixed(1), beat.ms.toFixed(1)) });
   },
 });
-
-// ---- the accounts of the tools, and which one new agents use
-addSection({
-  id: "accounts",
-  title: "sections.accounts",
-  draw(root, ctx) {
-    const { state, t, toolName } = ctx;
-    const [about, tools, add, promise] = parts(root, () => {
-      const add = button("btn", () => ctx.addAccount());
-      add.id = "account-add";
-      return [el("p", "small"), el("div"), el("div", "", add), el("p", "small")];
-    });
-    const of = (tool) => state.accounts.filter((a) => a.tool === tool);
-    const used = [...new Set(state.accounts.map((a) => a.tool))];
-    put(about, used.some((tool) => of(tool).length > 1) ? t("accounts.pick") : used.length ? "" : t("accounts.empty"));
-    about.hidden = !about.textContent;
-    add.hidden = promise.hidden = !used.length;
-    put(add.firstChild, t("accounts.add"));
-    put(promise, t("accounts.hint"));
-    sync(tools, used, (tool) => tool, () => el("section", "project", el("h3"), el("div", "rows")), (node, tool) => {
-      put(node.firstChild, toolName(tool));
-      node.lastChild.setAttribute("role", "group");
-      node.lastChild.setAttribute("aria-label", toolName(tool));
-      sync(node.lastChild, of(tool), (a) => a.id, createAccount, (one, a) => updateAccount(one, a, of(tool).length > 1, ctx));
-    });
-  },
-});
-
-function createAccount({ tool, name }) {
-  const pick = el("input");
-  Object.assign(pick, { type: "radio", name: `account-${tool}` });
-  pick.addEventListener("change", () => ctx.chooseAccount(tool, name));
-  const p = { pick, name: el("b"), plan: el("span", "tag"), use: el("span", "use"), email: el("p", "small"), limits: el("div", "account-limits"), at: el("p", "small") };
-  const node = el("div", "account", el("label", "line", pick, p.name, p.plan, p.use), p.email, p.limits, p.at);
-  node.parts = p;
-  return node;
-}
-
-function updateAccount(node, a, several, { state, t, span, accountName }) {
-  const p = node.parts;
-  p.pick.hidden = !several;
-  p.pick.checked = a.chosen;
-  node.classList.toggle("chosen", several && a.chosen);
-  put(p.name, accountName(a));
-  put(p.plan, a.plan);
-  p.plan.hidden = !a.plan;
-  put(p.use, several ? t(a.chosen ? "accounts.used" : "accounts.use") : "");
-  put(p.email, a.email);
-  p.email.hidden = !a.email;
-  sync(p.limits, a.limits, (l) => `${l.models ?? ""}:${l.minutes}`, () => el("div", "line", el("span", "small"), createMeter(), el("span", "resets")), (line, l) => {
-    const [name, meter, resets] = line.children;
-    const length = l.minutes % 1440 ? t("accounts.hours", l.minutes / 60) : t("dur.d", l.minutes / 1440);
-    put(name, [l.models, length].filter(Boolean).join(" · "));
-    putMeter(meter, l.percent);
-    const at = new Date(l.resetsAt * 1000);
-    const soon = at - Date.now() < 20 * 3_600_000;
-    put(resets, l.resetsAt ? t("accounts.resets", at.toLocaleString(t("htmlLang"), { ...(soon ? {} : { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit", hourCycle: "h23" })) : "");
-  });
-  const unknown = a.tool === "claude" ? "accounts.noneClaude" : state.settings.usage ? "accounts.none" : "accounts.off";
-  put(p.at, a.signedIn === false ? t("accounts.signedOut") : a.limits.length ? t("accounts.at", span(Date.now() - a.at)) : t(unknown));
-}

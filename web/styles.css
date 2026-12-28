@@ -87,6 +87,9 @@ select {
 .usage .meter[data-level="high"] span { color: var(--orange-text); }
 .usage .meter[data-level="full"] span { color: var(--red-text); }
 #account-hint:not(:empty) { margin-top: 6px; }
+/* Beside the menu, so that nothing under it moves while somebody types a folder there. */
+.why { flex: 1 1 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.why:empty { display: none; }
 
 /* ---- meters ---- */
 .meter { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--second); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -178,6 +181,11 @@ button.name { font-family: var(--ui); font-size: 14px; color: var(--text); paddi
 .tag { border-radius: 6px; padding: 1px 7px; font-size: 11.5px; font-weight: 500; background: var(--well); color: var(--second); white-space: nowrap; }
 .state { min-width: 4.2em; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; font-weight: 500; white-space: nowrap; color: var(--second); }
 .tag { flex: none; }
+/* The tool and the account. Beside a terminal there may be no room for both: the account is what differs. */
+.two { flex: 0 2 auto; min-width: 0; display: flex; }
+.two > * { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.two > :first-child { flex: 0 1000 auto; min-width: 2.4em; }
+.two > :last-child { min-width: 0; }
 .age, .ago { color: var(--second); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .age { margin-left: auto; }
 .doing { flex: 1; min-width: 0; font: 12px/1.65 var(--code); color: var(--second); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text; }
@@ -258,7 +266,7 @@ button.choice:hover { border-color: var(--accent); }
 .settings-head, #settings-body { scrollbar-gutter: stable; margin: 0 -8px; padding: 0 8px; }
 .settings-head { overflow: hidden; margin-block: -5px; padding-block: 5px; }
 #settings-body { overflow: hidden auto; padding-bottom: 28px; }
-#settings-h:focus, #idle-list h3:focus { outline: none; } /* only so that the keyboard goes on from here */
+#settings-h:focus, :is(#idle-list, #account-rules) h3:focus { outline: none; } /* only so that the keyboard goes on from here */
 #settings-nav { display: flex; flex-direction: column; gap: 2px; }
 #settings-nav button { font: 400 13px/1.35 var(--ui); color: var(--text); text-align: left; padding: 7px 12px; border: 1px solid transparent; border-radius: 10px; background: transparent; }
 #settings-nav button:hover { background: var(--well); }
@@ -286,8 +294,8 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 /* The switch of a schedule stands above its buttons, with what has to be done before it can be used. */
 .plan { display: grid; justify-items: end; gap: 10px; }
 .plan .line { align-items: center; }
-#schedules .wrong { color: var(--orange-text); }
-#schedules > .add { margin: 10px 0 0; }
+.section .wrong { color: var(--orange-text); }
+:is(#schedules, #account-rules) > .add { margin: 10px 0 0; }
 #schedules > .small:last-child { margin-top: 10px; }
 :is(#idle-list, #queue) .pref .small, #schedules .pref p { word-break: keep-all; } /* also "分鐘" is on one line: Chinese has no spaces to hold together */
 /* What the app did by itself: when, and in words. */
@@ -370,6 +378,7 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 .side-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .side-title h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
 .side-title .lamp { margin: 0; }
+.side-title .tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .side-title .state { margin-right: auto; }
 .side-title .btn { flex: none; height: 27px; }
 #side-wide svg { display: block; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
@@ -419,6 +428,22 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 .term .xterm .xterm-viewport { background: none; overflow: hidden; }
 /* Programs can switch the blinking on, and then it never stops. */
 .term .xterm-cursor { animation: none !important; }
+
+/* ---- the account of this agent is full ---- */
+.full { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 10px 18px; padding: 9px 14px; border: 1px solid var(--orange); border-radius: 12px; background: var(--card); }
+.full > :first-child { flex: 1 1 250px; min-width: 0; overflow-wrap: anywhere; }
+.full p { font-size: 13px; }
+.full .small { font-size: 12px; }
+.full .pair { min-width: 0; max-width: 100%; }
+#side-full-go { overflow: hidden; text-overflow: ellipsis; }
+/* In a low window the terminal needs the room more: the buttons stay beside the words, and the words are one text. */
+@media (max-height: 560px) {
+  .full { gap: 4px 12px; margin: 6px 18px; padding: 4px 12px; }
+  .full > :first-child { flex-basis: 190px; line-height: 17px; }
+  .full p { display: inline; font-size: 12px; }
+  #side-full-text::after { content: " "; }
+  #side-full-go { max-width: 220px; }
+}
 
 /* ---- the message box ---- */
 :is(.grow, #first-row, .field) textarea {

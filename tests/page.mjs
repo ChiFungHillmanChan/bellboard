@@ -95,7 +95,7 @@ replies.schedules = async () => [];
 const beat = () => on.beat({ payload: { at: Date.now(), ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1, ...look } });
 const push = (...list) => {
   beat();
-  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [...Object.keys(names).map(tool), { ...tool("shell"), name: "shell", installed: true }], accounts: window.madeAccounts ?? [], events: window.events ?? [], source: "files", lastError: null } });
+  on.state({ payload: { home: "/h", folder: "/h/.claude", groups: [{ root: "/w/shop", project: "shop", sessions: list.map(S) }], counts: { working: 0, waiting: 0, idle: 0, open: 0, stalled: 0, ...window.counted }, settings, tools: [...Object.keys(names).map(tool), { ...tool("shell"), name: "shell", installed: true }], accounts: window.madeAccounts ?? [], rules: window.madeRules ?? [], events: window.events ?? [], source: "files", lastError: null } });
 };
 const asks = (id, tool, text, shown = text) => ({ status: "waiting", ask: { id, kind: "permission", tool, text, shown, questions: [], simple: true } });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -917,7 +917,7 @@ try {
     assert.deepEqual(rows.map(([, on]) => on ?? "always"), ["true", "true", ...(mac ? ["false"] : []), "always", ...(mac ? ["always"] : []), "always", "always"]);
     for (const [label, on, name] of rows) assert.equal(label, on ? name : null, "a switch has the name of its row");
     assert.match(rows[0][3], /github\.com/);
-    for (const word of ["“claude auth status”", "“codex app-server”", "“agy usage”", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][3].includes(word), word);
+    for (const word of ["“claude auth status”", "“claude --version”", "“codex app-server”", "“agy usage”", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][3].includes(word), word);
     assert.match(rows.at(mac ? -4 : -3)[3], /30 seconds.*“claude agents --json”.*no switch/);
     if (mac) assert.match(rows.at(-3)[3], /shell.*no switch/);
     assert.deepEqual([rows.at(-2)[2], /starts it by itself.*your own choice.*no switch/.test(rows.at(-2)[3])], ["Start agents that wait in line", true]);
@@ -925,11 +925,11 @@ try {
     await click("#settings-body [role=switch]");
     assert.deepEqual(await called("set_settings"), [{ patch: { updates: false } }]);
     assert.equal(await run(`return $$("#settings-body [role=switch]")[0].getAttribute("aria-checked")`), "false");
-    // A command is one thing to read, so it stays on one line.
+    // A command is one thing to read, so it stays on one line. So does the name of a button, which Chinese puts in the same marks.
     for (const lang of ["zh", "en"]) for (let width = 560; width < 1300; width += 45) {
       await resize(width);
       const lines = await run(`settings.lang = "${lang}"; push(); await wait(20); return $$("#settings-body .command").map((n) => n.getClientRects().length)`);
-      assert.deepEqual(lines, [1, 1, 1, 1], `${lang}, ${width}`);
+      assert.deepEqual(lines, Array(lang === "zh" ? 6 : 5).fill(1), `${lang}, ${width}`);
     }
     await send("Emulation.clearDeviceMetricsOverride");
   });
@@ -3193,6 +3193,317 @@ try {
     await until(async () => assert.equal(await run(`return $$(".term").findIndex((n) => n.checkVisibility())`), 2));
     await run(`choose("work")`);
     assert.deepEqual([await run(`return $$("dialog[open]").length`), (await called("open_here")).length], [0, 1]);
+  });
+
+  await scene("every agent says with which account it runs, where its tool has more than one", async () => {
+    const said = () => run(`return [$$(".row .tag:not(.kind)").map((n) => n.textContent), $$("#side-tool")[0].checkVisibility() ? $$("#side-tool")[0].textContent : null]`);
+    const team = `{ id: "A" }, { id: "B", account: "work", key: "claude@work:B" }, { id: "C", tool: "codex", key: "codex:C" }`;
+    await run(`${accounts} push(${team})`);
+    await shows(said, [["Claude Code · usual account", "Claude Code · work", "Codex"], null], "of Codex there is only one");
+    for (const [i, name] of [[0, "Claude Code · usual account"], [1, "Claude Code · work"], [2, "Codex"]]) {
+      await run(`$$(".row .name")[${i}].click()`);
+      await shows(async () => (await said())[1], name);
+    }
+    await run(`settings.lang = "zh"; push(${team})`);
+    await shows(async () => (await said())[0], ["Claude Code · 平時的帳戶", "Claude Code · work", "Codex"]);
+    await run(`settings.lang = "en"; madeAccounts.splice(1, 1); push({ id: "A" })`);
+    await shows(async () => (await said())[0], ["Claude Code"], "with one there is nothing to tell apart");
+    // One in the line has the account that its row says. A schedule without a name gets one only when it runs.
+    await run(`${accounts} push(); on.auto({ payload: { idle: [], queue: [null, "work"].map((account, i) => ({ id: i + 1, tool: "claude", folder: "/w/shop", account, since: Date.now(), why: "most", schedule: null, phone: false })), load: null, held: "most", working: 0 } })`);
+    await shows(() => run(`return $$("#queue .pref").map((n) => n.querySelector(".tag").textContent)`), ["Claude Code · usual account", "Claude Code · work"]);
+  });
+
+  /** `at(days, hour)`: that day at that hour, in seconds, as the app gives such a time. `isFull(i, until, next)`: that account
+   *  is at its limit. `rule(folder, name, tool)`: one that the app has. */
+  const limits = `${accounts} window.at = (days, hour, minute = 0) => { const day = new Date(); day.setDate(day.getDate() + days); return day.setHours(hour, minute, 0, 0) / 1000; };
+    window.isFull = (i, until, next) => Object.assign(madeAccounts[i], { full: true, until, next, limits: [{ ...limit(300, 100), resetsAt: until }] });
+    window.isFree = (i) => Object.assign(madeAccounts[i], { full: false, until: null, next: null });
+    window.rule = (folder, name, tool = "claude") => ({ tool, folder, name });
+    window.madeRules = [];`;
+  const inAccounts = `on["settings-asked"]({ payload: "accounts" })`;
+
+  await scene("an account says its plan, its limits and when they start again, and what is wrong with it", async () => {
+    await run(`${limits} madeAccounts[0].signedIn = false; madeAccounts[0].limits = []; isFull(1, at(0, 23, 59), null); Object.assign(madeAccounts[2], { plan: "plus", limits: [{ ...limit(10080, 14), resetsAt: at(1, 9) }] }); push(); ${inAccounts}`);
+    const seen = () => run(`return $$(".account").map((n) => [n.querySelector("b").textContent, n.querySelector(".tag").textContent, ...[...n.querySelectorAll(".account-limits .resets, :scope > .small")].filter((p) => p.checkVisibility()).map((p) => p.textContent.replace(/as of .+/, "as of then"))])`);
+    await shows(seen, [
+      ["usual account", "max", "Not signed in. Open an agent with it, and the tool asks you to sign in."],
+      ["work", "max", "<b>me@example.com</b>", "resets 23:59", "At its limit until 23:59.", "as of then"],
+      ["usual account", "plus", "resets tomorrow 09:00", "as of then"],
+    ]);
+    // A Claude Code that is too old is never asked who is signed in. What its agents say of the limits is there all the same.
+    await run(`Object.assign(madeAccounts[0], { signedIn: undefined, plan: "", tooOld: true }); isFull(1, null, null); push()`);
+    const old = "Not asked who is signed in: that needs Claude Code 2.1.317 or newer.";
+    await shows(async () => (await seen()).slice(0, 2), [["usual account", "", "Not known yet. It shows after the first answer of a Claude Code that is opened here.", old], ["work", "max", "<b>me@example.com</b>", "", "At its limit.", "as of then"]]);
+    await run(`madeAccounts[0].limits = [limit(300, 10)]; settings.lang = "zh"; push()`);
+    await shows(async () => (await seen())[0].at(-1), "未有查詢誰已登入：這需要 Claude Code 2.1.317 或更新的版本。");
+    await run(`settings.lang = "en"; push()`);
+
+    // The promise, and with it the first account, without scrolling in the smallest window.
+    const promise = "Bellboard never changes the account by itself and never touches a sign-in.";
+    await resize(560, 420);
+    await run(`madeRules = [rule("/h/projects/shop", "work")]; push(); $$("#settings-body")[0].scrollTop = 0`);
+    await until(async () => assert.deepEqual(await run(`const box = $$("#settings-body")[0].getBoundingClientRect(), inside = (n) => { const r = n.getBoundingClientRect(); return r.top >= box.top && r.bottom <= box.bottom; };
+      return [$$("#settings-body p").filter((n) => n.textContent === ${JSON.stringify(promise)}).map(inside), inside($$(".account")[0])]`), [[true], true]));
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("Look again asks every account now, once, and says so until that is done", async () => {
+    await run(`${limits} push(); ${inAccounts}; replies.ask_accounts = () => new Promise((done) => { window.answered = done; })`);
+    const word = () => run(`const node = $$("#accounts-again")[0]; return node.checkVisibility() ? [node.textContent, node.getAttribute("aria-disabled")] : null`);
+    await shows(word, ["Look again", "false"]);
+    await click("#accounts-again", 2);
+    await shows(word, ["Looking…", "true"]);
+    await run(`$$("#accounts-again")[0].click(); push()`);
+    assert.equal((await called("ask_accounts")).length, 1);
+    await run(`answered()`);
+    await shows(word, ["Look again", "false"]);
+    await run(`settings.usage = false; push()`);
+    await shows(word, null, "nothing is asked then, and that is what the user has chosen");
+  });
+
+  await scene("a folder gets an account of its own in Settings, and gives it back", async () => {
+    const part = () => run(`const node = $$("#account-rules")[0]; return node?.checkVisibility() ? $$("#account-rules .pref").map((n) => [n.querySelector("b").textContent, n.querySelector(".small").textContent]) : null`);
+    await run(`${limits} madeAccounts.splice(1, 1); push({ id: "A" }); ${inAccounts}`);
+    await shows(() => run(`return $$(".account").length`), 2);
+    assert.equal(await part(), null, "with one account of each tool there is nothing to choose");
+    const x = "<img src=x onerror=window.hacked=1>";
+    await run(`${limits} madeAccounts[1].name = "${x}"; push({ id: "A" })`);
+    await shows(part, []);
+    await click("#rule-add");
+    const dialog = () => run(`return [$$("#rule")[0].open, $$("#rule-account option").map((o) => o.textContent), $$("#rule-account")[0].selectedOptions[0]?.textContent, $$("#rule-folder")[0].value, document.activeElement.id, $$("#rule-error")[0].textContent]`);
+    const both = ["Claude Code · usual account", `Claude Code · ${x}`];
+    await shows(dialog, [true, both, both[1], "", "rule-folder", ""], "of Codex there is only one, and a rule for the account that is used anyway changes little");
+    // The folder is chosen as in the dialog for a new agent, and the app decides whether it is there.
+    await run(`replies.rule_put = async () => { throw "noFolder"; }; $$("#rule-folders button")[0].click(); $$("#rule-save")[0].click()`);
+    await shows(dialog, [true, both, both[1], "/w/shop", "rule-folder", "This folder was not found. Type the full path, for example ~/projects/shop."]);
+    await run(`replies.rule_put = async ({ tool, folder, name }) => { madeRules = [rule("/h/projects/" + "a-long-name/".repeat(9) + "shop", name, tool), rule("/w/${x}", "")]; push({ id: "A" }); }; const f = $$("#rule-folder")[0]; f.value = "~/projects"; f.dispatchEvent(new Event("input", { bubbles: true }))`);
+    await shows(async () => (await dialog()).at(-1), "", "it goes once something is changed there");
+    await run(`$$("#rule-save")[0].click()`);
+    await until(async () => assert.equal(await run(`return $$("#rule")[0].open`), false));
+    assert.deepEqual((await called("rule_put")).at(-1), { tool: "claude", folder: "~/projects", name: x });
+    const says = (name) => `In this folder and below, new agents use Claude Code · ${name}.`;
+    await shows(part, [[`~/projects/${"a-long-name/".repeat(9)}shop`, says(x)], [`/w/${x}`, says("usual account")]]);
+    assert.deepEqual(await run(`return [$$("#settings img").length, window.hacked ?? 0]`), [0, 0]);
+
+    // Taken away with the keyboard, one after the other. The focus stays in the list.
+    await run(`replies.rule_remove = async ({ folder }) => { madeRules = madeRules.filter((one) => one.folder !== folder); push({ id: "A" }); }; $$("#account-rules .pref button")[0].focus(); $$("#account-rules .pref button")[0].click()`);
+    await shows(async () => (await part()).length, 1);
+    assert.deepEqual([await run(`return document.activeElement === $$("#account-rules .pref button")[0]`), (await called("rule_remove")).map(({ tool, folder }) => [tool, folder.endsWith("/shop")])], [true, [["claude", true]]]);
+    // A click right after the list has moved was aimed at the rule that stood there before.
+    await run(`madeRules = [rule("/w/new", "", "claude"), ...madeRules]; calls.length = 0; push({ id: "A" }); $$("#account-rules .pref button")[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }))`);
+    assert.deepEqual(await called("rule_remove"), []);
+    await run(`replies.rule_remove = async () => { throw "failed"; }; ${calm}`);
+    await click("#account-rules .pref button");
+    await shows(() => run(`return $$("#notice")[0].checkVisibility() && $$("#notice")[0].textContent`), "/w/new: That did not work. Please try again.");
+    // A rule stays in the list while its tool has only this account: it can still be taken away.
+    await run(`madeAccounts.splice(1, 1); push({ id: "A" })`);
+    await shows(async () => [(await part()).length, await run(`return $$("#rule-add")[0].checkVisibility()`)], [2, false]);
+  });
+
+  /** What the app says of a folder: the rules here are for /h/shop and all below it. `~` and `..` are for the app to read. */
+  const ruled = `${limits} window.under = ["~/shop", "~/shop/web", "~/x/../shop", "/h/shop"]; madeRules = [rule("/h/shop", "work")];
+    replies.rule_for = async ({ tool, folder }) => (tool === "claude" && under.includes(folder) ? madeRules[0] : null);`;
+
+  await scene("a new agent gets the account of its folder, and the dialog says so before the click", async () => {
+    await run(`${ruled} push({ id: "A" }, { id: "B", cwd: "/w/shop" }); $$("[data-new]")[0].click()`);
+    const seen = () => run(`const why = $$("#account-why")[0]; return [$$("#account")[0].value, why.checkVisibility() ? why.textContent : ""]`);
+    const type = (folder) => run(`const f = $$("#folder")[0]; f.value = "${folder}"; f.dispatchEvent(new Event("input", { bubbles: true }))`);
+    const from = "From the rule for ~/shop";
+    for (const [folder, account, why] of [["/w/shop", "", ""], ["~/shop/web", "work", from], ["~/shopping", "", ""], ["~/x/../shop", "work", from]]) {
+      const before = await run(`return $$("#folder")[0].getBoundingClientRect().top`);
+      await type(folder);
+      await shows(seen, [account, why], folder);
+      assert.equal(await run(`return $$("#folder")[0].getBoundingClientRect().top`), before, "nothing moves under who types or clicks there");
+    }
+    // One question for each folder that stood there, and none while nothing changes.
+    const asked = (await called("rule_for")).length;
+    await run(`push({ id: "A" }); push({ id: "A" }); await framed()`);
+    assert.equal((await called("rule_for")).length, asked);
+    // While the app has not answered there is no second question. The last folder is asked for, and none between.
+    await run(`calls.length = 0; const answer = replies.rule_for; replies.rule_for = (what) => new Promise((done) => { window.tell = () => { replies.rule_for = answer; done(answer(what)); }; })`);
+    for (const folder of ["~", "~/s", "~/sh", "~/shop"]) await type(folder);
+    assert.deepEqual(await called("rule_for"), [{ tool: "claude", folder: "~" }]);
+    await run(`tell()`);
+    await shows(seen, ["work", from]);
+    assert.deepEqual((await called("rule_for")).map(({ folder }) => folder), ["~", "~/shop"]);
+    // Codex has no rule, so nobody is asked.
+    await run(`calls.length = 0; $$("#tools input")[1].click()`);
+    await shows(seen, ["", ""]);
+    assert.deepEqual(await called("rule_for"), []);
+    await run(`$$("#tools input")[0].click()`);
+    await shows(seen, ["work", from]);
+    // What the user picks by hand stays, whatever folder comes then. In the next dialog the rule counts again.
+    await run(`const a = $$("#account")[0]; a.value = ""; a.dispatchEvent(new Event("change", { bubbles: true }))`);
+    await type("~/shop/web");
+    await shows(seen, ["", ""]);
+    await run(`await start()`);
+    assert.deepEqual((await called("open_here")).at(-1).what.new, { tool: "claude", folder: "~/shop/web", account: "", phone: false, first: null });
+    await run(`$$("[data-new]")[0].click()`);
+    await shows(seen, ["work", from]);
+    // Enter comes before the app has said what the folder is under: the agent gets what the rule says all the same.
+    await run(`await framed(); const f = $$("#folder")[0]; f.value = "~/shop"; await start()`);
+    assert.deepEqual((await called("open_here")).at(-1).what.new.account, "work");
+    await run(`$$("[data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"; await start()`);
+    assert.deepEqual((await called("open_here")).at(-1).what.new.account, "", "and outside of it the chosen one");
+    // In Chinese, and with a folder that has no room: it is cut, and in full under the pointer.
+    await run(`settings.lang = "zh"; madeRules = [rule("/h/shop/" + "a-long-name/".repeat(9), "work")]; push({ id: "A" }); $$("[data-new]")[0].click()`);
+    await type("~/shop");
+    await shows(() => run(`const why = $$("#account-why")[0]; return [why.textContent.startsWith("根據 ~/shop/a-long-name/"), why.title === why.textContent, why.scrollWidth > why.clientWidth, why.getClientRects().length]`), [true, true, true, 1]);
+  });
+
+  await scene("a new schedule gets the account of its folder, and one that is saved keeps its own", async () => {
+    await run(`${ruled} ${planned} push({ id: "A" }); ${automation}; await till(() => $$("#schedule-add")[0]?.checkVisibility()); $$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    const seen = () => run(`const why = $$("#plan-account-why")[0]; return [$$("#plan-account")[0].value, why.checkVisibility() ? why.textContent : ""]`);
+    const from = "From the rule for ~/shop";
+    await fill({ folder: "~/shop/web" });
+    await shows(seen, ["work", from]);
+    await fill({ folder: "/w/shop" });
+    await shows(seen, ["", ""]);
+    // That is nothing which the user has chosen: without a name there is nothing to lose but the folder.
+    await run(`const f = $$("#plan-folder")[0]; f.value = "~/shop"; $$("#plan-name")[0].value = "nightly"; $$("#plan-first")[0].value = "go on"`);
+    await saves(); // before the page has heard of the folder
+    await editorGone();
+    assert.deepEqual((await saved()).at(-1).account, "work");
+    // It is saved with that one, and keeps it in any folder and whatever the rules say then.
+    await run(`madeRules = [rule("/h/shop", "")]; push({ id: "A" }); press("nightly", "Edit")`);
+    await editorOpen("Edit schedule");
+    await shows(seen, ["work", ""]);
+    await fill({ folder: "/w/shop" });
+    await shows(seen, ["work", ""]);
+    await saves();
+    await editorGone();
+    assert.deepEqual((await saved()).at(-1).account, "work");
+    // Picked by hand, it stays too.
+    await run(`madeRules = [rule("/h/shop", "work")]; push({ id: "A" }); $$("#schedule-add")[0].click()`);
+    await editorOpen("New schedule");
+    await fill({ folder: "~/shop" });
+    await shows(seen, ["work", from]);
+    await run(`const a = $$("#plan-account")[0]; a.value = ""; a.dispatchEvent(new Event("change", { bubbles: true }))`);
+    await fill({ name: "by hand", first: "go on", folder: "~/shop/web" });
+    await shows(seen, ["", ""]);
+    await saves();
+    await editorGone();
+    assert.deepEqual((await saved()).at(-1).account, "");
+  });
+
+  /** The card of the agent in the panel: its sentence, the one under that, and its buttons. */
+  const fullCard = () => run(`const node = $$("#side-full")[0]; return node.checkVisibility() ? [...node.querySelectorAll("p, button")].filter((n) => n.checkVisibility()).map((n) => n.textContent) : null`);
+  const goesOnAlone = "Claude Code goes on by itself after the reset.";
+
+  await scene("an agent whose account is full has a card with equal choices, and nothing happens without a click", async () => {
+    await run(`${limits} isFull(0, at(0, 23, 59), "work"); window.board = () => push({ id: "A", terminal: 1 }, { id: "B" }, { id: "W", account: "work", key: "claude@work:W" }); openedByApp(1); board(); $$(".row .name")[0].click()`);
+    const usual = "The usual account is at its limit until 23:59.";
+    await shows(fullCard, [usual, goesOnAlone, "Wait", "Go on with work"]);
+    assert.equal(await run(`const looks = $$("#side-full button").map((n) => { const { backgroundColor, color, borderColor, fontWeight } = getComputedStyle(n); return [backgroundColor, color, borderColor, fontWeight].join(); }); return looks[0] === looks[1] && !$$("#side-full").some((n) => n.contains(document.activeElement))`), true, "none of them is the one to press");
+    await run(`window.kept = $$("#side-full button"); for (let i = 0; i < 3; i++) board(); await framed()`);
+    assert.deepEqual([await run(`return $$("#side-full button").every((n, i) => n === kept[i])`), await run(`return calls.filter(([c]) => c === "open_here").length`)], [true, 0], "the same buttons, and nothing by itself");
+    // The other days of the reset, and one that nobody knows.
+    const [day, date] = await run(`return [["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(at(3, 9) * 1000).getDay()], new Date(at(9, 9) * 1000).toLocaleDateString("en", { month: "short", day: "numeric" })]`);
+    for (const [until, words] of [["at(1, 9)", " until tomorrow 09:00"], ["at(3, 9, 5)", ` until ${day} 09:05`], ["at(9, 9)", ` until ${date} 09:00`], ["null", ""]]) {
+      await run(`isFull(0, ${until}, "work"); board()`);
+      await shows(async () => (await fullCard())[0], `The usual account is at its limit${words}.`);
+    }
+    await run(`isFull(0, at(0, 23, 59), "work"); settings.lang = "zh"; board()`);
+    await shows(fullCard, ["平時的帳戶已達用量上限，直至 23:59。", "重設後，Claude Code 會自行繼續。", "等待", "用 work 繼續"]);
+    await run(`settings.lang = "en"; board()`);
+
+    // One of another account that has room has none.
+    await run(`$$(".row .name")[2].click()`);
+    await shows(() => run(`return $$("#side-name")[0].textContent`), "W");
+    assert.equal(await fullCard(), null);
+    await run(`$$(".row .name")[0].click()`);
+    await shows(fullCard, [usual, goesOnAlone, "Wait", "Go on with work"]);
+
+    // Go on: the question that there is for this, and only a yes does it.
+    await run(calm);
+    await click("#side-full-go");
+    const [text] = await question('Continue "A" with "work"?');
+    assert.match(text, /gets the whole conversation/);
+    await decide(false);
+    assert.deepEqual([await called("open_here"), (await fullCard()).length], [[], 4]);
+    await run(calm);
+    await click("#side-full-go");
+    await question('Continue "A" with "work"?');
+    await decide(true);
+    await shows(async () => (await called("open_here")).map(({ what }) => what), [{ continue: { key: "claude:A", account: "work" } }]);
+    await run(`push({ id: "A", key: "claude@work:A", account: "work", terminal: 1 }, { id: "B" })`);
+    await shows(fullCard, null, "it goes on with one that has room");
+  });
+
+  await scene("Wait takes the card away from this agent until its account is free or is full anew", async () => {
+    await run(`${limits} isFull(0, at(0, 23, 50), "work"); window.board = () => push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }); openedByApp(1); openedByApp(2); board(); $$(".row .name")[0].click()`);
+    const there = async () => (await fullCard())?.length ?? 0;
+    const waits = async () => { await run(calm); await click("#side-full-wait"); await shows(there, 0); await terminalHasKeys(); };
+    const shown = (i, name) => run(`$$(".row .name")[${i}].click(); await till(() => $$("#side-name")[0].textContent === "${name}"); await framed()`);
+    await shows(there, 4);
+    await waits();
+    await shown(1, "B");
+    assert.equal(await there(), 4, "the other one has been asked nothing yet");
+    await shown(0, "A");
+    await run(`board(); isFull(0, at(0, 23, 50) + 20, "work"); board(); await framed()`);
+    assert.equal(await there(), 0, "it is the same limit, and its time is not always told to the second");
+    await run(`isFull(0, at(2, 9), "work"); board()`);
+    await shows(there, 4, "another limit is full now, and that is longer than the user has said they would wait");
+    await waits();
+    // Free and full again while nobody looks at the window.
+    await run(`look = { visible: false, front: false }; beat(); isFree(0); board(); isFull(0, at(2, 9), "work"); board(); look = {}; beat(); board()`);
+    await shows(there, 4);
+    // With a key: the message box is the next thing to do, and not the terminal, where the next Enter would be typed.
+    await run(`$$("#side-full-wait")[0].focus()`);
+    await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
+    await shows(async () => [await there(), await run(`return document.activeElement.id`)], [0, "say-text"]);
+    await run(`isFull(1, at(0, 23, 50), ""); push({ id: "A", terminal: 1, account: "work" }, { id: "B", terminal: 2 })`);
+    await shows(there, 4, "it has another account now, and nobody has said that they wait for that one");
+    assert.deepEqual(await called("open_here"), []);
+  });
+
+  await scene("an agent of Codex cannot go on with another account, so its card opens the dialog for a new one", async () => {
+    await run(`${limits} madeAccounts.push({ ...madeAccounts[1], id: "codex@home", tool: "codex", name: "home" }); isFull(2, at(0, 23, 59), "home"); madeRules = [rule("/w/shop", "", "codex")]; replies.rule_for = async () => madeRules[0];
+      window.board = (more) => push({ id: "C", tool: "codex", key: "codex:C", ...more }); board(); $$(".row .name")[0].click()`);
+    await shows(fullCard, ["The usual account is at its limit until 23:59.", "Wait", "Start a new agent with home"]);
+    await run(calm);
+    await click("#side-full-go");
+    const dialog = () => run(`return [$$("#new")[0].open, $$("#tools input").find((n) => n.checked).value, $$("#folder")[0].value, $$("#account")[0].value, $$("#account-why")[0].textContent]`);
+    await shows(dialog, [true, "codex", "/w/shop", "home", ""], "with the account that the card has said, and not that of the folder");
+    assert.deepEqual(await called("open_here"), [], "the user starts it");
+    await run(`await start()`);
+    assert.deepEqual((await called("open_here")).map(({ what }) => what.new.account), ["home"]);
+    // A session of Claude Code in the background cannot go on with another account either.
+    await run(`isFull(0, at(0, 23, 59), "work"); push({ id: "J", job: "j", kind: "background" }); await till(() => $$(".row .name")[0].textContent === "J"); $$(".row .name")[0].click()`);
+    await shows(fullCard, ["The usual account is at its limit until 23:59.", goesOnAlone, "Wait", "Start a new agent with work"]);
+    // Nobody else has room, or there is no other: that is all there is to say.
+    await run(`isFull(2, at(0, 23, 59), null); board(); await till(() => $$(".row .name")[0].textContent === "C"); $$(".row .name")[0].click()`);
+    await shows(fullCard, ["The usual account is at its limit until 23:59."]);
+    await run(`isFull(0, at(0, 23, 59), null); push({ id: "A" }); await till(() => $$(".row .name")[0].textContent === "A"); $$(".row .name")[0].click()`);
+    await shows(fullCard, ["The usual account is at its limit until 23:59."]);
+  });
+
+  await scene("a click that was meant for something else never reaches the card of a full account", async () => {
+    await run(`${limits} madeAccounts.push({ ...madeAccounts[1], id: "claude@home", name: "home" }); window.board = () => push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }); openedByApp(1); openedByApp(2); board(); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].textContent === "A"); ${calm}`);
+    const did = () => run(`await framed(); return [$$("dialog[open]").length, $$("#side-full")[0].checkVisibility()]`);
+    const hit = (what, detail) => run(`$$("${what}")[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} }))`);
+    /** What is above it stays where it is. */
+    const tops = () => run(`return ["#side-tabs", "#side-stop", "#terms", "#say-text", "#say-send"].map((what) => $$(what)[0].getBoundingClientRect().top)`);
+    const before = await tops();
+    await run(`isFull(0, at(0, 23, 59), "work"); board()`);
+    await hit("#side-full-go", 1);
+    assert.deepEqual(await did(), [0, true], "it has come up under the pointer");
+    assert.deepEqual(await tops(), before, "and has moved nothing that the user aims at");
+    await run(calm);
+    await run(`madeAccounts[0].next = "home"; board()`);
+    await hit("#side-full-go", 1);
+    assert.deepEqual(await did(), [0, true], "a moment ago it said another account");
+    await run(calm);
+    await run(`$$(".row .name")[1].click()`);
+    await hit("#side-full-wait", 1);
+    assert.deepEqual(await did(), [0, true], "a moment ago it was that of another agent");
+    await run(calm);
+    await hit("#side-full-go", 2);
+    assert.deepEqual(await did(), [0, true], "the second half of a double click");
+    await hit("#side-full-go", 0);
+    await question('Continue "B" with "home"?');
+    await decide(false);
   });
 
   await scene("a window that nobody sees stands still, and is up to date once it is seen again", async () => {
@@ -5539,6 +5850,67 @@ try {
     await decide(false);
     await run(`waits(["/h/projects/shop"], ["/h/projects/notes"]); on["close-asked"]({ payload: "ask" })`);
     await at("close-line");
+    await run(`localStorage.clear()`);
+  });
+
+  if (shots) for (const lang of ["en", "zh"]) for (const look of ["light", "dark"]) await scene(`pictures of the accounts: ${lang}, ${look}`, async () => {
+    const [r, g, b] = look === "dark" ? [43, 43, 46] : [236, 236, 238];
+    await send("Emulation.setDefaultBackgroundColorOverride", { color: { r, g, b, a: 1 } });
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: look }] });
+    await run(`localStorage.setItem("folders", JSON.stringify(["shop", "notes", "the-website", "bookkeeping"].map((name) => "/h/projects/" + name))); localStorage.setItem("tool", "claude"); window.old = true`);
+    await send("Page.reload");
+    await until(async () => assert.ok(await run(`return !window.old && Boolean(window.on?.["quit-asked"])`)));
+    const at = async (name, before = "", sizes = [[1280, 820], [560, 420]]) => {
+      for (const [width, height] of sizes) {
+        await resize(width, height);
+        await run(`${before}; await wait(250)`);
+        writeFileSync(join(shots, `${name}-${width}-${lang}-${look}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+      }
+    };
+    await run(`${limits} settings.lang = "${lang}"; Object.assign(madeAccounts[0], { email: "me@example.com", limits: [limit(300, 42), limit(10080, 61)] });
+      window.agents = [{ id: "fix the login page", terminal: 1, status: "busy", cwd: "/h/projects/shop", since: Date.now() - 95000, startedAt: Date.now() - 4e6, doing: { text: "Edit src/login.ts", at: Date.now() - 3000 } }, { id: "new checkout", account: "work", key: "claude@work:n", terminal: 2, cwd: "/h/projects/shop", since: Date.now() - 40000, startedAt: Date.now() - 9e6, meter: { used: 84000, window: 200000 }, doing: { text: "The checkout is ready.", at: Date.now() - 40000 } }, { id: "read the logs", tool: "codex", key: "codex:r", cwd: "/h/projects/shop", since: Date.now() - 8000, startedAt: Date.now() - 5e5, doing: { text: "rg timeout logs/", at: Date.now() - 1000 } }];
+      window.counted = { working: 1, waiting: 0, idle: 2 }; window.fill = () => push(...agents); window.three = [...madeAccounts]; madeAccounts = [three[0]]; fill(); ${inAccounts}`);
+    await at("one-account");
+    // Three of two tools, and rules, one for a long folder.
+    await run(`madeAccounts = three; Object.assign(three[1], { email: "me@work.example", plan: "team", limits: [limit(300, 75), { ...limit(10080, 20), resetsAt: at(4, 9) }] }); fill()`);
+    await at("three-accounts");
+    await run(`madeRules = [rule("/h/projects/shop", "work"), rule("/h/" + "a-folder-with-a-long-name/".repeat(5) + "shop", "")]; fill()`);
+    await at("rules", `$$("#account-rules")[0].scrollIntoView()`);
+    await at("rules-end", `$$("#settings-body")[0].scrollTop = 1e4`, [[560, 420]]);
+    await run(`$$("#rule-add")[0].click()`);
+    await at("rule-dialog");
+    await run(`replies.rule_put = async () => { throw "noFolder"; }; $$("#rule-folder")[0].value = "~/projects/shpo"; $$("#rule-save")[0].click(); await till(() => $$("#rule-error")[0].checkVisibility())`);
+    await at("rule-wrong");
+    await run(`$$("#rule-cancel")[0].click(); Object.assign(three[0], { signedIn: false, limits: [], email: "" }); isFull(1, at(0, 23, 59), null); fill()`);
+    await at("signed-out-and-full", `$$("#settings-body")[0].scrollTop = 0`);
+    await run(`Object.assign(three[0], { signedIn: undefined, plan: "", tooOld: true, email: "" }); fill()`);
+    await at("too-old");
+    await run(`Object.assign(three[0], { signedIn: true, plan: "max", tooOld: undefined, email: "me@example.com" }); isFree(1); three[1].limits = [limit(300, 75)]; on["settings-asked"]({ payload: "calls" })`);
+    await at("calls");
+    // The dialogs, in a folder with a rule.
+    await run(`replies.rule_for = async ({ folder }) => (folder.includes("shop") ? { ...madeRules[0], folder: folder.replace("~", "/h") } : null); $$("#settings-done")[0].click(); $$("[data-new]")[0].click(); const f = $$("#folder")[0]; f.value = "~/projects/shop"; f.dispatchEvent(new Event("input", { bubbles: true })); await till(() => $$("#account-why")[0].textContent)`);
+    await at("new-ruled");
+    await run(`$$("#new-cancel")[0].click(); ${automation}; await till(() => $$("#schedule-add")[0]?.checkVisibility()); $$("#schedule-add")[0].click(); const f = $$("#plan-folder")[0]; f.value = "~/projects/" + "a-long-name/".repeat(6) + "shop"; f.dispatchEvent(new Event("input", { bubbles: true })); await till(() => $$("#plan-account-why")[0].textContent)`);
+    await at("schedule-ruled");
+    await run(`$$("#plan-name")[0].value = ""; $$("#plan-cancel")[0].click(); await wait(100); if ($$("#confirm")[0].open) $$("#confirm-yes")[0].click(); await till(() => !$$("dialog[open]").length); $$("#settings-done")[0].click()`);
+    // The names on the board and in the panel, and the card there.
+    await run(`openedByApp(1); openedByApp(2); show(0, "● The form now keeps what was typed when the server is slow.\\n  12 tests pass.\\n\\n────────────────────\\n❯ "); fill()`);
+    await at("board");
+    const [wide, middle, small] = [[1280, 820], [900, 600], [560, 420]];
+    await run(`$$(".row .name")[0].click()`);
+    await at("panel", "", [wide, middle, small]);
+    await run(`isFull(0, at(0, 23, 59), "work"); fill()`);
+    await at("card", "", [wide, middle, small]);
+    await run(`isFull(0, at(1, 9), "a-long-name-of-24-letters"); agents[0].subagentTotal = 1; agents[0].subagents = [{ id: "s", type: "Explore", description: "Find where it is saved", state: "running", lastAt: Date.now() }]; fill()`);
+    await at("card-long", "", [wide, middle, small]);
+    await run(`isFull(0, at(0, 23, 59), null); fill()`);
+    await at("card-alone", "", [wide, small]);
+    await run(`isFree(0); isFull(2, at(0, 23, 59), "home"); fill(); $$(".row .name")[2].click()`);
+    await at("card-codex", "", [wide, middle, small]);
+    await run(`isFull(2, null, null); fill()`);
+    await at("card-codex-alone", "", [wide, small]);
+    await run(`$$("#side-close")[0].click(); isFull(0, at(0, 23, 59), "work"); isFree(2); three[2].limits = [limit(300, 30)]; three.push({ ...three[1], id: "claude@home", name: "home", limits: [limit(300, 96)] }, { ...three[2], id: "codex@home", name: "home", limits: [limit(300, 12)] }); fill()`);
+    await at("bar", "", [[1280, 420], [900, 420], small]);
     await run(`localStorage.clear()`);
   });
 } catch (error) {

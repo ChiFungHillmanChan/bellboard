@@ -79,6 +79,11 @@
     <div class="side-sub" id="side-sub" hidden><button type="button" class="btn" id="side-back"></button><b id="side-sub-name"></b><span class="state" id="side-sub-state"></span></div>
     <div class="talk" id="talk" tabindex="0"></div>
     <div class="terms" id="terms" role="tabpanel"></div>
+    <!-- Under the terminal, so that nothing above it moves when it comes or goes. Neither button is the one to press. -->
+    <div class="full" id="side-full" hidden>
+      <div role="status"><p id="side-full-text"></p><p class="small" id="side-full-note"></p></div>
+      <div class="pair"><button type="button" class="btn" id="side-full-wait" data-t="accounts.wait"></button><button type="button" class="btn" id="side-full-go"></button></div>
+    </div>
     <div class="say" id="say" hidden>
       <div class="grow"><textarea id="say-text" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="say-note"></textarea></div>
       <button type="button" class="btn go" id="say-send" data-t="say.send"></button>
@@ -98,7 +103,7 @@
       </fieldset>
       <div id="account-row">
         <label for="account" data-t="accountL"></label>
-        <div class="line"><select id="account"></select><input id="account-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="work" data-label="accounts.name"></div>
+        <div class="line"><select id="account" aria-describedby="account-why"></select><input id="account-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="work" data-label="accounts.name"><span class="small why" id="account-why"></span></div>
         <p class="small" id="account-hint"></p>
       </div>
       <label for="folder" data-t="folderL"></label>
@@ -144,7 +149,7 @@
       </div>
       <div class="field" id="plan-account-row">
         <label for="plan-account" data-t="accountL"></label>
-        <div class="line"><select id="plan-account"></select></div>
+        <div class="line"><select id="plan-account" aria-describedby="plan-account-why"></select><span class="small why" id="plan-account-why"></span></div>
       </div>
       <div class="field">
         <label for="plan-folder" data-t="folderL"></label>
@@ -176,6 +181,30 @@
       <div class="actions">
         <button type="button" class="btn" id="plan-cancel" data-t="cancel"></button>
         <button type="submit" class="btn go" id="plan-save" data-t="plan.save" aria-describedby="plan-save-error"></button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="rule" class="tall" aria-labelledby="rule-h">
+  <form id="rule-form" novalidate>
+    <div>
+      <h2 id="rule-h" data-t="accounts.ruleH"></h2>
+      <div class="field">
+        <label for="rule-folder" data-t="folderL"></label>
+        <input id="rule-folder" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="~/projects/shop" aria-describedby="rule-error">
+        <p class="error" id="rule-error" role="alert"></p>
+        <div class="chips" id="rule-folders"></div>
+      </div>
+      <div class="field">
+        <label for="rule-account" data-t="accounts.ruleL"></label>
+        <div class="line"><select id="rule-account"></select></div>
+      </div>
+    </div>
+    <div>
+      <div class="actions">
+        <button type="button" class="btn" id="rule-cancel" data-t="cancel"></button>
+        <button type="submit" class="btn go" id="rule-save" data-t="accounts.ruleSave"></button>
       </div>
     </div>
   </form>
