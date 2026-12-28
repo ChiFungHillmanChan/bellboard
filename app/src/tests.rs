@@ -1779,6 +1779,24 @@ fn a_message_and_the_command_for_the_phone_do_not_mix() {
     *lock(&saying) = Instant::now().checked_sub(PHONE_DECIDES);
     assert_eq!((phone(Step::Undo), phone(Step::Enter)), (Err("notAlone"), Err("notAlone")));
     assert_eq!(agent.keys(), format!("{undone}/remote-control"));
+
+    // It asks something now, and the board has not seen that yet: it looks only every five seconds. If it does just then,
+    // that is no try.
+    call(&window, "set_settings", json!({ "patch": { "refreshMs": 5000 } })).unwrap();
+    let refused = |step: fn() -> Step| {
+        until("the board is behind", || {
+            says(&place, &hub.session_in(id).unwrap(), "idle");
+            agent.key(Lamp::Idle);
+            says(&place, &hub.session_in(id).unwrap(), "waiting");
+            let said = phone(step());
+            hub.session(&key).is_some_and(|s| s.lamp() == Lamp::Idle).then_some(said)
+        })
+    };
+    assert_eq!(refused(|| Step::Type), Err("notIdle"), "it would be an answer");
+    *lock(&saying) = Some(Instant::now());
+    assert_eq!(refused(|| Step::Enter), Err("notIdle"));
+    agent.press("!");
+    until("it has read nothing but the keys of the two looks", || (agent.file("keys") == format!("{undone}/remote-control!!")).then_some(()));
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }

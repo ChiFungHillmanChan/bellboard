@@ -1102,7 +1102,7 @@ fn to_phone(hub: State<Hub>, key: &str, step: Step) -> Result<(), &'static str> 
     let mut stands = lock(&saying);
     // The board can be some seconds old; what the program reports itself is not.
     let (s, says) = (find()?, hub.with_terminal(id, |open| lock(&open.terminal.listening).says())?);
-    let busy = s.lamp() != Lamp::Idle || says.is_some_and(|says| !matches!(says.state, Said::Idle | Said::Done));
+    let busy = s.lamp() != Lamp::Idle || says.is_some_and(|says| !matches!(says.state, Said::Idle | Said::Done)) || hub.with_terminal(id, hub.asks(id))?;
     // The page took too long: a message may have been typed behind it since.
     let late = stands.is_none_or(|since| since.elapsed() >= PHONE_DECIDES);
     match step {
