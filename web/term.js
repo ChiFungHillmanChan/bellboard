@@ -31,6 +31,7 @@ const DRAWN_EVERY = 128 * 1024;
 const PIECE = 256;
 /** The page was too slow for these terminals before it knew their numbers: see `openHere`. */
 const early = new Set();
+const gone = new Set(); // and these had ended by then
 let shown = null;
 let endings = 0;
 
@@ -362,6 +363,7 @@ export async function openHere(what, about, line = null) {
     output.take = (bytes) => draw(entry, output, bytes);
     first.forEach((bytes) => hear(output, bytes));
     if (early.delete(id)) behind(id);
+    if (gone.delete(id)) ended(id);
     setTimeout(attend); // the caller shows it now, or the user looks at something else
     return id;
   } catch (error) {
@@ -390,7 +392,8 @@ export function showTerminal(id, takesKeys = true) {
 
 export function ended(id) {
   const entry = terminals.get(id);
-  if (!entry || entry.ended) return;
+  if (!entry) return gone.add(id);
+  if (entry.ended) return;
   entry.ended = ++endings;
   entry.old = !entry.live;
   entry.settle(); // whoever waits to read it has nothing to answer there any more

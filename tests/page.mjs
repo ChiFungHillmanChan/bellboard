@@ -271,12 +271,44 @@ try {
     assert.equal(await run(`return $$("#search")[0].value`), "xy");
   });
 
-  await scene("a double click opens one terminal", async () => {
-    await run(`replies.open_here = () => new Promise((done) => setTimeout(() => done(++made), 300)); push({ id: "J", job: "j", kind: "background", status: "waiting" }); await wait(700)`);
-    await click(".ask .btn.go", 2);
-    await run(`await wait(100); $$("#side-here")[0].click(); await wait(500)`);
-    assert.equal((await called("open_here")).length, 1);
-    assert.equal(await run(`return $$(".term").length`), 1);
+  await scene("a double click opens one terminal, whether the app answers after the second click or before it", async () => {
+    const board = (j, ...more) => `push(${[{ id: "B", job: "b" }, { id: "J", job: "j", kind: "background", status: "waiting", ...j }, ...more].map((s) => JSON.stringify(s)).join()});`;
+    /** How often the app was asked for one, which of them is on the screen, and whether the panel has a button for one. */
+    const now = () => run(`if ($$("dialog[open]").length) return "a question"; return [calls.filter(([c]) => c === "open_here").length, $$(".term").findIndex((n) => n.checkVisibility()) + 1, $$("#side-here")[0].checkVisibility()]`);
+    /** The user has looked at something else, and does this until they see what they want. For a moment after the panel has
+     *  opened the cards take no click. */
+    const comes = async (act, seen, why) => {
+      const does = (act, seen, why) => until(async () => { await act(); assert.deepEqual(await now(), seen, why); });
+      await does(() => click(".row:nth-child(1) .name"), [seen[0], 0, true], "that one can go on here too");
+      await does(act, seen, why);
+    };
+    const card = () => click(".ask .btn.go"), row = () => click(".row:nth-child(2) .name");
+    const key = async () => { await run(`$$(".ask .btn.go")[0].focus()`); await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 }); };
+    const first = async (act) => { await until(async () => { await act(); assert.ok(await run(`return window.finish`), "the app was asked"); }); };
+    await run(`replies.open_here = () => new Promise((done) => { window.finish = () => { finish = null; done(++made); }; }); ${board()}`);
+
+    // Both clicks before the answer.
+    await first(() => click(".ask .btn.go", 2));
+    assert.deepEqual(await now(), [1, 0, false]);
+    await run(`finish()`);
+    await shows(now, [1, 1, false]);
+    // The next one after it. The board does not know yet that the session has a terminal, so its buttons are all there.
+    for (const [name, act] of Object.entries({ card, key, row })) await comes(act, [1, 1, false], name);
+
+    // Once that has ended there is none to be shown, also when the page has heard of the end before it had the number.
+    await run(`on["terminal-ended"]({ payload: 1 }); ${board()}`);
+    await comes(row, [1, 0, true], "ended");
+    await first(() => click("#side-here", 2));
+    assert.deepEqual(await now(), [2, 0, false]);
+    await run(`on["terminal-ended"]({ payload: 2 }); finish()`);
+    await shows(now, [2, 2, false]);
+    await comes(row, [2, 0, true], "ended at once");
+    await first(() => click("#side-here"));
+    await run(`finish()`);
+    await shows(now, [3, 3, false]);
+    // From then on the board knows better: after /clear another session has this terminal.
+    await run(board({ terminal: 3 }) + board({}, { id: "N", terminal: 3 }));
+    await comes(row, [3, 0, true], "the board has said what runs there");
   });
 
   await scene("stopping is never removing, and a terminal decides whose view it is", async () => {
@@ -359,6 +391,8 @@ try {
     assert.deepEqual(await run(`return [$$(".turn").length, $$("#side-stop")[0].hidden, $$("#side-here")[0].textContent]`), [1, true, "Continue this conversation"]);
     await run(`$$("#side-here")[0].click(); await wait(200)`);
     assert.deepEqual((await called("open_here")).map((c) => c.what), [{ continue: { key: "past:claude:p1", account: null } }]);
+    await run(`$$("#past .name")[1].click(); $$("#past .name")[0].click()`);
+    assert.deepEqual(await run(`return [$$(".term")[0].checkVisibility(), $$("#side-here")[0].checkVisibility()]`), [true, false], "also before the board says that it is open");
   });
 
   await scene("closing the window asks once and remembers", async () => {
@@ -3079,6 +3113,13 @@ try {
     await shows(async () => (await called("terminal_type")).at(-1), { id: 2, text: "x" });
     await run(`push({ id: "C", tool: "codex", key: "codex:C" }); await till(() => $$(".row .name")[0].textContent === "C"); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].textContent === "C")`);
     assert.equal(await run(`return $$("#side-account")[0].hidden`), true, "Codex has no way to do this");
+    // Once more, before the board says that it goes on with that account.
+    await run(`calls.length = 0; replies.open_here = async () => 3; push({ id: "D" }); await till(() => $$(".row .name")[0].textContent === "D"); $$(".row .name")[0].click(); choose("work")`);
+    await question('Continue "D" with "work"?');
+    await decide(true);
+    await until(async () => assert.equal(await run(`return $$(".term").findIndex((n) => n.checkVisibility())`), 2));
+    await run(`choose("work")`);
+    assert.deepEqual([await run(`return $$("dialog[open]").length`), (await called("open_here")).length], [0, 1]);
   });
 
   await scene("a window that nobody sees stands still, and is up to date once it is seen again", async () => {

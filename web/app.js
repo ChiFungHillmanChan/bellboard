@@ -132,19 +132,25 @@ async function closeIdle(key) {
 }
 
 const moving = new Set(); // sessions on their way into this window
+/** The terminals that have come of that, { id, account } by the key of the session, until the board says what runs in
+ *  them. That is a moment later, and longer on a slow computer. */
+const brought = new Map();
+const broughtTo = (key) => { const one = brought.get(key); return one && terminals.has(one.id) && !terminals.get(one.id).ended ? one : null; };
 
 /** Goes on with a session in a terminal of this window. `account`: with this other account. */
 async function bringHere({ key }, account = null) {
   let s = find(key);
   if (!s || moving.has(key)) return;
-  if (s.terminal && account === null) return openSide(s);
+  // Whoever clicks once more wants to see that one, and no second one.
+  const isHere = () => (account === null ? broughtTo(key) || s.terminal : broughtTo(key)?.account === account);
+  if (isHere()) return openSide(s);
   const other = account !== null && { title: t("confirm.accountH", nameOf(s), account || t("accounts.usual")), text: t(s.past ? "confirm.accountPast" : "confirm.account"), yes: t("goOn"), calm: true };
   // A background session has no window of its own, and one from before has ended already.
   const here = !s.job && !s.past && { title: t("confirm.hereH", nameOf(s)), text: t("confirm.here"), yes: t("continueHere") };
   if ((other || here) && !(await confirmed(other || here))) return;
   s = find(key);
   if (!s) return fail(key, "gone");
-  if (s.terminal && account === null) return openSide(s);
+  if (isHere()) return openSide(s);
   moving.add(key);
   trouble = null;
   const about = { tool: s.tool, account: account ?? s.account, folder: s.cwd, name: s.name };
@@ -154,6 +160,7 @@ async function bringHere({ key }, account = null) {
   const waiting = () => side.current.starting === about;
   try {
     const id = await openHere({ continue: { key, account } }, about);
+    brought.set(key, { id, account: about.account });
     if (waiting()) side.open(s, id);
   } catch (error) {
     if (waiting()) side.current.starting = null;
@@ -170,7 +177,7 @@ function showWindow(s) {
 
 function openSide(s) {
   closeSettings();
-  side.open(s);
+  side.open(s, broughtTo(s.key)?.id);
   render();
 }
 $("side-close").addEventListener("click", () => { side.close(); render(); });
@@ -205,7 +212,8 @@ $("side-phone").addEventListener("click", async () => {
     fail(s.key, error);
   }
 });
-$("side-stop").addEventListener("click", () => {
+$("side-stop").addEventListener("click", ({ detail }) => {
+  if (detail > 1) return; // it comes to where "Open here" was: the second half of a double click there is not for it
   const s = find(side.current.key);
   if (s) stop(s);
   else if (side.current.terminal !== null) invoke("terminal_close", { id: side.current.terminal });
@@ -822,6 +830,7 @@ function onState(next) {
   lang = pickLang(state.settings.lang, navigator.language);
   if (told !== lang) invoke("page_language", { zh: (told = lang) === "zh" });
   remember(sessions());
+  for (const [key, { id }] of brought) if (runsIn(id) || !broughtTo(key)) brought.delete(key);
 }
 
 // ---- the accounts of the tools
