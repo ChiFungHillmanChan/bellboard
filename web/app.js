@@ -1196,7 +1196,8 @@ function openNew(what = {}) {
   renderNew();
   $("new-what").scrollTop = 0; // not where it was left the last time
   // No further than it must: the browser would bring the field into the middle, and the chosen tool out of sight.
-  const field = $(another ? "account-name" : "folder");
+  // A first message that is left from the last time goes with this agent, so the user sees it before anything else.
+  const field = $(another ? "account-name" : hasFirst() && $("first").value.trim() ? "first" : "folder");
   field.focus({ preventScroll: true });
   field.scrollIntoView({ block: "nearest" });
 }

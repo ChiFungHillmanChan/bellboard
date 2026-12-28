@@ -5286,6 +5286,25 @@ try {
     await until(async () => assert.equal((await sayBox())[0], "from the line", "it is not lost"));
   });
 
+  await scene("a first message that was cancelled is what the user sees first when the dialog opens again", async () => {
+    await resize(1000, 460);
+    await run(`push({ id: "A" }); $$("[data-new]")[0].click(); $$("#folder")[0].value = "/w/shop"; $$("#first")[0].focus()`);
+    await press("go on");
+    await click("#new-cancel");
+    /** The field, whether it is in sight above the foot of the dialog, and what has the keys. */
+    const opens = () => run(`$$("[data-new]")[0].click(); await framed(); const node = $$("#first")[0], { x, y, width, height } = node.getBoundingClientRect();
+      return [node.value, y + height <= $$("#new-foot")[0].getBoundingClientRect().top && node.contains(document.elementFromPoint(x + width / 2, y + 8)), document.activeElement.id]`);
+    assert.deepEqual(await opens(), ["go on", true, "first"], "it goes with the next agent, whatever that is for");
+    await pressEnter();
+    assert.deepEqual([await run(`return [$$("#new")[0].open, $$("#first")[0].value]`), await called("open_here")], [[true, "go on\n"], []], "Enter there starts nothing");
+    // Where the agent gets none, there is nothing to see.
+    await run(`$$("#outside")[0].click(); $$("#new-cancel")[0].click()`);
+    assert.equal((await opens())[2], "folder");
+    await run(`$$("#outside")[0].click(); $$("#first")[0].value = " "; $$("#new-cancel")[0].click()`);
+    assert.equal((await opens())[2], "folder", "that is no message");
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await scene("a first message whose agent has ended stands under its terminal, where it can be copied", async () => {
     const kept = () => run(`const node = $$("#unsent")[0], text = $$("#unsent-text")[0]; return node?.checkVisibility() ? [node.querySelector("label").textContent, text.value, text.readOnly] : null`);
     const notice = () => run(`return $$("#notice")[0].checkVisibility() ? $$("#notice")[0].textContent : ""`);
