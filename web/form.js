@@ -4,6 +4,8 @@ import { el, put } from "./dom.js";
 import { shortPath } from "./format.js";
 import { sync } from "./sync.js";
 
+const { invoke } = window.__TAURI__.core;
+
 /** A card around an input that nobody sees, so the ring of the focus is around the card. A script says when: the oldest
  *  WebKit that the app runs in has no `:has()`. */
 export function card(input) {
@@ -40,6 +42,34 @@ export function drawFolders(box, folders, home, onPick) {
     node.addEventListener("click", () => onPick(folder));
     return node;
   }, (node, folder) => put(node, shortPath(folder, home)));
+}
+
+/** What the rules for accounts say of the folder in such a dialog. The app is the only one that compares folders, so it is
+ *  asked, from its memory and not from the disk: when the dialog is drawn with another tool or folder than the last time,
+ *  only where there is a rule for this tool, and one question at a time. Until it has answered, the last answer stands.
+ *  `drawn`: draws the dialog again. */
+export function createRuleOf(drawn) {
+  let [known, rule, asking] = ["", null, false];
+  return (tool, folder, rules) => {
+    const own = rules.filter((one) => one.tool === tool);
+    if (!own.length) return null;
+    const now = JSON.stringify([tool, folder, own]);
+    if (now !== known && !asking) {
+      asking = true;
+      invoke("rule_for", { tool, folder }).catch(() => null).then((answer) => {
+        [known, rule, asking] = [now, answer, false];
+        drawn();
+      });
+    }
+    return rule?.tool === tool ? rule : null;
+  };
+}
+
+/** The account of a new agent for which the user has not picked one. Asked right before it is used: who presses Enter in
+ *  the field of the folder does not wait for the answer above. */
+export async function accountIn(tool, folder, rules, chosenName) {
+  const rule = rules.some((one) => one.tool === tool) ? await invoke("rule_for", { tool, folder }) : null;
+  return rule?.name ?? chosenName(tool);
 }
 
 /** The upper part of such a dialog slides where the window is low. A line says then that it goes on behind the foot. The

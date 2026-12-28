@@ -2,7 +2,7 @@
 // above the board that leads there. The app closes nothing. The user does, with the button of each line here. And the new
 // agents that wait in the line above the board until there is room.
 import { $, button, el, put, putCut } from "./dom.js";
-import { daysAgo, lampOf, memory, shortPath, timeOfDay } from "./format.js";
+import { lampOf, memory, shortPath, timeOf, timeOfDay } from "./format.js";
 import { DAYS, WORKDAYS } from "./schedules.js";
 import { addSection, choice, parts, row, toggle } from "./settings.js";
 import { sync } from "./sync.js";
@@ -34,7 +34,7 @@ const whole = (text) => text.replaceAll(" ", "\u00a0");
 let asked = null; // the button whose question came last, if it had the focus: the dialog has that while it is open
 
 /** A button of a line that can go, and the focus with it. */
-const inList = (cls, run) => button(cls, (event) => {
+export const inList = (cls, run) => button(cls, (event) => {
   asked = document.activeElement === event.currentTarget ? event.currentTarget : null;
   run(event);
 });
@@ -42,7 +42,7 @@ const inList = (cls, run) => button(cls, (event) => {
 /** Draws a list whose lines have such buttons. When the line that has the focus goes, who takes one after the other with
  *  the keyboard goes on from the same button of the next line that is left, of the one before when there is none, or from
  *  what `last` gives. */
-function keepPlace(rows, last, draw) {
+export function keepPlace(rows, last, draw) {
   const [dialog, lines] = [$("confirm"), [...rows.children]];
   const buttonsOf = (line) => [...line.querySelectorAll("button")];
   const has = dialog.open ? asked : document.activeElement;
@@ -249,14 +249,6 @@ function sentenceOf(one, ctx) {
   const key = `did.says.${one.kind}`;
   const words = ctx.t(key, name, hasLastWords(one) ? one.why : whyOf(one, ctx));
   return words === key ? name : words;
-}
-
-/** A day and a time of day. Nothing in it goes stale before the day is over. */
-function timeOf(at, t) {
-  const [day, ago, ahead] = [new Date(at), daysAgo(Date.now(), at), daysAgo(at, Date.now())];
-  const near = ahead === 1 ? t("day.next") : ahead > 1 && ahead < 7 ? t(`day.of.${day.getDay()}`) : ago < 2 && ahead < 2 ? t(`day.${ago}`) : "";
-  const date = near || day.toLocaleDateString(t("htmlLang"), { month: "short", day: "numeric" });
-  return `${date} ${day.toLocaleTimeString(t("htmlLang"), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`;
 }
 
 const written = new Map(); // a part, and what it was last drawn from

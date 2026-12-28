@@ -120,6 +120,18 @@ export function daysAgo(now, at) {
   return Math.max(0, Math.round((day(now) - day(at)) / 86_400_000));
 }
 
+/** A day and a time of day. Nothing in it goes stale before the day is over. `today`, `tomorrow`: the words for those, or
+ *  an empty string for none. */
+export function timeOf(at, t, today = t("day.0"), tomorrow = t("day.next")) {
+  const [day, ago, ahead] = [new Date(at), daysAgo(Date.now(), at), daysAgo(at, Date.now())];
+  const near = ahead === 1 ? tomorrow : ahead > 1 && ahead < 7 ? t(`day.of.${day.getDay()}`) : ahead > 1 || ago > 1 ? null : ago ? t("day.1") : today;
+  const date = near ?? day.toLocaleDateString(t("htmlLang"), { month: "short", day: "numeric" });
+  return [date, day.toLocaleTimeString(t("htmlLang"), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })].filter(Boolean).join(" ");
+}
+
+/** The same within a sentence: only the time of day when that is today. */
+export const untilOf = (at, t) => timeOf(at, t, "", t("day.tomorrow"));
+
 const letters = (text) => text.replace(/[^\p{L}\p{N}]/gu, "");
 
 /** Whether a terminal's screen shows this text, whatever its line breaks and frames. */
