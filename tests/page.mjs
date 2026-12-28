@@ -2501,10 +2501,13 @@ try {
     assert.deepEqual(await run(`return $$("#schedules .pref")[1].querySelectorAll("button").length + $$("#schedules .pref button").slice(0, 4).map((n) => " " + n.textContent + "/" + n.getAttribute("aria-label")).join()`), "4 /nightly, Run now/Run now: nightly, Edit/Edit: nightly, Delete/Delete: nightly", "for who cannot see the line");
     assert.deepEqual(await run(`return $$("#schedules .pref").map((n) => n.querySelectorAll("button")[1].textContent)`), ["Run now", "Run now", "Try now", ...Array(7).fill("Run now")]);
     // Each of the others that can stand there has words too, in both languages.
-    for (const lang of ["en", "zh"]) for (const [how, whys] of [["missed", ["asleep", "late"]], ["skipped", ["open", "coming", "removed", "off", "closed", "updating"]], ["failed", ["noFolder", "notInstalled", "noAccount", "tooLong", "failed", "asking", "taken", "noLine", "unsent", "notIdle", "gone", "ended", "oneLine"]]]) {
+    const refused = ["noFolder", "notInstalled", "noAccount", "accountsUnread", "tooLong", "failed"];
+    for (const lang of ["en", "zh"]) for (const [how, whys] of [["missed", ["asleep", "late"]], ["skipped", ["open", "coming", "removed", "off", "closed", "updating"]], ["failed", [...refused, "asking", "taken","noLine", "unsent", "notIdle", "gone", "ended", "oneLine"]]]) {
       await run(`settings.lang = "${lang}"; push(); plans(...${JSON.stringify(whys)}.map((why) => plan({ name: why, ...last("${how}", why) })))`);
       const said = await until(async () => { const list = await planList(); assert.deepEqual([list.map(([name]) => name), list.every((one) => one.length === 4)], [whys, true]); return list.map((one) => one[3]); });
       assert.deepEqual([new Set(said).size, said.filter((text) => /undefined|\w\.\w|: \(/.test(text))], [whys.length, []], `${lang}, ${how}: ${said}`);
+      const unsent = whys.filter((_, i) => /its first message was not sent|第一則訊息沒有送出/.test(said[i]));
+      assert.deepEqual(unsent, how === "failed" ? whys.slice(refused.length) : [], `${lang}: only of an agent that was opened`);
     }
     // What another version of the app has written, without a reason or with one that has no words here, is a run that was missed.
     await run(`plans(plan({ on: true, next: day(1), phone: true, ...last("missed", "asleep") }), plan({ name: "二", when: { kind: "weekly", days: 0b0101010, at: 510 }, ...last("missed", "late") }), plan({ name: "三", when: { kind: "weekly", days: 0b1000001, at: 510 }, ...last("missed") }), plan({ name: "四", when: { kind: "every", hours: 1, from: 0 }, ...last("failed", "asking", { open: true }) }), plan({ name: "五", when: { kind: "every", hours: 2, from: 0 }, ...last("missed", "somethingNew") }))`);

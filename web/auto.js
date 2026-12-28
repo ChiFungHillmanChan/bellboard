@@ -165,7 +165,7 @@ function whenOf({ kind, days, hours, at, from }, t) {
 }
 
 /** What did not even start, by what was wrong. With any other code it did, and its first message was not sent. */
-const NOT_STARTED = ["noFolder", "notInstalled", "noAccount", "tooLong", "failed"];
+const NOT_STARTED = ["noFolder", "notInstalled", "noAccount", "accountsUnread", "tooLong", "failed"];
 
 /** What became of its last run, or an empty string when there was none. */
 function lastOf({ last, open }, ctx) {
