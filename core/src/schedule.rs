@@ -15,7 +15,7 @@ use std::path::PathBuf;
 /// The minutes of a day.
 const DAY: i32 = 24 * 60;
 /// No look goes further than these seconds, ahead or back: a week and a day, so each schedule is due in it.
-const FAR: i64 = 8 * 86_400;
+pub const FAR: i64 = 8 * 86_400;
 /// More characters than a name has that anyone reads.
 const LONGEST_NAME: usize = 60;
 
@@ -129,8 +129,8 @@ fn minutes(from: i64, until: i64) -> impl DoubleEndedIterator<Item = i64> {
     (from.div_euclid(60) + 1..=until.div_euclid(60)).map(|minute| minute * 60)
 }
 
-/// The next time that really comes after this one, in seconds since 1970, or nothing within 8 days: a time that the
-/// clock leaves out can be the only one of a week.
+/// The next time that really comes after this one, in seconds since 1970, or nothing when it is further away than `FAR`:
+/// a time that the clock leaves out can be the only one of a week.
 pub fn next_after(when: &When, after: i64, local: impl Fn(i64) -> Local) -> Option<i64> {
     minutes(after, after + FAR).find(|minute| {
         let t = local(*minute);

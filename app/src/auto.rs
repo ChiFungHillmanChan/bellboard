@@ -3,16 +3,25 @@
 //!
 //! And the line: new agents that wait until fewer others work, or until the computer is less full. The app starts them
 //! one after the other, each as the user has asked for it. Nothing that runs is ever paused, slowed or stopped.
+//!
+//! And the schedules: agents that the user wants started at certain times. Each run is a new agent in a terminal here,
+//! like any other, and has to wait in the line like any other.
 
 use crate::{lock, message, now_ms, open, Hub, What};
 use bellboard_core::activity::{Activity, Kind};
+use bellboard_core::clock::{self, Local};
 use bellboard_core::load::{smooth, Load, LoadMeter};
 use bellboard_core::procs::Processes;
 use bellboard_core::queue::{full, may_start, Held};
+use bellboard_core::schedule::{next_after, Call, How, Ran, Schedule, Schedules, Watch, FAR};
 use bellboard_core::screen;
 use bellboard_core::tools::HAS_PHONE;
 use bellboard_core::types::{Lamp, Session, Snapshot};
 use serde::Serialize;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Mutex, TryLockError};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
@@ -23,6 +32,9 @@ pub const IDLE_LONG: i64 = if cfg!(test) { 2_000 } else { 10 * 60_000 };
 const BETWEEN: i64 = if cfg!(test) { 700 } else { 5_000 };
 /// A new agent has nothing to do for its first seconds, and soon will have. For this long it counts as one that works.
 const COUNTS_AS_WORKING: Duration = Duration::from_millis(if cfg!(test) { 1_500 } else { 15_000 });
+/// So many seconds are between two looks at which schedules are due. Not shorter in a test: that has a clock of its own,
+/// see `Around`.
+pub const LOOKS: i64 = 20;
 
 /// What the page shows of all this.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -93,7 +105,6 @@ pub fn beginning(text: &str) -> Option<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum By {
     User,
-    #[cfg_attr(not(test), allow(dead_code))] // for the schedules
     Schedule(u64),
 }
 
@@ -192,11 +203,15 @@ impl Line {
 /// Reads how full the computer is, again and again.
 pub type Meter = Box<dyn FnMut() -> Load + Send>;
 
-/// What the line has to know of the whole computer. A test has its own: other agents may work there while it runs, and
-/// how full it is nobody can say.
+/// What the line has to know of the whole computer, and the time that the schedules go by. A test has its own: other
+/// agents may work there while it runs, how full it is nobody can say, and it cannot wait for nine o'clock.
 pub struct Around {
     pub working: fn(&Snapshot) -> usize,
     pub meter: Box<dyn Fn() -> Meter + Send + Sync>,
+    /// Seconds since 1970.
+    pub clock: Box<dyn Fn() -> i64 + Send + Sync>,
+    /// What the clock of this computer shows then.
+    pub local: fn(i64) -> Local,
 }
 
 impl Default for Around {
@@ -205,7 +220,65 @@ impl Default for Around {
             let mut meter = LoadMeter::new();
             Box::new(move || meter.read()) as Meter
         };
-        Around { working: |board| board.counts.working, meter: Box::new(meter) }
+        Around { working: |board| board.counts.working, meter: Box::new(meter), clock: Box::new(|| now_ms() / 1000), local: clock::local }
+    }
+}
+
+/// The schedules of the user, and the watch over them.
+pub struct Planned {
+    /// Their file is written while this is held, as that of the log is. So it is taken while no other lock is held, but for
+    /// `watch`, and only the line may be locked under it.
+    kept: Mutex<Schedules>,
+    /// There is certainly none. Whoever has none pays nothing for them.
+    none: AtomicBool,
+    /// Held for a look only, which is arithmetic.
+    watch: Mutex<Watch>,
+    /// When that was, in seconds since 1970.
+    pub looked: AtomicI64,
+    /// Those that are being started. Until that is done neither a terminal nor the line knows of them.
+    starts: Mutex<HashSet<u64>>,
+}
+
+impl Planned {
+    pub fn open(file: PathBuf, around: &Around) -> Self {
+        let (kept, now) = (Schedules::open(file), (around.clock)());
+        Planned { none: AtomicBool::new(kept.is_empty()), kept: Mutex::new(kept), watch: Mutex::new(Watch::new(now)), looked: AtomicI64::new(now), starts: Mutex::default() }
+    }
+
+    fn with<T>(&self, act: impl FnOnce(&mut Schedules) -> T) -> T {
+        self.act(&mut lock(&self.kept), act)
+    }
+
+    fn act<T>(&self, kept: &mut Schedules, act: impl FnOnce(&mut Schedules) -> T) -> T {
+        kept.look_again();
+        let done = act(kept);
+        self.none.store(kept.is_empty(), Ordering::SeqCst);
+        done
+    }
+
+    fn list(&self) -> Vec<Schedule> {
+        self.with(|kept| kept.list())
+    }
+
+    /// The same for the board, which does not wait for the disk: nothing when one of them is just being written.
+    fn list_now(&self) -> Option<Vec<Schedule>> {
+        if self.none.load(Ordering::SeqCst) {
+            return Some(vec![]);
+        }
+        let mut kept = match self.kept.try_lock() {
+            Err(TryLockError::WouldBlock) => return None,
+            Err(TryLockError::Poisoned(kept)) => kept.into_inner(),
+            Ok(kept) => kept,
+        };
+        Some(self.act(&mut kept, |kept| kept.list()))
+    }
+
+    fn get(&self, id: u64) -> Option<Schedule> {
+        self.list().into_iter().find(|s| s.id == id)
+    }
+
+    fn ran(&self, id: u64, how: How, why: &str) {
+        self.with(|kept| kept.ran(id, Ran { at: now_ms(), how, why: why.into() }));
     }
 }
 
@@ -286,19 +359,22 @@ pub fn wait<R: Runtime>(app: &AppHandle<R>, new: New, by: By, why: Held) -> Resu
     let hub = app.state::<Hub>();
     let new = new.certain(&hub)?;
     let account = new.account.clone().filter(|name| !name.is_empty());
+    let schedule = match by {
+        By::Schedule(id) => hub.planned.get(id).map(|s| s.name),
+        By::User => None,
+    };
     let mut line = lock(&hub.line);
     if hub.leaves() {
         return Err("updating"); // the line would end with this app
     }
     line.last += 1;
     let first = new.first.as_deref().and_then(beginning);
-    let view = QueuedView { id: line.last, tool: new.tool.clone(), folder: new.folder.clone(), account, since: now_ms(), why, schedule: None, phone: new.phone, first };
+    let view = QueuedView { id: line.last, tool: new.tool.clone(), folder: new.folder.clone(), account, since: now_ms(), why, schedule, phone: new.phone, first };
     line.waiting.push(Waiting { view, new, by, starts: false });
     line.tell(app);
     Ok(line.last)
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // for the schedules
 #[derive(Debug, PartialEq)]
 pub enum Started {
     Opened(u32),
@@ -306,21 +382,22 @@ pub enum Started {
 }
 
 /// Starts an agent that the app was told to start by itself. There is nobody to ask, so one that would be held waits in
-/// the line.
-#[cfg_attr(not(test), allow(dead_code))] // for the schedules
+/// the line. So does one that comes while others wait there, also when there is room at this moment: they go first.
 pub fn start<R: Runtime>(app: &AppHandle<R>, new: New, by: By) -> Result<Started, &'static str> {
-    if let Err(why) = room(app) {
+    let hub = app.state::<Hub>();
+    let ahead = lock(&hub.line).waiting.last().map(|one| one.view.why);
+    if let Some(why) = room(app).err().or(ahead) {
         return wait(app, new, by, why).map(Started::Queued);
     }
     let id = open(app, new.into(), 100, 30, None, by)?;
-    lock(&app.state::<Hub>().line).opened = Some(now_ms());
+    lock(&hub.line).opened = Some(now_ms());
     Ok(Started::Opened(id))
 }
 
 /// Opens one of the line that `starts` already, and takes it out. When that is not possible it is no longer being
 /// opened, and has its place again. The page hears of the terminal first.
 fn begin<R: Runtime>(app: &AppHandle<R>, id: u64, new: New, by: By) -> Result<(), &'static str> {
-    let opened = open(app, new.into(), 100, 30, None, by);
+    let opened = open(app, new.clone().into(), 100, 30, None, by);
     let hub = app.state::<Hub>();
     let mut line = lock(&hub.line);
     match opened {
@@ -328,7 +405,21 @@ fn begin<R: Runtime>(app: &AppHandle<R>, id: u64, new: New, by: By) -> Result<()
         Err(_) => line.at(id).into_iter().for_each(|one| one.starts = false),
     }
     line.tell(app);
+    drop(line);
+    if let (Ok(_), By::Schedule(id)) = (opened, by) {
+        has_run(&hub, id, &new);
+    }
     opened.map(drop)
+}
+
+/// Takes the first one of these out of the line, and says whose it was. One that is being opened already comes.
+fn take_out<R: Runtime>(app: &AppHandle<R>, which: impl Fn(&Waiting) -> bool) -> Option<By> {
+    let hub = app.state::<Hub>();
+    let mut line = lock(&hub.line);
+    let at = line.waiting.iter().position(|one| !one.starts && which(one))?;
+    let one = line.waiting.remove(at);
+    line.tell(app);
+    Some(one.by)
 }
 
 /// The user does not want this one to wait any more, whatever the limit says.
@@ -340,22 +431,32 @@ pub fn queue_start<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u64) -> R
         one.starts = true;
         (one.new.clone(), one.by)
     };
-    begin(&app, id, new, by)
+    begin(&app, id, new, by)?;
+    if by != By::User {
+        let _ = app.emit("noted", ()); // its schedule says something else now
+    }
+    Ok(())
 }
 
-/// Takes one out of the line. One that is being opened already comes.
+/// Takes one out of the line, because the user says so.
 #[tauri::command(async)]
-pub fn queue_remove<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u64) {
-    let mut line = lock(&hub.line);
-    line.waiting.retain(|one| one.view.id != id || one.starts);
-    line.tell(&app);
+pub fn queue_remove<R: Runtime>(app: AppHandle<R>, id: u64) {
+    if let Some(By::Schedule(schedule)) = take_out(&app, |one| one.view.id == id) {
+        app.state::<Hub>().planned.ran(schedule, How::Skipped, "removed");
+        let _ = app.emit("noted", ());
+    }
 }
 
-/// Once after each look at the board: sees whether there is room for the next one in the line, and opens it. It reads
-/// how full the computer is only while the user wants to be warned of it, and does nothing when nobody waits either.
+/// Once after each look at the board: sees whether a schedule is due, which most of the time is the comparison of two
+/// numbers, and whether there is room for the next one in the line, and opens it. It reads how full the computer is only
+/// while the user wants to be warned of it, and does nothing for the line when nobody waits either.
 /// `snapshot`: the board. `now`: milliseconds since 1970.
 pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
     let hub = app.state::<Hub>();
+    // A clock that was set back must not keep the watch waiting.
+    if !(0..LOOKS).contains(&((hub.around.clock)() - hub.planned.looked.load(Ordering::Relaxed))) {
+        look_at_clock(app);
+    }
     let settings = lock(&hub.settings).get();
     // Nobody else ever waits for this lock. A new meter takes its first look, and can say something after the next one.
     let mut meter = lock(&hub.meter);
@@ -392,23 +493,25 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
     if room.is_ok() && !soon && !hub.leaves() && !line.waiting.iter().any(|one| one.starts) {
         if let Some(one) = line.waiting.first_mut() {
             one.starts = true;
-            next = Some((one.view.id, one.new.clone(), one.by));
+            next = Some((one.view.id, one.new.clone(), one.by, one.view.schedule.clone()));
             line.opened = Some(now);
         }
     }
     line.tell(app);
     drop(line);
-    let Some((id, new, by)) = next else { return };
+    let Some((id, new, by, schedule)) = next else { return };
     // Its folder, or one in PATH, can be on a disk that never answers, and the board must not stand still for it.
     let app = app.clone();
     std::thread::spawn(move || {
-        let (tool, folder) = (new.tool.clone(), new.folder.clone());
+        let (tool, folder, name) = (new.tool.clone(), new.folder.clone(), schedule.unwrap_or_default());
         match begin(&app, id, new, by) {
-            Ok(()) => note(&app, Kind::Started, String::new(), tool, folder, "queue"),
+            Ok(()) => note(&app, Kind::Started, name, tool, folder, "queue"),
             Err("updating") => {} // the new version may still not come, and then it has its place
             Err(why) => {
-                queue_remove(app.clone(), app.state(), id);
-                note(&app, Kind::Skipped, String::new(), tool, folder, why);
+                if let Some(By::Schedule(id)) = take_out(&app, |one| one.view.id == id) {
+                    app.state::<Hub>().planned.ran(id, How::Failed, why);
+                }
+                note(&app, Kind::Skipped, name, tool, folder, why);
             }
         }
     });
@@ -417,4 +520,167 @@ pub fn tick<R: Runtime>(app: &AppHandle<R>, snapshot: &Snapshot, now: i64) {
 /// How many agents wait in the line.
 pub fn waiting(hub: &Hub) -> usize {
     lock(&hub.line).waiting.len()
+}
+
+/// A schedule as the page shows it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleView {
+    #[serde(flatten)]
+    schedule: Schedule,
+    /// When it is due next, in milliseconds since 1970. Nothing while it is off.
+    next: Option<i64>,
+    /// Its last run is still there, in a terminal or in the line. Until it is gone there is no other one.
+    open: bool,
+}
+
+/// Whether a run of this schedule is still there. The line is looked at first: one that leaves it has its terminal
+/// already, and would be found nowhere the other way round.
+fn runs(hub: &Hub) -> HashSet<u64> {
+    let of = |by: By| match by {
+        By::Schedule(id) => Some(id),
+        By::User => None,
+    };
+    let mut runs: HashSet<u64> = lock(&hub.line).waiting.iter().filter_map(|one| of(one.by)).collect();
+    runs.extend(lock(&hub.terminals).open.values().filter_map(|open| of(open.by)));
+    runs
+}
+
+#[tauri::command(async)]
+pub fn schedules(hub: State<Hub>) -> Vec<ScheduleView> {
+    let (list, runs, now, local) = (hub.planned.list(), runs(&hub), (hub.around.clock)(), hub.around.local);
+    // The one time of a week that it has can be left out, on the day on which the clock is set.
+    let next = |s: &Schedule| next_after(&s.when, now, local).or_else(|| next_after(&s.when, now + FAR, local));
+    list.into_iter().map(|s| ScheduleView { next: s.on.then(|| next(&s)).flatten().map(|at| at * 1000), open: runs.contains(&s.id), schedule: s }).collect()
+}
+
+/// Keeps a new schedule, or another version of one. What waits in the line for one that the user has switched off, or that
+/// is another agent now, must not start any more.
+#[tauri::command(async)]
+pub fn schedule_put<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, schedule: Schedule) -> Result<Schedule, &'static str> {
+    if schedule.on {
+        // What was due until now is decided with what was there until now. Without this look one that is switched on right
+        // after its minute would start at once, and the page has said that it is due tomorrow.
+        look_at_clock(&app);
+    }
+    let old = hub.planned.get(schedule.id);
+    let new = hub.planned.with(|kept| kept.put(schedule))?;
+    let other = |old: Schedule| (old.on && !new.on) || (old.tool, old.folder, old.account) != (new.tool.clone(), new.folder.clone(), new.account.clone());
+    if old.is_some_and(other) && take_out(&app, |one| one.by == By::Schedule(new.id)).is_some() {
+        hub.planned.ran(new.id, How::Skipped, "off");
+    }
+    Ok(new)
+}
+
+/// Its terminal stays open, if it has one. What waits for it in the line goes with it.
+#[tauri::command(async)]
+pub fn schedule_remove<R: Runtime>(app: AppHandle<R>, hub: State<Hub>, id: u64) -> Result<(), &'static str> {
+    hub.planned.with(|kept| kept.remove(id))?;
+    take_out(&app, |one| one.by == By::Schedule(id));
+    Ok(())
+}
+
+/// The user wants to see it run now, whether it is on or not.
+#[tauri::command(async)]
+pub fn schedule_run<R: Runtime>(app: AppHandle<R>, id: u64) -> Result<(), &'static str> {
+    run(&app, id, true)
+}
+
+/// Sees which schedules are due, and starts them. One after the other: the second one has to see that the first one takes
+/// a place.
+fn look_at_clock<R: Runtime>(app: &AppHandle<R>) {
+    let hub = app.state::<Hub>();
+    let mut watch = lock(&hub.planned.watch);
+    let Some(list) = hub.planned.list_now() else { return }; // the next look at the board comes soon
+    let now = (hub.around.clock)();
+    hub.planned.looked.store(now, Ordering::Relaxed);
+    let calls = watch.look(now, &list, hub.around.local);
+    drop(watch);
+    if calls.is_empty() {
+        return;
+    }
+    // A folder can be on a disk that never answers, and the board must not stand still for it.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for call in calls {
+            match call {
+                Call::Run(id) => drop(run(&app, id, false)),
+                Call::Missed(id) => {
+                    let hub = app.state::<Hub>();
+                    let Some(s) = hub.planned.get(id) else { continue };
+                    hub.planned.ran(id, How::Missed, "");
+                    note(&app, Kind::Missed, s.name, s.tool, s.folder, "asleep");
+                }
+            }
+        }
+    });
+}
+
+/// Starts an agent for this schedule, as it is at this moment, and writes down what became of it. `asked`: by the user,
+/// and not by the clock.
+fn run<R: Runtime>(app: &AppHandle<R>, id: u64, asked: bool) -> Result<(), &'static str> {
+    let hub = app.state::<Hub>();
+    let s = hub.planned.get(id).filter(|s| asked || s.on).ok_or("gone")?;
+    let begins = || {
+        if runs(&hub).contains(&id) {
+            return Err("open");
+        }
+        let new = New { tool: s.tool.clone(), folder: s.folder.clone(), account: s.account.clone(), phone: s.phone, first: Some(s.first.clone()) }.certain(&hub)?;
+        let started = start(app, new.clone(), By::Schedule(id))?;
+        if let Started::Opened(_) = started {
+            has_run(&hub, id, &new);
+        }
+        Ok(started)
+    };
+    // A second click, or a click at the very minute.
+    let started = if lock(&hub.planned.starts).insert(id) {
+        let started = begins();
+        lock(&hub.planned.starts).remove(&id);
+        started
+    } else {
+        Err("open")
+    };
+    let (kind, why) = match started {
+        Ok(Started::Opened(_)) => (Kind::Started, "schedule"),
+        Ok(Started::Queued(number)) => {
+            // The line can have started it by now, and has written that down, or will once this is no longer held.
+            hub.planned.with(|kept| {
+                if lock(&hub.line).at(number).is_some() {
+                    kept.ran(id, Ran { at: now_ms(), how: How::Queued, why: String::new() });
+                }
+            });
+            (Kind::Queued, "schedule")
+        }
+        // The app ends, or a new version comes. The user hears it now, or reads later why nothing was there.
+        Err("updating") if asked => return Err("updating"),
+        Err(why) => {
+            hub.planned.ran(id, if matches!(why, "open" | "updating") { How::Skipped } else { How::Failed }, why);
+            (Kind::Skipped, why)
+        }
+    };
+    note(app, kind, s.name.clone(), s.tool.clone(), s.folder.clone(), why);
+    if kind == Kind::Skipped { Err(why) } else { Ok(()) }
+}
+
+/// A terminal has opened for a schedule. So the user can have seen it run, if it still says what it said then: `new` is
+/// what was opened.
+fn has_run(hub: &Hub, id: u64, new: &New) {
+    let Some(s) = hub.planned.get(id) else { return };
+    let account = s.account.is_none() || s.account == new.account;
+    let same = s.tool == new.tool && account && hub.folder(&s.folder).is_ok_and(|folder| folder == Path::new(&new.folder));
+    hub.planned.with(|kept| {
+        kept.ran(id, Ran { at: now_ms(), how: How::Started, why: String::new() });
+        let still = |now: &Schedule| (now.id, &now.tool, &now.folder, &now.account) == (id, &s.tool, &s.folder, &s.account);
+        if same && kept.list().iter().any(still) {
+            kept.tried(id);
+        }
+    });
+}
+
+/// The first message of an agent could not be sent. A schedule that has opened it has not done what the user wanted then,
+/// though its terminal is there.
+pub fn unsent(hub: &Hub, by: By, why: &str) {
+    if let By::Schedule(id) = by {
+        hub.planned.ran(id, How::Failed, why);
+    }
 }

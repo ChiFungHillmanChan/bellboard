@@ -1,11 +1,13 @@
 //! The app's own commands, called the way the page calls them, with a stand-in for `claude`.
 
 use super::*;
+use bellboard_core::clock::Local;
 use bellboard_core::load::Load;
 use bellboard_core::types::{AccountInfo, Status, Subagent};
 use bellboard_core::usage::Limit;
 use serde_json::json;
 use std::fs;
+use std::sync::atomic::AtomicI64;
 use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY};
 use tauri::webview::InvokeRequest;
 use tauri::{Listener as _, WebviewWindow};
@@ -2324,11 +2326,32 @@ struct Lined {
     app: App<MockRuntime>,
     window: WebviewWindow<MockRuntime>,
     load: Arc<Mutex<Load>>,
+    /// The time that its schedules go by, in seconds since 1970. It stands still until the test says something else.
+    clock: Arc<AtomicI64>,
+}
+
+/// The time of a day that no calendar has: see `Lined::with`.
+const fn at(hour: i64, minute: i64) -> i64 {
+    (20_000 * 24 + hour) * 3600 + minute * 60
 }
 
 impl Lined {
     fn new(claude: &str) -> Self {
+        Lined::with(claude, &[])
+    }
+    /// With these schedules from before, on and tried, each for a folder of its name. It is 08:56 when the app starts, on
+    /// a computer in London without summer time.
+    fn with(claude: &str, schedules: &[(&str, Value)]) -> Self {
         let place = place(claude);
+        let saved: Vec<Value> = schedules.iter().zip(1..).map(|((name, more), id)| planned(&place, name, json!({ "id": id, "on": true, "tried": true }), more)).collect();
+        fs::create_dir_all(place.base.join("data")).unwrap();
+        fs::write(place.base.join("data/schedules.json"), json!(saved).to_string()).unwrap();
+        let clock = Arc::new(AtomicI64::new(at(8, 56)));
+        let time = clock.clone();
+        let local = |secs: i64| {
+            let (days, minutes) = (secs.div_euclid(86_400), secs.rem_euclid(86_400) / 60);
+            Local { year: days as i32, month: 1, day: 1, hour: (minutes / 60) as u8, minute: (minutes % 60) as u8, weekday: ((days + 4) % 7) as u8 }
+        };
         fs::write(place.base.join("bin/codex"), claude).unwrap();
         let load = Arc::new(Mutex::new(Load { cpu: Some(10.0), mem: 10.0, pressure: None }));
         let now = load.clone();
@@ -2338,9 +2361,9 @@ impl Lined {
         };
         let working = |board: &Snapshot| board.groups.iter().flat_map(|g| &g.sessions).filter(|s| s.terminal.is_some() && s.lamp() == Lamp::Working).count();
         let mut app = with_hub(mock_builder()).build(mock_context(noop_assets())).unwrap();
-        start_with(&mut app, installed, auto::Around { working, meter: Box::new(meter) }).unwrap();
+        start_with(&mut app, installed, auto::Around { working, meter: Box::new(meter), clock: Box::new(move || time.load(Ordering::SeqCst)), local }).unwrap();
         let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
-        Lined { place, app, window, load }
+        Lined { place, app, window, load, clock }
     }
     fn hub(&self) -> State<'_, Hub> {
         self.app.state()
@@ -2397,6 +2420,61 @@ impl Lined {
         lock(&self.hub().terminals).open.values().for_each(Open::close);
         until("all have ended", || lock(&self.hub().terminals).open.is_empty().then_some(()));
     }
+    /// The next moment that the app sees is this one. If that is far away, the computer has slept.
+    fn sleeps_until(&self, time: i64) {
+        self.clock.store(time, Ordering::SeqCst);
+        until("the app has looked at the clock", || {
+            assert!(self.hub().look_now(BOARD_MUST_LOOK));
+            (self.hub().planned.looked.load(Ordering::SeqCst) == time).then_some(())
+        });
+    }
+    /// The time goes on until this moment, and the app looks at the clock by itself, as often as it has to.
+    fn goes_on_until(&self, time: i64) {
+        let now = self.clock.load(Ordering::SeqCst);
+        (now + 60..=time).step_by(60).for_each(|time| self.sleeps_until(time));
+        assert_eq!(self.clock.load(Ordering::SeqCst), time);
+    }
+    /// The user saves a new schedule for a folder of this name.
+    fn plan(&self, name: &str, more: Value) -> Result<Value, Value> {
+        call(&self.window, "schedule_put", json!({ "schedule": planned(&self.place, name, json!({}), &more) }))
+    }
+    /// The user changes something of one.
+    fn change(&self, id: u64, more: Value) -> Result<Value, Value> {
+        let mut schedule = self.schedule(id);
+        for view in ["next", "open"] {
+            schedule.as_object_mut().unwrap().remove(view);
+        }
+        schedule.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        call(&self.window, "schedule_put", json!({ "schedule": schedule }))
+    }
+    fn schedule(&self, id: u64) -> Value {
+        let all = call(&self.window, "schedules", json!({})).unwrap();
+        all.as_array().unwrap().iter().find(|one| one["id"] == id).cloned().unwrap_or(Value::Null)
+    }
+    /// "Run now", or "Try now".
+    fn run(&self, id: u64) -> Result<Value, Value> {
+        call(&self.window, "schedule_run", json!({ "id": id }))
+    }
+    /// What the list says that became of it the last time, and why.
+    fn ran(&self, id: u64) -> String {
+        let ran = &self.schedule(id)["last"];
+        format!("{} {}", ran["how"].as_str().unwrap_or("never"), ran["why"].as_str().unwrap_or_default()).trim_end().to_string()
+    }
+    /// How many terminals there have been.
+    fn opened(&self) -> u32 {
+        lock(&self.hub().terminals).last
+    }
+}
+
+/// A schedule as the page saves it: every day at nine.
+fn planned(place: &Place, name: &str, state: Value, more: &Value) -> Value {
+    let folder = place.base.join("work").join(name);
+    fs::create_dir_all(&folder).unwrap();
+    let mut schedule = json!({ "id": 0, "name": format!("My {name}"), "tool": "claude", "folder": folder, "account": null, "first": "go on", "phone": false, "when": { "kind": "daily", "at": 540 }, "on": false, "tried": false, "last": null });
+    for more in [&state, more] {
+        schedule.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    }
+    schedule
 }
 
 fn last(folder: &Value) -> String {
@@ -2606,6 +2684,212 @@ fn an_agent_that_the_app_starts_by_itself_waits_in_the_line_without_a_question()
     let by = |id: u32| hub.with_terminal(id, |open| open.by);
     assert_eq!((by(first), by(second)), (Ok(By::Schedule(7)), Ok(By::Schedule(8))), "whose it is, is known as long as it is open");
     lined.end();
+}
+
+/// The user has put someone in line. When there is room, what the clock starts does not take it.
+#[test]
+fn what_the_app_starts_by_itself_goes_to_the_end_of_the_line_also_when_there_is_room() {
+    let lined = Lined::new(RESTING_STAND_IN);
+    let _works = lined.full();
+    assert_eq!(lined.ask("first", json!({}), Some(true)), Err(json!("queued")));
+    lined.plan("second", json!({})).unwrap();
+    {
+        // Until this is dropped the app does not come as far as its line.
+        let hub = lined.hub();
+        let _still = lock(&hub.meter);
+        lock(&hub.settings).set(&json!({ "mostWorking": 0 })).unwrap();
+        assert_eq!(auto::room(lined.app.handle()), Ok(()));
+        assert_eq!(lined.run(1), Ok(Value::Null));
+        assert_eq!((lined.waits(), lined.ran(1)), (vec!["first".to_string(), "second".to_string()], "queued".into()));
+    }
+    until("both start", || (lined.log("started").len() == 2).then_some(()));
+    assert_eq!(lined.log("started"), [entry("first", "queue"), entry("second", "queue")]);
+    lined.end();
+}
+
+#[test]
+fn a_schedule_can_be_on_once_the_user_has_seen_it_run() {
+    let lined = Lined::new(TYPING_STAND_IN);
+    let hub = lined.hub();
+    let (send, opened) = channel();
+    lined.app.listen_any("terminal-opened", move |event| drop(send.send(serde_json::from_str::<Value>(event.payload()).unwrap())));
+    let no = |code: &str| Err(json!(code));
+    assert_eq!(call(&lined.window, "schedules", json!({})), Ok(json!([])));
+    assert_eq!(lined.plan("nightly", json!({ "folder": " " })), no("badFolder"));
+    assert_eq!(lined.plan("nightly", json!({ "tool": "codex", "phone": true })), no("badPhone"));
+    assert_eq!(lined.plan("nightly", json!({ "first": "go on\n" })).unwrap()["id"], 1);
+    assert_eq!((lined.change(1, json!({ "on": true })), lined.plan("nightly", json!({ "id": 7 }))), (no("tryFirst"), no("gone")));
+    assert_eq!((lined.run(7), lined.opened()), (no("gone"), 0));
+
+    assert_eq!(lined.run(1), Ok(Value::Null));
+    let folder = lined.folder("nightly");
+    assert_eq!(opened.try_recv(), Ok(json!({ "id": 1, "key": null, "tool": "claude", "folder": folder, "cols": 100, "rows": 30, "schedule": 1 })), "the page knows which one it is by now");
+    let one = lined.schedule(1);
+    assert!((now_ms() - one["last"]["at"].as_i64().unwrap()).abs() < 60_000);
+    assert_eq!((&one["last"]["how"], &one["tried"], &one["on"], &one["open"], &one["next"]), (&json!("started"), &json!(true), &json!(false), &json!(true), &Value::Null));
+    assert_eq!(lined.log("started"), [entry("nightly", "schedule")]);
+    assert_eq!(call(&lined.window, "activity", json!({})).unwrap()[0]["name"], "My nightly", "the log says which one it was");
+    until("its first message is sent", || (fs::read_to_string(folder.join("sent")).unwrap_or_default() == "go on\n").then_some(()));
+
+    // There is never a second one beside it, and the first one is left alone.
+    assert_eq!((lined.run(1), lined.ran(1), lined.opened()), (no("open"), "skipped open".into(), 1));
+    assert_eq!(lined.log("skipped"), [entry("nightly", "open")]);
+    assert_eq!(hub.with_terminal(1, |open| open.by), Ok(By::Schedule(1)));
+
+    assert_eq!(lined.change(1, json!({ "on": true })).unwrap()["on"], true);
+    assert_eq!(lined.schedule(1)["next"], at(9, 0) * 1000);
+    let other = lined.change(1, json!({ "folder": lined.folder("other"), "on": true })).unwrap();
+    assert_eq!((&other["on"], &other["tried"]), (&json!(false), &json!(false)), "nobody has seen what it does there");
+    lined.end();
+    until("it is known", || (lined.schedule(1)["open"] == false).then_some(()));
+    assert_eq!(call(&lined.window, "schedule_remove", json!({ "id": 1 })), Ok(Value::Null));
+    assert_eq!(call(&lined.window, "schedules", json!({})), Ok(json!([])));
+}
+
+#[test]
+fn a_schedule_runs_at_its_minute_and_what_was_missed_never_runs() {
+    let every_day = |minute: u16| json!({ "when": { "kind": "daily", "at": minute } });
+    let lined = Lined::with(RESTING_STAND_IN, &[("nightly", every_day(540)), ("off", json!({ "on": false }))]);
+    lined.goes_on_until(at(8, 59));
+    assert_eq!((lined.opened(), lined.ran(1)), (0, "never".into()));
+    lined.goes_on_until(at(9, 0));
+    let id = until("it runs", || lined.is_open("nightly"));
+    until("that is written down", || (lined.ran(1) == "started").then_some(()));
+    assert_eq!(lined.log("started"), [entry("nightly", "schedule")]);
+    // It is still there when it is due again, a little later as the user has said so in between.
+    assert_eq!(lined.change(1, every_day(543)).unwrap()["on"], true);
+    lined.goes_on_until(at(9, 3));
+    until("that is written down", || (lined.ran(1) == "skipped open").then_some(()));
+    assert_eq!((lined.opened(), lined.is_open("nightly")), (1, Some(id)), "it goes on, and there is no other one");
+    lined.end();
+
+    // The computer sleeps until the next day.
+    lined.sleeps_until(at(24 + 9, 30));
+    until("that is written down", || (lined.ran(1) == "missed").then_some(()));
+    assert_eq!(lined.schedule(1)["next"], at(48 + 9, 3) * 1000);
+    lined.goes_on_until(at(24 + 9, 36));
+    lined.stays();
+    assert_eq!((lined.opened(), lined.log("missed"), lined.ran(2)), (1, vec![entry("nightly", "asleep")], "never".into()));
+}
+
+/// The list says "tomorrow" by then.
+#[test]
+fn a_schedule_that_is_switched_on_after_its_minute_does_not_run_that_day() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("nightly", json!({ "on": false }))]);
+    lined.goes_on_until(at(8, 59));
+    lined.sleeps_until(at(8, 59) + 50);
+    lined.clock.store(at(9, 0) + 5, Ordering::SeqCst); // too soon for the next look
+    assert_eq!(lined.change(1, json!({ "on": true })).unwrap()["on"], true);
+    assert_eq!(lined.schedule(1)["next"], at(24 + 9, 0) * 1000);
+    lined.sleeps_until(at(9, 1));
+    lined.goes_on_until(at(9, 6));
+    lined.stays();
+    assert_eq!((lined.opened(), lined.ran(1)), (0, "never".into()));
+}
+
+/// Two are due at the same minute, and there is room for one.
+#[test]
+fn a_run_waits_in_the_line_like_everyone_else() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("one", json!({})), ("two", json!({})), ("three", json!({ "on": false }))]);
+    let hub = lined.hub();
+    lined.set(json!({ "mostWorking": 1 }));
+    // In that folder it works at once, and does not end.
+    lined.change(1, json!({ "folder": lined.folder("busy") })).unwrap();
+    lined.run(1).unwrap();
+    let works = until("it works", || hub.session_in(1).filter(|s| s.lamp() == Lamp::Working));
+    assert_eq!(lined.schedule(1)["tried"], true);
+
+    lined.goes_on_until(at(9, 0));
+    until("that is written down", || (lined.ran(2) == "queued").then_some(()));
+    until("in the log too", || (lined.log("queued") == [entry("two", "schedule")]).then_some(()));
+    let queue = lined.auto()["queue"].clone();
+    assert_eq!((&queue[0]["schedule"], &queue[0]["first"], &queue[0]["why"]), (&json!("My two"), &json!("go on"), &json!("most")));
+    assert_eq!((lined.schedule(2)["open"].clone(), lined.opened()), (json!(true), 1));
+    assert_eq!((lined.run(2), lined.waits()), (Err(json!("open")), vec!["two".to_string()]), "one that waits is enough");
+
+    // What the user does not want any more does not start.
+    let remove = |id: u64| call(&lined.window, "queue_remove", json!({ "id": id })).unwrap();
+    remove(1);
+    assert_eq!((lined.ran(2), lined.waits()), ("skipped removed".into(), vec![]));
+    lined.run(2).unwrap();
+    lined.change(2, json!({ "on": false })).unwrap();
+    assert_eq!((lined.ran(2), lined.waits()), ("skipped off".into(), vec![]));
+    lined.run(3).unwrap();
+    lined.change(3, json!({ "folder": lined.folder("other") })).unwrap();
+    assert_eq!((lined.ran(3), lined.waits()), ("skipped off".into(), vec![]));
+    lined.run(3).unwrap();
+    call(&lined.window, "schedule_remove", json!({ "id": 3 })).unwrap();
+    assert_eq!((lined.schedule(3), lined.waits()), (Value::Null, vec![]));
+
+    // One can fail when its turn comes, and one that nobody has tried yet has been tried when it has run.
+    assert_eq!(lined.plan("gone", json!({})).unwrap()["id"], 4, "a number is given once");
+    assert_eq!(lined.plan("new", json!({})).unwrap()["id"], 5);
+    for id in [4, 5, 2] {
+        lined.run(id).unwrap();
+    }
+    assert_eq!((lined.waits(), lined.ran(5), lined.schedule(5)["tried"].clone()), (vec!["gone".to_string(), "new".into(), "two".into()], "queued".into(), json!(false)));
+    fs::remove_dir(lined.folder("gone")).unwrap();
+    says(&lined.place, &works, "idle");
+    until("the last one starts", || (lined.log("started").len() == 3).then_some(()));
+    assert_eq!(lined.log("started"), [entry("busy", "schedule"), entry("new", "queue"), entry("two", "queue")]);
+    assert_eq!(lined.log("skipped").last(), Some(&entry("gone", "noFolder")));
+    assert_eq!([4, 5, 2].map(|id| (lined.ran(id), lined.schedule(id)["tried"] == true)), [("failed noFolder".into(), false), ("started".into(), true), ("started".into(), true)]);
+    // The user starts one of the line at once.
+    lined.set(json!({ "mostWorking": 1 }));
+    let works = Agent::new(&lined.window, &lined.place, "claude", "busy", None);
+    works.key(Lamp::Working);
+    lined.plan("now", json!({})).unwrap();
+    lined.run(6).unwrap();
+    assert_eq!(lined.ran(6), "queued");
+    let id = lined.auto()["queue"][0]["id"].as_u64().unwrap();
+    assert_eq!(call(&lined.window, "queue_start", json!({ "id": id })), Ok(Value::Null));
+    assert_eq!((lined.ran(6), lined.schedule(6)["tried"].clone()), ("started".into(), json!(true)));
+    lined.end();
+}
+
+#[test]
+fn a_run_that_does_not_do_what_the_user_wanted_has_failed() {
+    let lined = Lined::with(TYPING_STAND_IN, &[("gone", json!({})), ("busy", json!({}))]);
+    let hub = lined.hub();
+    fs::remove_dir(lined.folder("gone")).unwrap();
+    assert_eq!((lined.run(1), lined.ran(1)), (Err(json!("noFolder")), "failed noFolder".into()));
+    assert_eq!((lined.log("skipped"), lined.opened()), (vec![entry("gone", "noFolder")], 0));
+    // This one works all the time, so its first message never goes out. As if it had waited for long enough.
+    assert_eq!((lined.run(2), lined.ran(2)), (Ok(Value::Null), "started".into()));
+    lock(&hub.terminals).open.get_mut(&1).unwrap().first.as_mut().unwrap().since = Instant::now().checked_sub(FIRST_WAITS).unwrap();
+    until("the list says so", || (lined.ran(2) == "failed notIdle").then_some(()));
+    until("and the log", || (lined.log("unsent") == [entry("busy", "notIdle")]).then_some(()));
+    assert_eq!(lined.is_open("busy"), Some(1), "it stays open for the user");
+    lined.end();
+}
+
+/// Being on the phone sends the conversation to the maker of the tool. The switch is about agents that the user starts.
+#[test]
+fn the_switch_for_the_phone_says_nothing_about_a_schedule() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("plain", json!({ "phone": false })), ("phone", json!({ "phone": true }))]);
+    let args = |name: &str| until("it starts", || fs::read_to_string(lined.folder(name).join("args")).ok().filter(|args| args.ends_with('\n')));
+    lined.set(json!({ "phoneNew": true }));
+    lined.run(1).unwrap();
+    assert!(!args("plain").contains("remote"), "{}", args("plain"));
+    lined.set(json!({ "phoneNew": false }));
+    lined.run(2).unwrap();
+    assert!(args("phone").contains("--remote-control"), "{}", args("phone"));
+    lined.end();
+}
+
+/// While a new version is put in place nothing starts. That can still fail, and the run is not made up for then.
+#[test]
+fn nothing_is_run_while_the_app_leaves() {
+    let lined = Lined::with(RESTING_STAND_IN, &[("nightly", json!({}))]);
+    lined.hub().updates.store(true, Ordering::SeqCst);
+    assert_eq!((lined.run(1), lined.ran(1)), (Err(json!("updating")), "never".into()));
+    lined.goes_on_until(at(9, 0));
+    until("the user can read why", || (lined.ran(1) == "skipped updating").then_some(()));
+    assert_eq!(lined.log("skipped"), [entry("nightly", "updating")]);
+    update::stay(&lined.hub());
+    lined.goes_on_until(at(9, 2));
+    lined.stays();
+    assert_eq!(lined.opened(), 0);
 }
 
 /// Being on the phone sends the conversation to the maker of the tool. The switch for new agents can be moved while one

@@ -281,7 +281,6 @@ struct Open {
     redrawn: Option<Instant>,
     since: Instant,
     /// Who has asked for it.
-    #[cfg_attr(not(test), allow(dead_code))] // for the schedules
     by: By,
     /// An agent that the app has opened by itself, and that no page has shown yet. Should it end like that, the user
     /// hears what stood in it: see `last_words`.
@@ -321,6 +320,9 @@ struct TerminalView {
     /// What it wrote is only right in a picture of the same size.
     cols: u16,
     rows: u16,
+    /// The number of the schedule that has opened it. The page shows it at once when the user has just asked for that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule: Option<u64>,
 }
 
 impl Terminals {
@@ -343,7 +345,11 @@ impl Open {
 
     fn view(&self) -> TerminalView {
         let ((cols, rows), folder) = (self.size, self.folder.to_string_lossy().into_owned());
-        TerminalView { id: self.terminal.id, key: self.terminal.key.clone(), tool: self.tool.clone(), folder, cols, rows }
+        let schedule = match self.by {
+            By::Schedule(id) => Some(id),
+            By::User => None,
+        };
+        TerminalView { id: self.terminal.id, key: self.terminal.key.clone(), tool: self.tool.clone(), folder, cols, rows, schedule }
     }
 
     /// Whether it was opened for the user's shell. An agent that was started in it can end, or be put aside,
@@ -424,6 +430,8 @@ struct Hub {
     line: Mutex<auto::Line>,
     /// How full the computer is. There only while the user wants to be warned of that.
     meter: Mutex<Option<auto::Meter>>,
+    /// The schedules, with locks of their own: see `auto::Planned`.
+    planned: auto::Planned,
     around: auto::Around,
 }
 
@@ -1269,9 +1277,9 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
             let ready = first.idle.is_some_and(|since| still() || since.elapsed() >= STILL_LONGEST);
             let first = open.first.take_if(|first| ready || first.since.elapsed() >= FIRST_WAITS)?;
             // For the log: the terminal can be gone when it is known how this ends.
-            Some((first, open.tool.clone(), open.folder.to_string_lossy().into_owned()))
+            Some((first, open.tool.clone(), open.folder.to_string_lossy().into_owned(), open.by))
         });
-        let (Some((mut first, tool, folder)), app) = (first, app.clone()) else { continue };
+        let (Some((mut first, tool, folder, by)), app) = (first, app.clone()) else { continue };
         std::thread::spawn(move || {
             let (hub, before) = (app.state::<Hub>(), first.typed);
             let Err(why) = (if idle { say_to(&hub, id, &first.text, Some(&mut first.typed)) } else { Err("notIdle") }) else { return };
@@ -1291,6 +1299,7 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
                 }
             }
             let (key, name) = hub.session_in(id).map(|s| (s.key, s.name)).unzip();
+            auto::unsent(&hub, by, why);
             auto::note(&app, Kind::Unsent, name.unwrap_or_default(), tool, folder, why);
             let _ = app.emit("first-unsent", Unsent { key, id, why, text: first.text });
         });
@@ -1727,6 +1736,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         activities: Mutex::new(Activities::open(data_dir.join("activity.json"))),
         line: Mutex::default(),
         meter: Mutex::default(),
+        planned: auto::Planned::open(data_dir.join("schedules.json"), &around),
         around,
     });
     let (searched, first) = channel();
@@ -1770,6 +1780,10 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             auto::get_auto,
             auto::queue_start,
             auto::queue_remove,
+            auto::schedules,
+            auto::schedule_put,
+            auto::schedule_remove,
+            auto::schedule_run,
             update::get_newer,
             update::update_now
         ])
