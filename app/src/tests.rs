@@ -401,7 +401,7 @@ fn open_answer_and_stop() {
     fs::write(config.join("sessions").join(format!("{}.json", outside.id())), status.to_string()).unwrap();
     call(&window, "set_settings", json!({ "patch": { "refreshMs": 1000 } })).unwrap();
     until("the outside one is on the board", || find("claude:s9"));
-    assert_eq!(open(json!({ "continue": { "key": "claude:s9" } })), Err(json!("cannotContinue")));
+    assert_eq!(open(json!({ "continue": { "key": "claude:s9", "shown": "" } })), Err(json!("cannotContinue")));
     assert!(outside.try_wait().unwrap().is_none(), "it is still running");
     outside.kill().unwrap();
     outside.wait().unwrap();
@@ -432,12 +432,12 @@ fn open_answer_and_stop() {
     fs::remove_file(config.join("args")).unwrap();
     let said = json!({ "type": "user", "cwd": work, "entrypoint": "cli", "message": { "content": "please" } });
     fs::write(config.join("projects/any/old-1.jsonl"), said.to_string()).unwrap();
-    assert_eq!(open(json!({ "continue": { "key": "past:claude:old-1" } })), Err(json!("gone")), "only what was on the list");
+    assert_eq!(open(json!({ "continue": { "key": "past:claude:old-1", "shown": "" } })), Err(json!("gone")), "only what was on the list");
     let past = call(&window, "past", json!({})).unwrap();
     let past = past.as_array().unwrap().iter().find(|p| p["key"] == "past:claude:old-1").expect("it is on the list");
     assert_eq!((&past["name"], &past["cwd"], &past["record"]), (&json!("please"), &json!(work), &Value::Null));
     assert_eq!(call(&window, "talk", json!({ "key": "past:claude:old-1" })).unwrap()[1][0]["text"], "please");
-    let id = open(json!({ "continue": { "key": "past:claude:old-1" } })).unwrap();
+    let id = open(json!({ "continue": { "key": "past:claude:old-1", "shown": "" } })).unwrap();
     let args = until("it starts", || fs::read_to_string(config.join("args")).ok().filter(|a| a.ends_with('\n')));
     assert!(args.ends_with(" --resume old-1\n"), "{args}");
     call(&window, "terminal_close", json!({ "id": id })).unwrap();
@@ -469,10 +469,10 @@ fn open_answer_and_stop() {
 
     // A conversation goes on with another account from the file where it began, and only by hand.
     fs::remove_file(theirs.join("args")).unwrap();
-    let id = open(json!({ "continue": { "key": "past:claude:old-1", "account": "work" } })).unwrap();
+    let id = open(json!({ "continue": { "key": "past:claude:old-1", "account": "work", "shown": "" } })).unwrap();
     let args = until("it starts", || fs::read_to_string(theirs.join("args")).ok().filter(|a| a.ends_with('\n')));
     assert!(args.ends_with(&format!(" --resume {}\n", config.join("projects/any/old-1.jsonl").display())), "{args}");
-    assert_eq!(open(json!({ "continue": { "key": "past:claude:old-1" } })), Err(json!("isOpen")), "two programs must not write one file");
+    assert_eq!(open(json!({ "continue": { "key": "past:claude:old-1", "shown": "" } })), Err(json!("isOpen")), "two programs must not write one file");
     call(&window, "terminal_close", json!({ "id": id })).unwrap();
     until("it has ended", nothing_runs);
     call(&window, "choose_account", json!({ "tool": "claude", "name": "" })).unwrap();
@@ -480,11 +480,11 @@ fn open_answer_and_stop() {
     let old = || call(&window, "past", json!({})).unwrap().as_array().unwrap().iter().find(|p| p["key"] == "past:claude:old-1").unwrap()["account"].clone();
     assert_eq!(old(), "work");
     fs::remove_file(theirs.join("args")).unwrap();
-    let id = until("it opens again", || open(json!({ "continue": { "key": "past:claude:old-1" } })).map_err(|e| assert_eq!(e, json!("isOpen"))).ok());
+    let id = until("it opens again", || open(json!({ "continue": { "key": "past:claude:old-1", "shown": "work" } })).map_err(|e| assert_eq!(e, json!("isOpen"))).ok());
     until("it starts with the same account", || fs::read_to_string(theirs.join("args")).ok().filter(|a| a.ends_with('\n')));
     call(&window, "terminal_close", json!({ "id": id })).unwrap();
     until("it has ended", nothing_runs);
-    let id = until("it opens again", || open(json!({ "continue": { "key": "past:claude:old-1", "account": "" } })).map_err(|e| assert_eq!(e, json!("isOpen"))).ok());
+    let id = until("it opens again", || open(json!({ "continue": { "key": "past:claude:old-1", "account": "", "shown": "work" } })).map_err(|e| assert_eq!(e, json!("isOpen"))).ok());
     call(&window, "terminal_close", json!({ "id": id })).unwrap();
     until("it has ended", nothing_runs);
     assert_eq!(old(), Value::Null, "it is back with the usual one");
@@ -502,8 +502,8 @@ fn open_answer_and_stop() {
     let said = json!({ "type": "event_msg", "payload": { "type": "item_completed", "item": { "type": "UserMessage", "content": [{ "text": "hello" }] } } });
     fs::write(day.join("rollout-old-2.jsonl"), format!("{meta}\n{said}\n")).unwrap();
     call(&window, "past", json!({})).unwrap();
-    let again = json!({ "continue": { "key": "past:codex:old-2" } });
-    assert_eq!(open(json!({ "continue": { "key": "past:codex:old-2", "account": "work" } })), Err(json!("cannotContinue")), "only Claude Code has a way for that");
+    let again = json!({ "continue": { "key": "past:codex:old-2", "shown": "" } });
+    assert_eq!(open(json!({ "continue": { "key": "past:codex:old-2", "account": "work", "shown": "" } })), Err(json!("cannotContinue")), "only Claude Code has a way for that");
     let id = open(again.clone()).unwrap();
     assert_eq!(open(again.clone()), Err(json!("isOpen")));
     // It rings its bell only, so an answer from here has to end the call.
@@ -3167,7 +3167,7 @@ fn a_conversation_that_is_just_being_opened_is_not_opened_again() {
     let said = json!({ "type": "user", "cwd": lined.folder("shop"), "entrypoint": "cli", "message": { "content": "please" } });
     fs::write(folder.join("old-1.jsonl"), said.to_string()).unwrap();
     call(&lined.window, "past", json!({})).unwrap();
-    let again = |ready: auto::Ready| open(lined.app.handle(), What::Continue { key: "past:claude:old-1".into(), account: None }, 100, 30, None, By::User, ready);
+    let again = |ready: auto::Ready| open(lined.app.handle(), What::Continue { key: "past:claude:old-1".into(), account: None, shown: String::new() }, 100, 30, None, By::User, ready);
     let twice = |stays: bool| {
         if stays {
             assert_eq!(again(&|_| Ok(())), Err("isOpen"), "its program runs already");
@@ -3757,7 +3757,7 @@ fn the_last_words_of_an_agent_that_nobody_has_seen_are_in_the_log() {
     let said = json!({ "type": "user", "cwd": moved.folder, "entrypoint": "cli", "message": { "content": "please" } });
     fs::write(lined.place.base.join(format!("config/projects/any/{id}.jsonl")), said.to_string()).unwrap();
     let s = until("its record is known", || hub.session_in(moved.id).filter(|s| s.record.is_some()));
-    let goes_on = call(&lined.window, "open_here", json!({ "what": { "continue": { "key": s.key } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    let goes_on = call(&lined.window, "open_here", json!({ "what": { "continue": { "key": s.key, "shown": s.account } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
     assert!(goes_on.is_ok(), "{goes_on:?}");
     ended(moved.id);
 
@@ -4144,30 +4144,80 @@ fn a_conversation_from_before_goes_on_only_once_it_is_known_with_which_account()
     let listed = call(&window, "past", json!({})).unwrap();
     let one = |key: &str| listed.as_array().unwrap().iter().find(|p| p["key"] == key).cloned().expect("it is on the list");
     assert_eq!(one("past:claude:old-1")["account"], Value::Null, "nobody can say more than who keeps it");
-    let goes_on = |key: &str, account: Option<&str>| call(&window, "open_here", json!({ "what": { "continue": { "key": key, "account": account } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    let goes_on = |key: &str, account: Option<&str>, shown: &str| call(&window, "open_here", json!({ "what": { "continue": { "key": key, "account": account, "shown": shown } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
     let all_end = || {
         lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
         until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
     };
-    assert_eq!(goes_on("past:claude:old-1", None), Err(json!("accountsUnread")));
+    assert_eq!(goes_on("past:claude:old-1", None, ""), Err(json!("accountsUnread")));
     assert!(lock(&hub.terminals).open.is_empty() && !talk.join("account").exists(), "nothing has begun");
-    assert!(goes_on("past:codex:old-2", None).is_ok(), "one of Codex goes on with nobody else, so there is nothing to know");
+    assert!(goes_on("past:codex:old-2", None, "").is_ok(), "one of Codex goes on with nobody else, so there is nothing to know");
     all_end();
 
     // With an account that the user names it goes on, and that is the first to read the file again.
     again();
     let seen = || until("it starts", || fs::read_to_string(talk.join("account")).ok().filter(|text| text.ends_with('\n')));
-    goes_on("past:claude:old-1", Some("work")).unwrap();
+    goes_on("past:claude:old-1", Some("work"), "").unwrap();
     let theirs = format!("{}\n", place.base.join("home/.claude-work").display());
     assert_eq!(seen(), theirs);
     assert!(hub.account(CLAUDE, "never").is_ok(), "all that the file knows of is there at once");
     all_end();
-    // The list is still the one from before. What is known now counts.
+    // The list is still the one from before. What is known now counts, and whoever has not seen that is told first.
     fs::remove_file(talk.join("account")).unwrap();
-    until("it opens again", || goes_on("past:claude:old-1", None).map_err(|e| assert_eq!(e, json!("isOpen"))).ok());
+    until("its program is gone", || (goes_on("past:claude:old-1", None, "") == Err(json!("otherAccount"))).then_some(()));
+    assert!(lock(&hub.terminals).open.is_empty() && !talk.join("account").exists(), "nothing has begun");
+    goes_on("past:claude:old-1", None, "work").unwrap();
     assert_eq!(seen(), theirs);
     assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap()["moved"], json!([["old-1", "work"]]));
     all_end();
+}
+
+/// The page can have asked for the list long ago. Whatever has happened since, "Continue" starts the account that the user
+/// sees there, or nothing.
+#[test]
+fn a_conversation_from_before_never_goes_on_with_an_account_that_the_user_has_not_seen() {
+    let place = place(RESTING_STAND_IN);
+    let (file, talk) = (set_up_accounts(&place), place.base.join("work/talk"));
+    let (app, window) = started();
+    let hub: &Hub = &app.state::<Hub>();
+    until("the board has been drawn", || lock(&hub.latest).0.is_some().then_some(()));
+    let listed = || {
+        let past = call(&window, "past", json!({})).unwrap();
+        past.as_array().unwrap().iter().find(|p| p["key"] == "past:claude:old-1").expect("it is on the list")["account"].clone()
+    };
+    let goes_on = |account: Option<&str>, shown: &str| call(&window, "open_here", json!({ "what": { "continue": { "key": "past:claude:old-1", "account": account, "shown": shown } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    let moved = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap()["moved"].clone();
+    /// Until the program of the last one is gone: before that no other answer comes.
+    fn at_last(ask: impl Fn() -> Result<Value, Value>) -> Result<Value, Value> {
+        until("its program is gone", || Some(ask()).filter(|answer| *answer != Err(json!("isOpen"))))
+    }
+    // It goes on, and this is the folder of the account that it has got. Then it ends.
+    let gets = |account: Option<&str>, shown: &str| {
+        at_last(|| goes_on(account, shown)).unwrap();
+        let seen = until("it starts", || fs::read_to_string(talk.join("account")).ok().filter(|text| text.ends_with('\n')));
+        lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+        until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+        fs::remove_file(talk.join("account")).unwrap();
+        Path::new(seen.trim_end()).strip_prefix(&place.base).unwrap().to_str().unwrap().to_string()
+    };
+    let refused = |shown: &str| {
+        let before = moved();
+        assert_eq!(at_last(|| goes_on(None, shown)), Err(json!("otherAccount")), "shown: {shown}");
+        assert!(lock(&hub.terminals).open.is_empty() && !talk.join("account").exists(), "nothing has begun");
+        assert_eq!(moved(), before);
+    };
+    assert_eq!(listed(), "work", "the file says so");
+    // The user picks the usual one. The page still has the list from before, and so has the app.
+    assert_eq!(gets(Some(""), "work"), "config");
+    assert_eq!(moved(), json!([]));
+    refused("work");
+    assert_eq!(gets(None, ""), "config", "also before anybody asks for the list again");
+    assert_eq!((moved(), listed()), (json!([]), Value::Null));
+    // And the other way round.
+    assert_eq!(gets(Some("work"), ""), "home/.claude-work");
+    refused("");
+    assert_eq!(gets(None, "work"), "home/.claude-work");
+    assert_eq!((moved(), listed()), (json!([["old-1", "work"]]), json!("work")));
 }
 
 /// An account that was only added is known to the file alone, and a rule for it must not wait for the next look.

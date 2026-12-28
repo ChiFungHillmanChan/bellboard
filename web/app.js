@@ -176,10 +176,12 @@ async function bringHere({ key }, account = null) {
   // It can take seconds. Someone who looks at something else by then stays there.
   const waiting = () => side.current.starting === about;
   try {
-    const id = await openHere({ continue: { key, account } }, about);
+    const id = await openHere({ continue: { key, account, shown: s.account ?? "" } }, about);
     brought.set(key, { id, account: about.account });
     if (waiting()) side.open(s, id);
   } catch (error) {
+    // What is here was too old. The right account comes with the words that ask for another click.
+    if (error === "otherAccount") await readPast();
     if (waiting()) side.current.starting = null;
     fail(key, error);
   }
@@ -552,9 +554,14 @@ function renderRecap() {
 
 // ---- conversations from before
 let showsPast = false;
+const fileOf = (s) => `${s.tool}:${s.sessionId}`; // with any account: it is one file
+/** Which of them are open now. */
+const openAgain = () => { const live = new Set(sessions().map(fileOf)); return (past ?? []).map(fileOf).filter((file) => live.has(file)).join(); };
+let wereOpen = ""; // the same when the list was asked for last
 async function readPast() {
   const list = await invoke("past").catch(() => null);
   past = (list ?? []).map((p) => ({ ...p, past: true, status: "past", pid: null, kind: "interactive", subagents: [], subagentTotal: 0, subagentRunning: 0, doing: null }));
+  wereOpen = openAgain();
   renderAwake();
 }
 $("past-toggle").addEventListener("click", () => {
@@ -568,8 +575,8 @@ function renderPast() {
   $("past").hidden = !showsPast;
   $("board").hidden = $("asks").hidden = showsPast;
   if (!showsPast) return;
-  const live = new Map(sessions().map((s) => [`${s.tool}:${s.sessionId}`, s])); // with any account: it is one file
-  const now = (p) => live.get(`${p.tool}:${p.sessionId}`);
+  const live = new Map(sessions().map((s) => [fileOf(s), s]));
+  const now = (p) => live.get(fileOf(p));
   const found = (past ?? []).filter((p) => matches(p, { chosen: new Set(), tool: filter.tool, text: filter.text }, toolOf(p)));
   const days = new Map();
   for (const p of found) {
@@ -883,9 +890,14 @@ function onState(next) {
   state = next;
   state.rules ??= [];
   state.accounts = (state.accounts ?? []).filter(isAccount);
-  if (unread && !state.accountsUnread) {
-    // Now it is known with which account a conversation from before goes on. The list was made without that.
-    if (past) readPast();
+  const known = unread && !state.accountsUnread;
+  // The list says with which account each conversation from before goes on. That was not known if nobody could read the
+  // accounts then, and it can be another one now for each that has gone on since.
+  if (past && (known || wereOpen !== openAgain())) {
+    wereOpen = openAgain();
+    readPast();
+  }
+  if (known) {
     // What was refused for that reason can be done now, so nothing asks the user to wait any more.
     const old = reason("accountsUnread");
     if (failure === old) failure = null;

@@ -455,10 +455,12 @@ try {
       push({ id: "p2", tool: "codex" }); $$("#past-toggle")[0].click(); await wait(100)`);
     assert.deepEqual(await run(`return $$("#past .name").map((n) => n.textContent)`), ["<b>Fix</b> login", "Other"]);
     assert.deepEqual(await run(`return $$("#past .row .state").map((n) => n.textContent)`), ["", "open now"]);
+    await run(`push({ id: "p2", tool: "codex" })`);
+    assert.equal((await called("past")).length, 1, "one that was open when the list came is no news");
     await run(`$$("#past .name")[0].click(); await wait(200)`);
     assert.deepEqual(await run(`return [$$(".turn").length, $$("#side-stop")[0].hidden, $$("#side-here")[0].textContent]`), [1, true, "Continue this conversation"]);
     await run(`$$("#side-here")[0].click(); await wait(200)`);
-    assert.deepEqual((await called("open_here")).map((c) => c.what), [{ continue: { key: "past:claude:p1", account: null } }]);
+    assert.deepEqual((await called("open_here")).map((c) => c.what), [{ continue: { key: "past:claude:p1", account: null, shown: "" } }]);
     await run(`$$("#past .name")[1].click(); $$("#past .name")[0].click()`);
     assert.deepEqual(await run(`return [$$(".term")[0].checkVisibility(), $$("#side-here")[0].checkVisibility()]`), [true, false], "also before the board says that it is open");
   });
@@ -3209,7 +3211,7 @@ try {
     await run(`await till(() => window.finish);
       push({ id: "A", terminal: 1 }); on["terminal-ended"]({ payload: 1 }); push(); await till(() => !$$(".row").length); finish(); await till(() => $$(".term")[1]?.checkVisibility());
       push({ id: "A", key: "claude@work:A", account: "work", terminal: 2 })`);
-    assert.deepEqual((await called("open_here"))[0].what, { continue: { key: "claude:A", account: "work" } });
+    assert.deepEqual((await called("open_here"))[0].what, { continue: { key: "claude:A", account: "work", shown: "" } });
     await shows(() => run(`return [$$("#side-tool")[0].textContent, $$("#side-account")[0].value, $$(".row .tag")[0].textContent, $$("#terms > *").filter((n) => !n.hidden).length]`), ["Claude Code · work", "work", "Claude · work", 1]);
     await terminalHasKeys();
     await press("x");
@@ -3494,6 +3496,58 @@ try {
     assert.equal((await called("past")).length, times, "and only then");
   });
 
+  // What the app has kept of the only one there: `its` is the account that it goes on with, an empty name for the usual one.
+  const oldOne = `${limits} window.its = ""; replies.past = async () => [{ key: "past:claude:old", tool: "claude", sessionId: "old", name: "an old one", cwd: "/w/shop", at: Date.now(), ...(its && { account: its }) }];
+    push(); $$("#past-toggle")[0].click(); await till(() => $$("#past .name").length); $$("#past .name")[0].click(); await till(() => $$("#side-here")[0].checkVisibility());`;
+  /** With which account the panel says that it is, twice, whether it can go on, and what was wrong. */
+  const itsAccount = () => run(`const select = $$("#side-account")[0]; return [$$("#side-tool")[0].textContent, select.checkVisibility() && select.selectedOptions[0].textContent, $$("#side-here")[0].checkVisibility(), $$("#side-error")[0].textContent]`);
+  const continues = async () => (await called("open_here")).map(({ what }) => what.continue);
+
+  await scene("a conversation from before goes on with the account that the panel shows, also when it has gone on with another one since", async () => {
+    await run(`${oldOne} replies.open_here = async ({ what }) => { its = what.continue.account ?? its; return ++made; }`);
+    await shows(itsAccount, ["Claude Code · usual account", "Account: usual account", true, ""]);
+    /** Its terminal is there, and the board shows it. Then it ends, and the user comes back to it in the list. */
+    const ends = async (account) => {
+      await terminalHasKeys();
+      const key = account ? `claude@${account}:old` : "claude:old";
+      await run(`push({ id: "old", key: "${key}", account: "${account}", terminal: made }); await framed(); on["terminal-ended"]({ payload: made }); push(); await framed();
+        $$("#side-close")[0].click(); $$("#past .name")[0].click(); await till(() => $$("#side-here")[0].checkVisibility())`);
+    };
+    const key = "past:claude:old", sent = [];
+    for (const [account, name] of [["work", "work"], ["", "usual account"]]) {
+      await run(`const a = $$("#side-account")[0]; a.value = "${account}"; a.dispatchEvent(new Event("change"))`);
+      await question(`Continue "an old one" with "${name}"?`);
+      await decide(true);
+      await ends(account);
+      const shown = [`Claude Code · ${name}`, `Account: ${name}`, true, ""];
+      await shows(itsAccount, shown, "it has gone on with that one, and has ended");
+      await run(`$$("#side-here")[0].click()`);
+      sent.push({ key, account, shown: account ? "" : "work" }, { key, account: null, shown: account });
+      await shows(continues, sent, `Continue starts it with ${name}`);
+      await ends(account);
+      await shows(itsAccount, shown, "and it stays with that one");
+    }
+    const times = (await called("past")).length;
+    await run(`push(); push({ id: "another" }); push()`);
+    assert.equal((await called("past")).length, times, "nothing is asked again when none of them has gone on");
+    await run(`replies.past = () => new Promise(() => {}); for (let i = 0; i < 3; i++) push({ id: "old" })`);
+    assert.equal((await called("past")).length, times + 1, "and once when one has, however long the answer takes");
+  });
+
+  await scene("a conversation from before never goes on with an account that the page has not shown", async () => {
+    // As the app does it. The page has not heard why the account is another one now.
+    await run(`${oldOne} replies.open_here = async ({ what: { continue: { account, shown } } }) => { if (account === null && shown !== its) throw "otherAccount"; return ++made; }`);
+    const why = "This conversation goes on with another account than the one that stood here, so nothing was done. Now the right one is shown. If you want that, press “Continue this conversation” again.";
+    for (const [account, name] of [["work", "work"], ["", "usual account"]]) {
+      await run(`its = "${account}"; $$("#side-here")[0].click()`);
+      await shows(itsAccount, [`Claude Code · ${name}`, `Account: ${name}`, true, why], "the right one stands there with the reason");
+    }
+    await run(`$$("#side-here")[0].click()`);
+    await terminalHasKeys();
+    assert.deepEqual(await continues(), ["", "work", ""].map((shown) => ({ key: "past:claude:old", account: null, shown })));
+    assert.equal(await run(`return $$("#side-error")[0].textContent`), "");
+  });
+
   await scene("an answer that comes late changes nothing about the agent that was asked for", async () => {
     await run(`${ruled} push({ id: "A" }); $$("[data-new]")[0].click(); const f = $$("#folder")[0]; f.value = "~/shop"; f.dispatchEvent(new Event("input", { bubbles: true })); await till(() => $$("#account-why")[0].textContent); $$("#first")[0].value = "go on";
       const answer = replies.rule_for; replies.rule_for = (what) => new Promise((done) => { window.tell = () => done(answer(what)); }); $$("#new-start")[0].click(); await till(() => window.tell);
@@ -3639,7 +3693,7 @@ try {
     await click("#side-full-go");
     await question('Continue "A" with "work"?');
     await decide(true);
-    await shows(async () => (await called("open_here")).map(({ what }) => what), [{ continue: { key: "claude:A", account: "work" } }]);
+    await shows(async () => (await called("open_here")).map(({ what }) => what), [{ continue: { key: "claude:A", account: "work", shown: "" } }]);
     await run(`push({ id: "A", key: "claude@work:A", account: "work", terminal: 1 }, { id: "B" })`);
     await shows(fullCard, null, "it goes on with one that has room");
   });

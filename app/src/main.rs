@@ -617,8 +617,9 @@ enum What {
     },
     /// Go on with a session here, in the tool's own way. If it is open somewhere else it is
     /// ended there first: two programs must not write one conversation. `account`: with another
-    /// account of the same tool.
-    Continue { key: String, account: Option<String> },
+    /// account of the same tool. `shown`: the one that the user sees there. Without a named one it goes on with that, or not
+    /// at all: what the page has can be older than what is known here.
+    Continue { key: String, account: Option<String>, shown: String },
     /// A plain terminal: the user's own shell in this folder.
     Shell { folder: String },
 }
@@ -674,10 +675,11 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             let (program, args) = hub.programs().shell().ok_or("notInstalled")?;
             (SHELL.to_string(), program, folder, args, None, None, false, None)
         }
-        What::Continue { key, account } => {
+        What::Continue { key, account, shown } => {
             let mut s = hub.session_or_past(&key).ok_or("gone")?;
+            let named = account.is_some();
             // One that is open somewhere goes on with the account that it has there.
-            if account.is_none() && s.pid.is_none() && s.job.is_none() {
+            if !named && s.pid.is_none() && s.job.is_none() {
                 s.account = hub.account_before(&s)?;
             }
             let other = account.filter(|name| *name != s.account);
@@ -688,6 +690,9 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             let account = hub.account(s.tool, other.as_ref().unwrap_or(&s.account))?;
             if s.pid.is_none() && s.job.is_none() && s.session_id.as_deref().is_some_and(|id| hub.is_open(s.tool, id)) {
                 return Err("isOpen");
+            }
+            if !named && shown != s.account {
+                return Err("otherAccount");
             }
             // Everything that can be missing comes first: after that the other one is ended.
             let (program, folder) = (find(s.tool)?, hub.folder(&s.cwd)?);
@@ -1025,7 +1030,8 @@ fn talk(hub: State<Hub>, key: &str, seen: Option<Stamp>, sub: Option<&str>) -> O
     Some((now, read(s.tool, &path)))
 }
 
-/// The conversations from before, newest first.
+/// The conversations from before, newest first, each with the account that it goes on with. `Hub::past` has the one that
+/// keeps it: where the user has moved it to can be another one by the time that it goes on.
 #[tauri::command(async)]
 fn past(hub: State<Hub>) -> Vec<Past> {
     past_with(&hub, |history, accounts| history.list(accounts, &antigravity_dir(&hub.home)))
@@ -1040,20 +1046,21 @@ fn past_with(hub: &Hub, look: impl FnOnce(&mut History, &[Account]) -> Vec<Past>
         let mut past = lock(&hub.past);
         (past.2.begins(), lock(&hub.shared).clone(), std::mem::take(&mut past.0))
     };
-    let mut list = look(&mut history, &accounts);
-    {
-        let known = lock(&hub.accounts);
-        for one in &mut list {
-            if let Some(account) = known.moved_to(&accounts, one.tool, &one.session_id) {
-                one.account.clone_from(&account.name);
-            }
+    let list = look(&mut history, &accounts);
+    let mut list = {
+        let mut past = lock(&hub.past);
+        if past.2.ends(mine) {
+            (past.0, past.1) = (history, list);
+        }
+        past.1.clone()
+    };
+    let known = lock(&hub.accounts);
+    for one in &mut list {
+        if let Some(account) = known.moved_to(&accounts, one.tool, &one.session_id) {
+            one.account.clone_from(&account.name);
         }
     }
-    let mut past = lock(&hub.past);
-    if past.2.ends(mine) {
-        (past.0, past.1) = (history, list);
-    }
-    past.1.clone()
+    list
 }
 
 #[derive(Deserialize)]

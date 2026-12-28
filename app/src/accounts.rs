@@ -171,8 +171,8 @@ impl Hub {
     }
 
     /// The account that a conversation from before goes on with when the user names none: the one that they have moved it
-    /// to, or else the one that keeps it. That is looked up now, as its place in the list can be older than what is known.
-    /// Only one of Claude Code can have been moved.
+    /// to, or else the one that keeps it. `s` is from the app's own list, which has only the second. Where it was moved to is
+    /// looked up now. Only one of Claude Code can have been moved.
     pub fn account_before(&self, s: &Session) -> Result<String, &'static str> {
         let list = lock(&self.shared).clone();
         let accounts = lock(&self.accounts);
