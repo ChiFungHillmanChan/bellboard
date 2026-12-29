@@ -518,6 +518,21 @@ try {
     assert.deepEqual(await run(`return [$$(".term")[0].checkVisibility(), $$("#side-here")[0].checkVisibility()]`), [true, false], "also before the board says that it is open");
   });
 
+  await scene("a row of the conversations from before opens what is there now, not what was open when the row was first drawn", async () => {
+    const head = () => run(`await wait(200); return [$$("#side-name")[0].textContent, $$("#side-state")[0].textContent, $$("#side-here")[0].checkVisibility() && $$("#side-here")[0].textContent]`);
+    await run(`replies.past = async () => [{ key: "past:claude:p1", tool: "claude", sessionId: "p1", name: "First", cwd: "/w/shop", at: Date.now() }, { key: "past:claude:p2", tool: "claude", sessionId: "p2", name: "Second", cwd: "/w/shop", at: Date.now() - 1 }];
+      replies.talk = async () => [[1, 1], [{ who: "you", text: "please", at: 1 }]];
+      push({ id: "p1", name: "First" }); $$("#past-toggle")[0].click(); await till(() => $$("#past .name").length === 2)`);
+    assert.deepEqual(await run(`return $$("#past .row .state").map((n) => n.textContent)`), ["open now", ""]);
+    // The first one ends, and the second one is opened somewhere. The rows are the same ones as before.
+    await run(`push({ id: "p2", name: "Second" }); await till(() => $$("#past .row .state")[1].textContent)`);
+    assert.deepEqual(await run(`return $$("#past .row .state").map((n) => n.textContent)`), ["", "open now"]);
+    await run(`$$("#past .name")[0].click()`);
+    assert.deepEqual(await head(), ["First", "From before", "Continue this conversation"], "one that has ended since can go on");
+    await run(`$$("#past .name")[1].click()`);
+    assert.deepEqual(await head(), ["Second", "Idle", "Move here"], "one that was opened since is shown as it is now");
+  });
+
   await scene("closing the window asks once and remembers", async () => {
     await run(`push({ id: "a" }); on["close-asked"]({ payload: "ask" }); await wait(50); $$("#closing [value=stay]")[0].click(); await asked("hide")`);
     assert.equal((await called("hide")).length, 1);

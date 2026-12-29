@@ -595,7 +595,8 @@ function renderPast() {
     put(node.parts.name, day);
     node.parts.rows.hidden = !list.length;
     sync(node.parts.rows, list, (p) => p.key, (p) => {
-      const parts = { name: button("name", () => openSide(now(p) ?? p)), tool: createTool(), open: el("span", "state"), age: el("span", "age"), folder: el("div", "doing") };
+      // A row lives longer than the drawing that made it, so the click looks itself at what is open by then.
+      const parts = { name: button("name", () => openSide(sessions().find((s) => fileOf(s) === fileOf(p)) ?? p)), tool: createTool(), open: el("span", "state"), age: el("span", "age"), folder: el("div", "doing") };
       const row = el("div", "row", el("span", "lamp"), el("div", "", el("div", "line", parts.name, parts.tool.tag, parts.open, parts.age), el("div", "line", parts.folder)));
       row.addEventListener("click", (event) => { if (!event.target.closest("button") && !String(getSelection())) parts.name.click(); });
       row.parts = parts;
