@@ -11,11 +11,17 @@ const SCAN_EVERY: Duration = Duration::from_secs(3);
 /// So after this many scans in a row that found the same, only every third one is made.
 const SAME_SCANS: u32 = 3;
 
+/// A table of the system with nothing in it yet. `sysinfo` has none only for a system that it does not know. Nothing
+/// is known of any process then, and whoever asks gets an empty answer.
+fn table() -> Option<System> {
+    System::new().ok()
+}
+
 /// Start time (ms since 1970) of each of these pids that is alive.
 pub fn running(pids: &[u32]) -> HashMap<u32, i64> {
     let wanted: Vec<Pid> = pids.iter().map(|p| Pid::from_u32(*p)).collect();
     // A new table each time: a kept one would hold on to every process that ever ended.
-    let mut system = System::new();
+    let Some(mut system) = table() else { return HashMap::new() };
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&wanted), true, ProcessRefreshKind::nothing());
     let start = |pid: &Pid| Some((pid.as_u32(), system.process(*pid)?.start_time() as i64 * 1000));
     wanted.iter().filter_map(start).collect()
@@ -85,7 +91,7 @@ impl AgentScanner {
     fn look() -> Vec<AgentProcess> {
         // Names of everything first, then the details of the few that could be an agent.
         // A new table each time: a kept one never notices that a shell has become an agent.
-        let mut system = System::new();
+        let Some(mut system) = table() else { return vec![] };
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
         let name = |p: &sysinfo::Process| p.name().to_string_lossy().into_owned();
         let maybe: Vec<Pid> = system
@@ -160,17 +166,17 @@ fn is_console(p: &Listed) -> bool {
 /// Every process on the computer at one moment, with the one that started it. To list them is what costs, so whoever
 /// asks about several agents asks one list.
 pub struct Processes {
-    system: System,
+    system: Option<System>,
     all: Vec<Listed>,
 }
 
 impl Processes {
     pub fn now() -> Self {
-        let mut system = System::new();
+        let Some(mut system) = table() else { return Processes { system: None, all: vec![] } };
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
         let listed = |p: &sysinfo::Process| Listed { pid: p.pid().as_u32(), parent: p.parent().map(Pid::as_u32), name: p.name().to_string_lossy().into_owned(), began: p.start_time() };
         let all = system.processes().values().map(listed).collect();
-        Processes { system, all }
+        Processes { system: Some(system), all }
     }
 
     fn get(&self, pid: u32) -> Option<&Listed> {
@@ -235,9 +241,10 @@ impl Processes {
     /// The memory of this process and of everything under it, in MB. What several of them share counts for each.
     pub fn tree_mb(&mut self, pid: u32) -> u64 {
         let tree: Vec<Pid> = self.tree(pid).iter().map(|p| Pid::from_u32(p.pid)).collect();
+        let Some(system) = self.system.as_mut() else { return 0 };
         // Only of these: it is one more question to the system for each process.
-        self.system.refresh_processes_specifics(ProcessesToUpdate::Some(&tree), false, ProcessRefreshKind::nothing().with_memory());
-        tree.iter().filter_map(|pid| self.system.process(*pid)).map(|p| p.memory()).sum::<u64>() / 1_048_576
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&tree), false, ProcessRefreshKind::nothing().with_memory());
+        tree.iter().filter_map(|pid| system.process(*pid)).map(|p| p.memory()).sum::<u64>() / 1_048_576
     }
 }
 
@@ -253,7 +260,7 @@ pub fn tree_mb(pid: u32) -> u64 {
 
 /// This process and the ones above it, with their programs, nearest first.
 pub fn ancestors(pid: u32) -> Vec<(u32, std::path::PathBuf)> {
-    let mut system = System::new();
+    let Some(mut system) = table() else { return vec![] };
     let mut found = vec![];
     let mut next = Some(Pid::from_u32(pid));
     while let Some(pid) = next.filter(|_| found.len() < 16) {
@@ -327,14 +334,16 @@ pub fn open_files(_: &[u32]) -> Vec<std::path::PathBuf> {
 }
 
 pub struct Vitals {
-    system: System,
+    system: Option<System>,
 }
 
 impl Default for Vitals {
     fn default() -> Self {
-        let mut system = System::new();
+        let mut system = table();
         // On Windows the CPU share of a process is worked out from the number of cores.
-        system.refresh_cpu_list(CpuRefreshKind::nothing());
+        if let Some(system) = system.as_mut() {
+            system.refresh_cpu_list(CpuRefreshKind::nothing());
+        }
         Vitals { system }
     }
 }
@@ -342,10 +351,10 @@ impl Default for Vitals {
 impl Vitals {
     /// Memory in MB, and CPU as a percentage of one core since the last call.
     pub fn read(&mut self) -> (u64, f32) {
-        let Ok(pid) = sysinfo::get_current_pid() else { return (0, 0.0) };
+        let (Ok(pid), Some(system)) = (sysinfo::get_current_pid(), self.system.as_mut()) else { return (0, 0.0) };
         let what = ProcessRefreshKind::nothing().with_memory().with_cpu();
-        self.system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, what);
-        self.system.process(pid).map_or((0, 0.0), |p| (p.memory() / 1_048_576, p.cpu_usage()))
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, what);
+        system.process(pid).map_or((0, 0.0), |p| (p.memory() / 1_048_576, p.cpu_usage()))
     }
 }
 
@@ -493,7 +502,7 @@ mod tests {
     fn runs_with(others: &[(u32, u32, &str, u64)]) -> Vec<String> {
         let agent = (10, 1, "claude", 1000);
         let all = [agent].iter().chain(others).map(|(pid, parent, name, began)| Listed { pid: *pid, parent: Some(*parent), name: name.to_string(), began: *began }).collect();
-        Processes { system: System::new(), all }.runs(10)
+        Processes { system: table(), all }.runs(10)
     }
 
     #[test]

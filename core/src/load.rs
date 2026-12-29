@@ -20,9 +20,8 @@ pub struct Load {
     pub cpu: Option<f32>,
     /// Percent of the memory that is not available, by the system's own measure. Windows says how much is available. A
     /// Mac says how much it counts as free, in whole percents: all but what can never move and what is compressed
-    /// already. Only when it does not say is it, as `sysinfo` has it, what is free, inactive or can be thrown away,
-    /// less what the compressor takes, which makes far more of the memory in use. On a Mac it decides nothing: the
-    /// system compresses and swaps long before it would be at `MEM_HIGH`.
+    /// already. Only when it does not say is it, as `sysinfo` has it, all but what is active, inactive or free. On a
+    /// Mac it decides nothing: the system compresses and swaps long before it would be at `MEM_HIGH`.
     pub mem: f32,
     /// What a Mac says of the pressure on its memory, the one that its Activity Monitor draws: 1 normal, 2 warning, 4
     /// critical. It alone decides there whether memory is nearly full, and it has a lower mark of its own for being
@@ -33,7 +32,8 @@ pub struct Load {
 
 /// Asks the system for these numbers, and never for its processes.
 pub struct LoadMeter {
-    system: System,
+    /// None on a system that `sysinfo` does not know: then there is no number of the processors.
+    system: Option<System>,
     /// The last look at the processors.
     looked: Instant,
 }
@@ -48,22 +48,26 @@ impl LoadMeter {
     /// Takes the first look at the processors. What the system says of them then is worth nothing: a Mac gives the
     /// mean since it was started, and Windows 100 percent. So nobody hears it.
     pub fn new() -> Self {
-        let mut system = System::new();
-        system.refresh_cpu_usage();
+        let mut system = System::new().ok();
+        if let Some(system) = system.as_mut() {
+            system.refresh_cpu_usage();
+        }
         LoadMeter { system, looked: Instant::now() }
     }
 
     /// The memory now, and what the processors did since the last look at them. Nothing of them when that was only a
     /// moment ago: a number from too short a time is as wrong as the first one, and must hold nobody.
     pub fn read(&mut self) -> Load {
-        let cpu = (self.looked.elapsed() > MINIMUM_CPU_UPDATE_INTERVAL).then(|| {
-            self.system.refresh_cpu_usage();
+        let due = self.looked.elapsed() > MINIMUM_CPU_UPDATE_INTERVAL;
+        let cpu = self.system.as_mut().filter(|_| due).map(|system| {
+            system.refresh_cpu_usage();
             self.looked = Instant::now();
-            self.system.global_cpu_usage()
+            system.global_cpu_usage()
         });
         let mem = in_use(system_free(), || {
-            self.system.refresh_memory();
-            let (all, free) = (self.system.total_memory(), self.system.available_memory());
+            let Some(system) = self.system.as_mut() else { return 0.0 };
+            system.refresh_memory();
+            let (all, free) = (system.total_memory(), system.available_memory());
             if all > 0 { (all.saturating_sub(free) as f64 * 100.0 / all as f64) as f32 } else { 0.0 }
         });
         Load { cpu, mem, pressure: system_pressure() }
