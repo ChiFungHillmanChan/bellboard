@@ -251,7 +251,7 @@ export const TEXT = {
     error: {
       failed: "未能完成。請再試一次。",
       gone: "這個問題或對話已不存在。",
-      mustMove: "請先把 Bellboard 拖到「應用程式」資料夾，再從那裏開啟，然後更新。",
+      mustMove: "請先結束 Bellboard，把它拖到「應用程式」資料夾，再從那裏開啟，然後更新。",
       updateGone: "找不到這個新版本。請稍後再試。",
       updateLoad: "未能下載新版本。請檢查網絡，再試一次。",
       updateWrong: "下載的檔案沒有通過簽名檢查，已經丟棄，沒有安裝任何東西。",
@@ -687,7 +687,7 @@ export const TEXT = {
     error: {
       failed: "That did not work. Please try again.",
       gone: "This question or session is no longer there.",
-      mustMove: "First drag Bellboard to the Applications folder and open it from there. Then update.",
+      mustMove: "Quit Bellboard, drag it to the Applications folder and open it from there. Then update.",
       updateGone: "This new version was not found. Please try again later.",
       updateLoad: "The new version could not be downloaded. Check the network and try again.",
       updateWrong: "The file did not pass the signature check. It was thrown away, and nothing was installed.",
