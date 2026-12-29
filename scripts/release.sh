@@ -69,3 +69,4 @@ awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG
 node scripts/latest.mjs "$version" "$out" > "$out/files/latest.json"
 gh release create "v$version" --draft --target "$commit" --title "Bellboard $version" --notes-file "$out/notes.md" "$out"/files/*
 echo "Look at the draft, then: gh release edit v$version --draft=false --latest"
+echo "Once it is public: bring README.md up to what was released, and AGENTS.md up to the code (AGENTS.md, Commits and releases)."

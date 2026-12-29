@@ -119,14 +119,17 @@ All of them can be opened, used and stopped in Bellboard. Good to know:
 - Codex, Antigravity and others report in their terminal that they wait for you, through an open standard ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)). Bellboard hears that, or a plain terminal bell, from agents that run inside it. They do not write it down, so for a Codex or Antigravity session in another terminal the board shows "working" at that moment.
 - For a Claude Code session outside Bellboard the board always shows that it waits for you. What it asks can be shown only when your Claude Code has a `PreToolUse` hook, because otherwise it writes the question down after the answer.
 - On Windows the limits of Claude Code are not shown when you have a status line of your own, or when the path of your user folder has a space or special letters in it.
-- Notifications come only while you are not looking at the window. Your system asks once whether it may show them. You can turn them off, or also get one when an agent is done.
+- Notifications come only while you are not looking at the window. Your system asks once whether it may show them. You can turn them off, or also get one when an agent is done. If none comes on a Mac, look in System Settings under Notifications: while Bellboard is off there, macOS shows none, and Bellboard does not tell you so.
+- On a Mac, the first agent in a folder under Desktop makes macOS ask whether Bellboard may use that folder. Its terminal stays empty until you answer.
 - The message box is for messages. Type a tool's own commands, such as `/clear`, in its terminal. A text that begins with a slash usually stays on the input line, because the tool opens a list there and Enter could choose something in it. While a tool shows a numbered choice, answer that in the terminal first.
 - The message box knows the input lines of Claude Code, Codex and Antigravity. If it finds none, it types nothing and says so. In a tool that does not report what it is doing, that is also so when it is not certain of the line. A status line of your own that begins with a mark such as `❯` closes the message box too, because it looks like an input line.
 - A message of several lines can be refused: a tool takes one only when it has switched on pasting in brackets. Whether Windows passes that switch on is not known.
 - A first message that Bellboard types for you is sent only once the tool is ready for it. If that does not work, the text stays on the input line or in the message box, and the window says why. A folder that the tool does not trust yet asks its own question first, and only you answer it.
 - Memory counts as nearly full on a Mac when macOS itself says that memory is under pressure, and on Windows from 90 percent. For the processor it is 85 percent. When Windows fails to count, that reads as a full processor.
 - When the clocks go forward in spring, a daily schedule at a time in the hour that is left out does not run that night.
+- Before 0.4.0 was published, it was tried in the real window on a Mac with the real Claude Code: opening, messages, questions, the conversations from before, the line, schedules, an account for a folder, and closing and opening again. Codex, Antigravity and Cursor were only started there.
 - First messages and schedules have been tried with the real Claude Code, and not yet with Codex or Antigravity. Also never tried: the line while memory is really short, and the card for an account at its limit, with one that really is. The card goes by the numbers that the tools give. The screens of Claude Code in the tests are those of version 2.1.358.
+- "Update" has not installed a real update yet: 0.4.0 is the first version that has it, and none has come after it.
 - The tools in the last row were added by the name of their command, and most have not been tried with the real program yet. If one does not show up, please [tell us](../../issues/new/choose).
 - Agents that run inside Bellboard go on when you close its window, and end when you quit it. It asks first.
 - The Mac version is built and tested on macOS 26. It asks for 13.3 because the terminal in its window needs the WebKit that came with that version. It has not been tried on 13.3, or on any other macOS older than 26.
@@ -159,7 +162,7 @@ node tests/cost.mjs                   # what the window costs to keep open (Mac;
 - `app/` is the window, the terminals in it, and the commands the page may call.
 - `web/` is the page: plain HTML, CSS and JavaScript, no build step.
 
-Written in Rust with [Tauri](https://tauri.app); the terminal is [xterm.js](https://xtermjs.org). To add a tool, add one line to `core/src/tools.rs`. More in [CONTRIBUTING.md](CONTRIBUTING.md).
+Written in Rust with [Tauri](https://tauri.app); the terminal is [xterm.js](https://xtermjs.org). To add a tool, add one line to `core/src/tools.rs`. More in [CONTRIBUTING.md](CONTRIBUTING.md). The code standard and the format of tests, for coding agents and for people, are in [AGENTS.md](AGENTS.md).
 
 ## 繁體中文
 
@@ -214,9 +217,11 @@ Bellboard 只會執行各工具原本的程式，使用你自己的帳戶，不�
 - 記憶體「快要用盡」的意思：在 Mac 是 macOS 自己表示記憶體有壓力，在 Windows 是用了 90% 或以上。處理器是 85% 或以上。Windows 未能計算時，會當作處理器已滿。
 - 春季調快時鐘的那一晚，如果每日排程的時間正好在被跳過的一小時內，當晚便不會執行。
 - 上面英文列表最後一行的工具，只是按指令名稱加入，大部分未用真正的程式試過。
+- 在 Mac 上如果收不到通知，請到「系統設定」的「通知」查看：Bellboard 在那裏被關閉的話，macOS 不會顯示任何通知，而 Bellboard 不會告訴你。
+- 在 Mac 上第一次在「桌面」下面的資料夾開啟 agent 時，macOS 會問是否讓 Bellboard 使用該資料夾。你回答之前，它的 Terminal 會是空白的。
 - 在 Windows 不能從外面請程式自行結束，所以「停止」會即時結束它。之前的對話會保留。
 
-**未試過的**：第一則訊息和排程只曾用真正的 Claude Code 試過，未用 Codex 或 Antigravity 試過。從未試過的還有：記憶體真正不足時的輪候，以及帳戶真正達到用量上限時的那張卡；那張卡是根據各工具提供的數字顯示的。測試所用的 Claude Code 畫面來自 2.1.358 版。Mac 版在 macOS 26 上建置和測試；要求 13.3，是因為視窗內的 Terminal 需要隨該版本推出的 WebKit，但未曾在 13.3 或其他比 26 舊的 macOS 上試過。Windows 版每次修改都會在 GitHub 的真正 Windows 電腦上測試，但程式自己的指令（開啟、輸入、輪候和排程）幾乎只在 Mac 上測試。亦未有人用真正的 agent 親手試過 Windows 版，包括快速鍵、輪候、排程和按資料夾使用帳戶。
+**試過和未試過的**：0.4.0 推出前，曾在 Mac 的真正視窗內用真正的 Claude Code 試過：開啟、訊息、提問、以前的對話、輪候、排程、按資料夾使用帳戶，以及關閉後再開啟；Codex、Antigravity 和 Cursor 只開啟過。「更新」至今未曾安裝過真正的新版本：0.4.0 是第一個有這個功能的版本，之後未有新版本。第一則訊息和排程只曾用真正的 Claude Code 試過，未用 Codex 或 Antigravity 試過。從未試過的還有：記憶體真正不足時的輪候，以及帳戶真正達到用量上限時的那張卡；那張卡是根據各工具提供的數字顯示的。測試所用的 Claude Code 畫面來自 2.1.358 版。Mac 版在 macOS 26 上建置和測試；要求 13.3，是因為視窗內的 Terminal 需要隨該版本推出的 WebKit，但未曾在 13.3 或其他比 26 舊的 macOS 上試過。Windows 版每次修改都會在 GitHub 的真正 Windows 電腦上測試，但程式自己的指令（開啟、輸入、輪候和排程）幾乎只在 Mac 上測試。亦未有人用真正的 agent 親手試過 Windows 版，包括快速鍵、輪候、排程和按資料夾使用帳戶。
 
 **製作方式**：有很多程式碼是用 coding agent 寫成的。每次修改都會在 GitHub 的真正 Mac 和真正 Windows 電腦上測試。頁面顯示的 session 內容絕不會變成 HTML，只會當作純文字。
 
