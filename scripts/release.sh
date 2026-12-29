@@ -18,7 +18,7 @@ stop() { echo "stopped: $1" >&2; exit 1; }
 # Another project's key can be in the environment. Only the file above is ever used.
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PATH TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 # The same version as in the build: a newer one that nobody has looked at must not see the key.
-sign() { ${BELLBOARD_TAURI:-npx --yes @tauri-apps/cli@2.10.1} signer sign -f "$key" -p "" "$1" >/dev/null; }
+sign() { ${BELLBOARD_TAURI:-npx --yes @tauri-apps/cli@2.13.1} signer sign -f "$key" -p "" "$1" >/dev/null; }
 
 [ -z "$(git status --porcelain)" ] || stop "there are changes that are not committed"
 [ "$(gh run view "$run" --json headSha,conclusion --jq '.headSha + " " + .conclusion')" = "$commit success" ] || stop "run $run is not a green build of $commit"

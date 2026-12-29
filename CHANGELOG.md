@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Newer libraries inside: Tauri 2.13 for the window, its updater 2.14, and the newest of the others that fit together. This takes in the fixes for the faults that were known in seven of them (`zip`, `tar`, `cookie`, `serde_with`, `tauri`, `rand`, `glib`).
+
 ## 0.4.0
 
 This version also brings everything of 0.3.0, which was never published. If you have 0.1 or 0.2, please download this version once by hand. After that an "Update" button in Settings and in the icon's menu does it: it asks first when agents run in the window, and it installs only a file with the right signature.
