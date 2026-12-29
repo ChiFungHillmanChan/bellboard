@@ -26,7 +26,7 @@ const MOST_ACCOUNTS: usize = 4;
 pub fn make<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let tray = TrayIconBuilder::with_id(ID).tooltip("Bellboard").show_menu_on_left_click(cfg!(target_os = "macos"));
     let tray = if cfg!(target_os = "macos") {
-        tray.icon(include_image!("icons/tray.png")).icon_as_template(true)
+        tray.icon_templated(include_image!("icons/tray.png"))
     } else {
         tray.icon(include_image!("icons/32x32.png"))
     };
