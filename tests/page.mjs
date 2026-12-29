@@ -3955,8 +3955,11 @@ try {
     await run(`${limits} openedByApp(1); isFull(0, at(0, 23, 59), "work"); window.board = () => push({ id: "A", terminal: 1 }); board(); $$(".row .name")[0].click(); replies.say = () => Promise.reject(window.why); window.TEXT = (await import("/i18n.js")).TEXT;
       window.places = () => ["#side-tabs", "#side-stop", "#terms", "#say-send"].map((what) => { const { top, bottom } = $$(what)[0].getBoundingClientRect(); return [top, bottom]; });
       window.fill = (text) => { const box = $$("#say-text")[0]; box.focus(); box.value = text; box.dispatchEvent(new Event("input", { bubbles: true })); }`);
-    /** Whether the card is there, and the note under the box: what one can read of it if that is all, or that it is cut. */
-    const seen = () => run(`const [card, note] = [$$("#side-full")[0].checkVisibility(), $$("#say-note")[0]]; if (card) return [true]; return [false, note.scrollHeight > note.clientHeight || getComputedStyle(note).opacity !== "1" ? "cut" : note.textContent]`);
+    /** Whether the card is there, and the note under the box: what one can read of it if that is all, or that it is cut. It
+     *  has to have room for wider letters too: another computer has them. */
+    const seen = () => run(`const [card, note] = [$$("#side-full")[0].checkVisibility(), $$("#say-note")[0]]; if (card) return [true];
+      note.style.letterSpacing = "0.4px"; const cut = note.scrollHeight > note.clientHeight; note.style.letterSpacing = "";
+      return [false, cut || getComputedStyle(note).opacity !== "1" ? "cut" : note.textContent]`);
     for (const width of [560, 861, 1280]) for (const lang of ["en", "zh"]) {
       await resize(width);
       await run(`settings.lang = "${lang}"; board()`);
@@ -5167,7 +5170,7 @@ try {
   const said = async () => (await called("say")).map((c) => [c.key, c.text]);
   const hint = "Enter sends, Shift+Enter makes a new line.";
   const ask = "It is asking a question. Answer it first.";
-  const unsent = "It is typed in the terminal but was not sent, because Bellboard was not sure that Enter would send exactly this. Look at the terminal, and press Enter there if it is right.";
+  const unsent = "It is typed in the terminal but was not sent: Bellboard was not sure that Enter would send exactly this. Look there, and press Enter if it is right.";
   /** Agents A, B and so on, each in a terminal of the app, and the first one on the screen. */
   const inTerminals = async (...ids) => {
     await run(`${ids.map((_, i) => `openedByApp(${i + 1});`).join(" ")} push(${ids.map((id, i) => `{ id: "${id}", terminal: ${i + 1} }`)})`);

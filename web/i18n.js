@@ -716,7 +716,7 @@ export const TEXT = {
       inShell: "You opened this terminal for yourself, so Bellboard types nothing in it for you. Please type in the terminal.",
       asking: "It is asking a question. Answer it first.",
       ended: "Its tool had ended before that.",
-      unsent: "It is typed in the terminal but was not sent, because Bellboard was not sure that Enter would send exactly this. Look at the terminal, and press Enter there if it is right.",
+      unsent: "It is typed in the terminal but was not sent: Bellboard was not sure that Enter would send exactly this. Look there, and press Enter if it is right.",
       taken: "Something else is already typed on the input line in the terminal. Send it or clear it there first.",
       noLine: "The terminal does not show an input line right now, so nothing was typed. Look at the terminal.",
     },
