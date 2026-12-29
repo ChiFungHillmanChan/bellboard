@@ -12,7 +12,7 @@ This version also brings everything of 0.3.0, which was never published. If you 
 - Keyboard shortcuts for the terminals, the message box and Settings, where they are listed. On Windows, Ctrl+N alone no longer opens the dialog for a new agent: it is Ctrl+Shift+T or Ctrl+Shift+N now.
 - Settings open in place of the board, in seven parts: general, agents, accounts, automation, phone, what Bellboard may call, about. The bar at the top has less in it.
 - The dialog for a new agent says on its button which tool it opens. In a low window it leaves out the tools that are not installed.
-- With a contrast theme of Windows you see which switch is on, what is chosen, and the colour of each lamp. The counts at the top have a name also in a narrow window, where there is no room for the word.
+- With a contrast theme of Windows you see which switch is on, which filter, setting and row of the board is chosen, and the colour of each lamp. The counts at the top have a name also in a narrow window, where there is no room for the word.
 
 **Agents that start by themselves, if you want that**
 
@@ -28,7 +28,7 @@ This version also brings everything of 0.3.0, which was never published. If you 
 - Several accounts for Claude Code and Codex, each in a folder of its own, through the tool's own setting for it. You sign in on the tool's own screen. A Claude Code conversation can go on with another account, after you say yes.
 - An account for a folder: new agents in it and below use that one. The dialog shows which account an agent gets, and why, before it starts.
 - A card when the account of an agent is at its limit, which begins at 98 percent (what you may pay for beyond your plan, Bellboard does not know): go on with another account that has room, start a new agent with it, or wait. Nothing happens until you click.
-- When the file with your accounts and rules cannot be read, Bellboard says so and changes nothing in it. Until it can be read, no rule counts, and the dialog shows which account a new agent gets. An earlier conversation of Claude Code then goes on only with an account that you choose yourself. The same with the file of your settings: until it can be read, nothing in it is changed, and Bellboard asks neither GitHub nor the tools.
+- When the file with your accounts and rules cannot be read, Bellboard says so and changes nothing in it. Until it can be read, no rule counts, and the dialog shows which account a new agent gets. An earlier conversation of Claude Code then goes on only with an account that you choose yourself. The same with the file of your settings: until it can be read, nothing in it is changed, and Bellboard neither looks for a new version nor asks the tools who is signed in and how much is used.
 
 **What goes out**
 
