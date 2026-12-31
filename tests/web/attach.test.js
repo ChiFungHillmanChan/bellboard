@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { attachMore, endOf, middleCut, pastedName, pictureKind, sizeOf, withAttached, written } from "../../web/attach.js";
+import { attachMore, endOf, middleCut, pastedName, pictureKind, sizeOf, typedPaths, withAttached, written } from "../../web/attach.js";
 
 const file = (path, kind = "file") => ({ path, kind });
 
@@ -66,4 +66,19 @@ test("what was pasted gets a name of plain letters, also when it had none", () =
   assert.equal(pastedName("a\r\nb: c.txt", ""), "a-b-c.txt", "nothing that could end the line of a request");
   assert.equal(pastedName("x".repeat(200) + ".png", "image/png").length, 80);
   assert.equal(pastedName("圖片", ""), "-");
+});
+
+test("a path is typed into a shell as it is where no letter of it means something there, and in quotes otherwise", () => {
+  assert.equal(typedPaths(["/w/shop/a.png"], false), "/w/shop/a.png ");
+  assert.equal(typedPaths(["/w/my shop/a b.png", "/w/it's.txt"], false), "'/w/my shop/a b.png' '/w/it'\\''s.txt' ");
+  assert.equal(typedPaths(["/w/$HOME/`x`.txt", "/w/a\\b", "/w/文件.txt"], false), "'/w/$HOME/`x`.txt' '/w/a\\b' '/w/文件.txt' ");
+  // PowerShell, which a plain terminal runs on Windows: a comma makes a list there, and a quote is doubled.
+  assert.equal(typedPaths(["C:\\Users\\me\\a.png", "C:\\my files\\it's $x.txt", "C:\\a,b.txt"], true), "C:\\Users\\me\\a.png 'C:\\my files\\it''s $x.txt' 'C:\\a,b.txt' ");
+  assert.equal(typedPaths(["/w/a,b.txt"], false), "/w/a,b.txt ");
+});
+
+test("a path with a key in it, such as Enter or Escape, is not typed at all", () => {
+  assert.equal(typedPaths(["/w/a\nrm -rf x", "/w/b.txt", "/w/\x1b[2J", "/w/c\x9bd"], false), "/w/b.txt ");
+  assert.equal(typedPaths(["/w/a\rb"], false), "");
+  assert.equal(typedPaths([], true), "");
 });

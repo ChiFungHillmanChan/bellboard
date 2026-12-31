@@ -305,6 +305,15 @@ function tell(id, entry, front) {
 /** Whether what this terminal shows is what its program has drawn, now. */
 export const isLive = (id) => Boolean(terminals.get(id)?.live);
 
+/** Puts a text on the line of what runs in a terminal, as a paste does it: where the program has asked to be told of
+ *  a paste, it is told. No Enter goes with it. Answers whether there was somebody to take it. */
+export function paste(id, text) {
+  const entry = terminals.get(id);
+  if (!entry || entry.ended || !text) return false;
+  entry.term.paste(text);
+  return true;
+}
+
 /** Brings the picture of a terminal up to date, so that it can be read, and keeps it so until `read` is
  *  done. One that is not on the screen is attached only for that. Answers what `read` answers. */
 export async function look(id, read = () => {}) {

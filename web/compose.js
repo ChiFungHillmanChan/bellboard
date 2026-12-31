@@ -1,11 +1,12 @@
 // The message box under a terminal. What is typed here is given to the app as it is. The app types it on
 // the agent's own input line, and presses Enter only when it stands alone there (`say_to` in Rust).
-import { attachMore, pastedName, withAttached } from "./attach.js";
+// A file that is put into a terminal itself is typed there as where it is: see `typeInto`.
+import { attachMore, pastedName, typedPaths, withAttached } from "./attach.js";
 import { $, put, putCut } from "./dom.js";
 import { drawFiles } from "./files.js";
 import { lampOf } from "./format.js";
 import { canMove, current, isOpen, isPlain } from "./side.js";
-import { terminals } from "./term.js";
+import { paste, terminals } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -130,23 +131,35 @@ function attach(id, files, code = null) {
   again();
 }
 
-/** What was pasted and is no words. A file that was copied in the Finder or the Explorer is attached where it is. What
- *  is nowhere yet, as a picture of the screen, is kept by the app first. `text`: the words on the clipboard, for the
- *  programs that copy words and a picture of them together: there the words were meant. */
-async function pasted(id, blobs, text) {
+/** What was pasted and is no words, as files that are somewhere. A file that was copied in the Finder or the Explorer
+ *  is where it is. What is nowhere yet, as a picture of the screen, is kept by the app first. `text`: the words on the
+ *  clipboard, for the programs that copy words and a picture of them together: there the words were meant, and they
+ *  are the answer. `code`: why something is not among the files. */
+async function whereOf(blobs, text) {
   const copied = await invoke("copied").catch(() => []);
-  if (copied.length) return attach(id, copied);
-  if (text) {
-    if (id !== shown || box.disabled) return;
-    // As a paste does it, so that it can be taken back. Where the keys are somewhere else by now, without that.
-    if (document.activeElement === box && document.execCommand("insertText", false, text)) return;
-    box.setRangeText(text, box.selectionStart, box.selectionEnd, "end");
-    return box.dispatchEvent(new Event("input", { bubbles: true }));
-  }
+  if (copied.length) return { files: copied, code: null };
+  if (text) return { text };
   const keeps = blobs.map(async (blob) => invoke("keep_pasted", new Uint8Array(await blob.arrayBuffer()), { headers: { name: pastedName(blob.name, blob.type) } }));
   const all = await Promise.allSettled(keeps);
-  attach(id, all.filter((one) => one.status === "fulfilled").map((one) => one.value), blobs.length ? all.find((one) => one.status === "rejected")?.reason ?? null : "noFile");
+  return { files: all.filter((one) => one.status === "fulfilled").map((one) => one.value), code: blobs.length ? all.find((one) => one.status === "rejected")?.reason ?? null : "noFile" };
 }
+
+/** What was pasted into the message box and is no words: it is attached to the next message. */
+async function pasted(id, blobs, text) {
+  const { files, code, text: words } = await whereOf(blobs, text);
+  if (files) return attach(id, files, code);
+  if (id !== shown || box.disabled) return;
+  // As a paste does it, so that it can be taken back. Where the keys are somewhere else by now, without that.
+  if (document.activeElement === box && document.execCommand("insertText", false, words)) return;
+  box.setRangeText(words, box.selectionStart, box.selectionEnd, "end");
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+/** Types where these files are on the line of what runs in a terminal, as the terminals of the system do it with a
+ *  file that is put into them. Nobody presses Enter: what happens with them is for the user to say. */
+const typeInto = (id, paths) => paste(id, typedPaths(paths, navigator.userAgent.includes("Windows")));
+/** The plain terminal that is open and runs. It has no message box, so what is dropped on the window is for it. */
+const plainOpen = () => (isOpen() && isPlain() && !current.sub && terminals.has(current.terminal) && !terminals.get(current.terminal).ended && !document.querySelector("dialog[open]") ? current.terminal : null);
 
 /** A new agent was opened with a message that waits for it. */
 export const began = (id, text) => { if (text) Object.assign(of(id), { first: text, last: text }); };
@@ -172,16 +185,41 @@ box.addEventListener("paste", (event) => {
 // A file that is dragged over the window is for the agent whose message box is open. The window tells where it is.
 // Behind a dialog nothing is taken: the user is somewhere else then.
 const takes = () => !$("say").hidden && shown !== null && !document.querySelector("dialog[open]");
-listen("tauri://drag-enter", () => $("say").classList.toggle("drop", takes()));
-listen("tauri://drag-leave", () => $("say").classList.remove("drop"));
+listen("tauri://drag-enter", () => {
+  $("say").classList.toggle("drop", takes());
+  $("terms").classList.toggle("drop", plainOpen() !== null);
+});
+const dropEnds = () => { for (const place of [$("say"), $("terms")]) place.classList.remove("drop"); };
+listen("tauri://drag-leave", dropEnds);
 listen("tauri://drag-drop", async ({ payload }) => {
-  $("say").classList.remove("drop");
+  dropEnds();
+  const plain = plainOpen();
+  if (plain !== null && payload?.paths?.length) {
+    if (typeInto(plain, payload.paths)) terminals.get(plain).term.focus();
+    return;
+  }
   const id = shown;
   if (!takes() || !payload?.paths?.length) return;
   const files = await invoke("attached", { paths: payload.paths }).catch(() => []);
   attach(id, files, files.length ? null : "noFile");
   if (id === shown && !box.disabled) box.focus();
 });
+// A terminal pastes the words on the clipboard. Of a file those are only its name, and a picture has none: so before
+// the terminal hears of it, where the file is gets typed instead. In the terminal of an agent the user types to the
+// tool itself, so it goes there too, and not to the message box.
+$("terms").addEventListener("paste", async (event) => {
+  const data = event.clipboardData;
+  const blobs = [...(data?.files ?? [])];
+  const id = [...terminals].find(([, entry]) => entry.box.contains(event.target))?.[0];
+  if (id === undefined || (!blobs.length && !data?.types.includes("Files"))) return; // words, as ever
+  event.preventDefault();
+  event.stopPropagation();
+  const { files, code, text } = await whereOf(blobs, data.getData("text/plain"));
+  if (text) return paste(id, text);
+  typeInto(id, files.map((one) => one.path));
+  // Why something was not typed stands under the terminal of an agent. A plain terminal has no place for that.
+  if (code) attach(id, [], code);
+}, true);
 box.addEventListener("keydown", (event) => {
   // Keys that choose a character. For the Enter that ends it, WebKit says so only with this number.
   if (event.isComposing || event.keyCode === 229) return;

@@ -17,6 +17,16 @@ export function withAttached(text, attached) {
   return `${words}${words ? " " : ""}[attached: ${list}]`;
 }
 
+/** The paths as a shell takes them on its line: each as it is, or in single quotes where a letter of it means something
+ *  to the shell, and a space after each, so that the next word can follow. PowerShell, which a plain terminal runs on
+ *  Windows, doubles a quote inside quotes and makes a list of a comma. A path with a key in it, such as Enter or
+ *  Escape, is left out: typed, it would do something. */
+export function typedPaths(paths, windows) {
+  const plain = windows ? /^[A-Za-z0-9_.:\\/-]+$/ : /^[A-Za-z0-9_@%+=:,./-]+$/;
+  const quoted = (path) => `'${path.replaceAll("'", windows ? "''" : "'\\''")}'`;
+  return paths.filter((path) => !/[\x00-\x1f\x7f-\x9f]/.test(path)).map((path) => `${plain.test(path) ? path : quoted(path)} `).join("");
+}
+
 /** Adds what is new to a list of attached things. The same path is there only once. */
 export function attachMore(attached, more) {
   const paths = new Set(attached.map((one) => one.path));

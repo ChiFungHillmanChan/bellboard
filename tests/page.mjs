@@ -6029,6 +6029,53 @@ try {
     assert.deepEqual([(await marked())[0], await called("attached"), await cards()], [false, [], null]);
   });
 
+  await scene("a file that is dropped on a plain terminal, or pasted into any terminal, is typed there as where it is, and nobody presses Enter", async () => {
+    // PowerShell doubles a quote, the other shells end the quotes around it.
+    const quote = process.platform === "win32" ? "''" : "'\\''";
+    await run(`${attaching} openedByApp(1, "shell"); openedByApp(2); push(plain(1), { id: "B", terminal: 2 });
+      window.pasteIn = (n, text, ...files) => { const data = new DataTransfer(); if (text) data.setData("text/plain", text); for (const file of files) data.items.add(file);
+        const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }); $$(".term")[n].querySelector("textarea").dispatchEvent(event); return event.defaultPrevented; }`);
+    await choose(0);
+    const typed = async () => (await called("terminal_type")).map((c) => [c.id, c.text]);
+    const marked = () => run(`return [$$("#terms")[0].classList.contains("drop"), $$("#say")[0].classList.contains("drop")]`);
+    await shows(() => run(`return [$$("#say")[0].checkVisibility(), $$(".term").map((n) => n.checkVisibility())]`), [false, [true, false]]);
+    await run(`calls.length = 0; on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/a.png"], position: { x: 1, y: 1 } } })`);
+    assert.deepEqual(await marked(), [true, false], "the terminal says that it takes it");
+    await run(`on["tauri://drag-leave"]({ payload: {} })`);
+    assert.deepEqual(await marked(), [false, false]);
+    // One with a space and a quote, and one whose name would press Enter and run something.
+    await run(`on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/a.png"], position: { x: 1, y: 1 } } }); drop("/w/shop/a.png", "/w/my shop/it's.txt", "/w/shop/bad\\nrm -rf x")`);
+    await shows(typed, [[1, `/w/shop/a.png '/w/my shop/it${quote}s.txt' `]], "each as the shell takes it, with a space after it and no Enter, and never a name with a key in it");
+    assert.deepEqual([await marked(), await called("attached"), await called("say"), await run(`return document.activeElement === $$(".term")[0].querySelector("textarea")`)], [[false, false], [], [], true], "nothing is attached to a message, and the keys are in the terminal");
+    // Behind an open dialog nothing is taken: the user is somewhere else.
+    await run(`calls.length = 0; $$("#look")[0].showModal(); on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/c.txt"], position: { x: 1, y: 1 } } })`);
+    assert.deepEqual(await marked(), [false, false]);
+    await run(`drop("/w/shop/c.txt"); await wait(100); $$("#look")[0].close()`);
+    assert.deepEqual(await typed(), []);
+    // Files that were copied are pasted as where they are. The words on the clipboard are only their names.
+    await run(`copied = [about("/w/shop/b c.txt"), about("/w/shop/src", "folder")]`);
+    assert.equal(await run(`return pasteIn(0, "b c.txt", new File(["x"], "b c.txt"))`), true);
+    await shows(typed, [[1, "'/w/shop/b c.txt' /w/shop/src "]]);
+    // Also in the terminal of an agent: there the user types to the tool itself.
+    await choose(1);
+    await run(`calls.length = 0`);
+    assert.equal(await run(`return pasteIn(1, "b c.txt", new File(["x"], "b c.txt"))`), true);
+    await shows(typed, [[2, "'/w/shop/b c.txt' /w/shop/src "]]);
+    assert.equal(await cards(), null, "and nothing of it stands above the message box");
+    // A picture that is nowhere yet is kept by the app first.
+    await run(`calls.length = 0; copied = []`);
+    assert.equal(await run(`return pasteIn(1, "", new File([png], "", { type: "image/png" }))`), true);
+    await shows(typed, [[2, "/data/pasted/1-pasted.png "]]);
+    // Words are pasted as ever, also where a picture of them comes along.
+    await run(`calls.length = 0; pasteIn(1, "plain words"); pasteIn(1, " and more", new File([png], "", { type: "image/png" }))`);
+    await shows(typed, [[2, "plain words"], [2, " and more"]]);
+    assert.deepEqual(await called("keep_pasted"), [], "nothing was kept for that");
+    // What cannot be kept is not typed, and the agent's message box says why.
+    await run(`calls.length = 0; pasteIn(1, "", new File([new Uint8Array(600)], "large.png", { type: "image/png" }))`);
+    await shows(async () => (await sayBox())[2], "What was pasted is too large, so it was not attached: at most 64 MB.");
+    assert.deepEqual(await typed(), []);
+  });
+
   await scene("what is attached can be taken off with the keys, and a click shows it larger: a picture, the names in a folder, or where a file is", async () => {
     await run(attaching);
     await inTerminals("A");
@@ -6933,6 +6980,10 @@ try {
     await run(`$$("#new-cancel")[0].click(); openedByApp(2, "shell"); show(1, "~/w/shop % git status\\nOn branch main\\nnothing to commit, working tree clean\\n~/w/shop % ");
       window.few = (...more) => push({ id: "fix the login page", terminal: 1, status: "busy" }, plain(2, { startedAt: Date.now() - 9e5 }), ...more, { id: "write the notes" }); few(); await wait(50); $$("#side-tabs [role=tab]")[1].click()`);
     await picture("plain");
+    // A file is dragged over it: it has no message box, so it takes the file itself.
+    await run(`on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/a.png"], position: { x: 1, y: 1 } } })`);
+    await picture("plain-drop");
+    await run(`on["tauri://drag-leave"]({ payload: {} })`);
     // An agent in it asks something, beside one in a terminal of its own.
     await run(`openedByApp(20, "shell"); openedByApp(21, "shell"); openedByApp(22); push({ id: "fix the login page", terminal: 20, since: Date.now() - 95000, ...asks("t1", "Bash", "npm test -- --run login") },
       { id: "new checkout", terminal: 21, since: Date.now() - 60000, status: "waiting", ask: { id: "t2", kind: "question", tool: "", text: "", shown: "", simple: true, questions: [{ text: "Where should the cart be saved?", multi: false, choices: [{ label: "In the browser", description: "Quick, and only on this computer" }, { label: "On the server", description: "Also on the phone" }] }] } },
