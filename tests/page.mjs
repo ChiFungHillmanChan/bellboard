@@ -1145,7 +1145,7 @@ try {
     const pills = () => run(`const nav = $$("#settings-nav")[0], all = [...nav.children], box = nav.getBoundingClientRect();
       const seen = all.filter((n) => { const r = n.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; }).map((n) => n.dataset.key);
       return { count: all.length, lines: new Set(all.map((n) => n.offsetTop)).size, slides: nav.scrollWidth > nav.clientWidth, seen, titled: $$("#settings-body h3")[0].checkVisibility() }`);
-    await shows(async () => { const { count, lines, slides, titled } = await pills(); return [count, lines, slides, titled]; }, [7, 7, false, true]);
+    await shows(async () => { const { count, lines, slides, titled } = await pills(); return [count, lines, slides, titled]; }, [8, 8, false, true]);
     await resize(560, 480);
     for (const id of ["about", "general", "phone"]) {
       await run(`$$("#settings-done")[0].click(); on["settings-asked"]({ payload: "${id}" })`);
