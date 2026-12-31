@@ -28,6 +28,10 @@ jobs:
             ~/.cargo/registry
             target
           key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      # The cache brings back the app that an older commit built. A job that fails before it has built its own would
+      # upload that one under its name at the end, and scripts/release.sh would take it for the app of this commit.
+      - name: Forget the app of an older build
+        run: rm -rf target/Bellboard-unsigned.tar.gz target/release/bundle/nsis target/*.png
       - name: Test the core
         run: cargo test --locked -p bellboard-core
       - name: Test the core as an Intel Mac runs it
