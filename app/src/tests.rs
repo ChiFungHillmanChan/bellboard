@@ -4265,16 +4265,22 @@ fn set_up_accounts(place: &Place) -> PathBuf {
     file
 }
 
-/// Another program holds this file for a moment: a folder is in its place, which nobody can read as a file. Whoever calls
-/// what comes back has the file again as it was, and knows that nobody has tried to write over it.
+/// Another program holds this file for a moment: a link to a folder is in its place, which nobody can read as a file.
+/// Whoever calls what comes back has the file again as it was, and knows that nobody has tried to write over it.
+/// The file goes and comes back in one step each. With a moment in which nothing is there, a look of the app in that
+/// moment took it for a first start: the choices in the file were never read then, and the test that waits for them
+/// failed, on some computers every time.
 fn out_of_reach(file: &Path) -> impl FnOnce() {
-    let (file, aside) = (file.to_path_buf(), file.with_extension("aside"));
-    fs::rename(&file, &aside).unwrap();
-    fs::create_dir(&file).unwrap();
+    let (file, aside, folder, link) = (file.to_path_buf(), file.with_extension("aside"), file.with_extension("held"), file.with_extension("link"));
+    fs::copy(&file, &aside).unwrap();
+    fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    fs::rename(&link, &file).unwrap();
     move || {
-        assert!(!file.with_extension("json.new").exists(), "nothing is written over what nobody could read");
-        fs::remove_dir(&file).unwrap();
+        let untouched = !file.with_extension("json.new").exists() && fs::symlink_metadata(&file).is_ok_and(|about| about.is_symlink());
+        assert!(untouched, "nothing is written over what nobody could read");
         fs::rename(aside, file).unwrap();
+        fs::remove_dir(folder).unwrap();
     }
 }
 
