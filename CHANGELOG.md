@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+- The conversation of an agent reads like a conversation. What the agent wrote has its headings, lists, tables, quotes and code as they were meant, and none of the marks that they were written with. A block of code has a button that copies it. A table that is too wide moves by itself. Your own words stand on the right. Of many steps that an agent took without a word, the last three are in sight, and a button shows the ones before. A link is shown with its address and cannot be clicked: Bellboard still opens nothing on the internet.
+- Attach files to a message. Paste a picture of the screen, or files and folders that you copied in the Finder or the Explorer, into the message box of an agent, or drop them on the window. Each stands on a small card above the box, and a click shows it larger: a picture as it is, the names in a folder, and of every other file its name, its size and where it is. The agent gets the paths after your words, as `[attached: …]`. A file stays where it is. Only what was pasted and is no file is kept, in Bellboard's own folder, for seven days. See [SECURITY.md](SECURITY.md) for what Bellboard reads of an attached file.
+
 ## 0.4.1
 
 - A calmer window. The bar at the top shows the use of an account only once it is near a limit (more than 70 percent of one), a row of the board no longer says how long its agent has been open or when its last step was, and it has no line for an agent that has said nothing. Settings has a new part, Board, where you choose all of this yourself: the use in the bar always, near a limit or never, and the last step, the times and the context each on or off. The use of every account is still under Accounts and use, as before.
