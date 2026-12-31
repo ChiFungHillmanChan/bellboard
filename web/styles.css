@@ -330,7 +330,8 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 /* Beside an agent, or in a narrow window. */
 @container (max-width: 700px) {
   .settings { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); gap: 12px; }
-  #settings-nav { flex-direction: row; gap: 6px; overflow: auto hidden; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--second) 50%, transparent) transparent; margin: -5px; padding: 5px; }
+  /* In rows, so that all of them are in sight. One line that slides had the system's scroll bar over it. */
+  #settings-nav { flex-flow: row wrap; gap: 6px; }
   #settings-nav button { flex: none; padding: 6px 11px; border-color: var(--line); border-radius: 999px; }
   #settings-body > section > h3 { display: none; } /* the chosen one above says it */
   .section { margin-top: 0; }
@@ -496,6 +497,7 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 /* What is attached to the next message: small cards in one row above the box. More than fit move sideways, so that they
    take one row from the terminal, however many they are. */
 .files { grid-column: 1 / -1; display: flex; gap: 6px; min-width: 0; padding: 3px; margin: -3px; overflow-x: auto; scrollbar-width: none; }
+.files::-webkit-scrollbar { display: none; } /* for a web view that does not know `scrollbar-width` yet */
 .files.busy { opacity: .55; }
 .file { flex: none; display: flex; align-items: center; height: 32px; border: 1px solid var(--line); border-radius: 10px; background: var(--control); box-shadow: inset 0 1px 0 var(--edge); }
 .file button { height: 100%; padding: 0; border: 0; background: none; color: var(--text); }

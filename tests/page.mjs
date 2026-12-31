@@ -1146,23 +1146,18 @@ try {
       const seen = all.filter((n) => { const r = n.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; }).map((n) => n.dataset.key);
       return { count: all.length, lines: new Set(all.map((n) => n.offsetTop)).size, slides: nav.scrollWidth > nav.clientWidth, seen, titled: $$("#settings-body h3")[0].checkVisibility() }`);
     await shows(async () => { const { count, lines, slides, titled } = await pills(); return [count, lines, slides, titled]; }, [8, 8, false, true]);
-    await resize(560, 480);
-    for (const id of ["about", "general", "phone"]) {
-      await run(`$$("#settings-done")[0].click(); on["settings-asked"]({ payload: "${id}" })`);
+    // In a narrow window they stand in rows. Nothing slides there: the bar that the system draws for that lay over
+    // them in the real window, and the last ones were out of sight.
+    for (const lang of ["en", "zh"]) for (const width of [560, 655, 420]) {
+      await resize(width, 480);
+      await run(`settings.lang = "${lang}"; push(); $$("#settings-done")[0].click(); on["settings-asked"]({ payload: "about" })`);
       await until(async () => {
         const narrow = await pills();
-        assert.deepEqual([narrow.lines, narrow.slides, narrow.titled], [1, true, false], "one line that slides, and it is the title");
-        assert.ok(narrow.seen.includes(id), `${id} is in sight: ${narrow.seen}`);
+        assert.deepEqual([narrow.slides, narrow.seen.length, narrow.titled, narrow.lines <= 4], [false, 8, false, true], `${lang}, ${width}: all eight are in sight, in ${narrow.lines} rows, and the chosen one is the title`);
       });
+      assert.deepEqual(await run(`const nav = $$("#settings-nav")[0]; return [getComputedStyle(nav).overflowX, nav.scrollWidth <= nav.clientWidth]`), ["visible", true], "there is nothing for a scroll bar to be drawn for");
     }
-    // The window gets narrow while a section is open. Nothing hears of a size that no frame had.
-    await resize(1280, 480);
-    await run(`$$("#settings-nav [data-key=about]")[0].click(); await framed()`);
-    await resize(560, 480);
-    await until(async () => assert.ok((await pills()).seen.includes("about"), "it is in sight without a click"));
-    await run(`$$("#settings-nav")[0].scrollLeft = 0; settings.lang = "zh"; push()`);
-    await shows(() => run(`return $$("#settings-h")[0].textContent`), "設定", "it has been drawn once more");
-    assert.deepEqual([(await pills()).seen.includes("general"), await run(`return $$("#settings-nav")[0].scrollLeft`)], [true, 0], "who slides the list keeps it there");
+    await run(`settings.lang = "en"; push()`);
     await send("Emulation.clearDeviceMetricsOverride");
   });
 

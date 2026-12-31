@@ -39,7 +39,6 @@ export function openSettings(id) {
   entered = null;
   show(true);
   drawSettings(ctx);
-  reveal();
   $("settings-h").focus();
 }
 
@@ -49,20 +48,10 @@ export function closeSettings() {
   $("open-settings").focus();
 }
 
-/** In a narrow window the list is one line that slides. In its middle the chosen one has its neighbours beside it. */
-const reveal = () => $("settings-nav").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest", inline: "center" });
-/** Not each time the page is drawn: whoever slides the list looks for another section. */
-let wide = 0;
-new ResizeObserver(([{ contentRect }]) => {
-  if (contentRect.width === wide) return;
-  wide = contentRect.width;
-  reveal();
-}).observe($("settings-nav"));
-
 export function drawSettings(next) {
   ctx = next;
   if (!settingsOpen() || !ctx?.state) return;
-  const create = (s) => button("", () => { chosen = s; drawSettings(ctx); reveal(); });
+  const create = (s) => button("", () => { chosen = s; drawSettings(ctx); });
   sync($("settings-nav"), sections, (s) => s.id, create, (node, s) => {
     put(node, ctx.t(s.title));
     if (s === chosen) node.setAttribute("aria-current", "true");
