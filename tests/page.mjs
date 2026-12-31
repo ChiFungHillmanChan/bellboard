@@ -5933,6 +5933,22 @@ try {
     await shows(seen, [["Show 1 earlier step", "false"], ...step(1, 2, 3), "x"]);
   });
 
+  await scene("what stands in a conversation is drawn once: a look that finds nothing new touches nothing, and the next words leave the earlier ones as they are", async () => {
+    await run(`window.talkAsks = 0; window.told = (...turns) => { replies.talk = async ({ seen }) => { talkAsks++; return String(seen) === String([turns.length, 1]) ? null : [[turns.length, 1], turns]; }; };
+      window.first = [{ who: "you", text: "look", at: 1 }, { who: "agent", text: "## Found\\n\\n| a | b |\\n|---|---|\\n| 1 | 2 |\\n\\n\`\`\`sh\\nnpm test\\n\`\`\`", at: 2 }, { who: "tool", text: "Read  /w/shop/a.ts", at: 3 }];
+      told(...first); push({ id: "O" })`);
+    await choose(0);
+    await shows(() => run(`return [$$("#talk > .turn").length, $$("#talk table").length, $$("#talk .code").length]`), [3, 1, 1]);
+    // Each turn gets a mark. One that is drawn again is a new node without it, and whatever is written into the
+    // conversation is counted.
+    await run(`for (const node of $$("#talk > .turn")) node.mine = true;
+      window.changes = 0; new MutationObserver((list) => { changes += list.length; }).observe($$("#talk")[0], { childList: true, subtree: true, characterData: true, attributes: true });
+      for (let i = 0; i < 3; i++) { const before = talkAsks; beat(); await till(() => talkAsks > before); await framed(); }`);
+    assert.deepEqual(await run(`return [changes, $$("#talk > .turn").map((n) => n.mine === true)]`), [0, [true, true, true]], "the app was asked three times, had nothing new, and nothing was touched");
+    await run(`told(...first, { who: "agent", text: "Done.", at: 9 }); beat(); await till(() => $$("#talk > .turn").length === 4); await framed()`);
+    assert.deepEqual(await run(`return [changes, $$("#talk > .turn").map((n) => n.mine === true)]`), [1, [true, true, true, false]], "one new turn is put in, and that is all");
+  });
+
   /** The cards above the message box: the name on each, what it is, and whether something can be done with it. */
   const cards = () => run(`return $$("#say-files")[0].checkVisibility() ? $$("#say-files .file").map((card) => [card.querySelector(".file-open").textContent, card.dataset.kind, !card.querySelector(".file-off").disabled]) : null`);
   /** A picture as a program writes it, and the app's side of attaching: it keeps what was pasted under a number, tells
@@ -6074,6 +6090,21 @@ try {
     await run(`calls.length = 0; pasteIn(1, "", new File([new Uint8Array(600)], "large.png", { type: "image/png" }))`);
     await shows(async () => (await sayBox())[2], "What was pasted is too large, so it was not attached: at most 64 MB.");
     assert.deepEqual(await typed(), []);
+  });
+
+  await scene("a look at the board that finds nothing new changes nothing in the page, also with a terminal, attached files and the use of the accounts in sight", async () => {
+    await run(`${attaching} ${accounts} openedByApp(1); window.still = () => push({ id: "A", terminal: 1 }, { id: "B" }); still()`);
+    await choose(0);
+    await run(`drop("/w/shop/a.png", "/w/shop/src")`);
+    await shows(cards, [["a.png", "picture", true], ["src", "folder", true]]);
+    await shows(() => run(`return [$$("#usage .meter").length, $$("#say-files canvas").length]`), [2, 1]);
+    // Whatever is put into the page, taken out of it or written over is counted. A word or a mark that is written again
+    // as it was costs next to nothing and is no change. The clock stands still meanwhile: a minute that ends is news.
+    await run(`await framed(); const clock = Date.now, at = Date.now(); Date.now = () => at; window.changed = []; new MutationObserver((list) => { for (const one of list) if (one.type !== "attributes" || one.oldValue !== one.target.getAttribute(one.attributeName))
+        changed.push([one.type, one.attributeName ?? "", one.target.id || one.target.className || one.target.nodeName].join(" ")); }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeOldValue: true });
+      for (let i = 0; i < 3; i++) { still(); await framed(); await wait(60); }
+      Date.now = clock`);
+    assert.deepEqual(await run(`return changed`), []);
   });
 
   await scene("what is attached can be taken off with the keys, and a click shows it larger: a picture, the names in a folder, or where a file is", async () => {
