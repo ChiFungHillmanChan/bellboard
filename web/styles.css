@@ -86,6 +86,9 @@ select {
 .usage .meter span { color: var(--text); font-weight: 500; }
 .usage .meter[data-level="high"] span { color: var(--orange-text); }
 .usage .meter[data-level="full"] span { color: var(--red-text); }
+/* Where no account is shown, a word leads to all of them. */
+.usage .door { display: grid; align-content: center; height: 34px; font: 500 13px/1.2 var(--ui); color: var(--second); font-style: normal; }
+.usage:hover .door { color: var(--text); }
 #account-hint:not(:empty) { margin-top: 6px; }
 /* Beside the menu, and with two lines no higher than that, so that nothing under it moves while somebody types a folder there. */
 .why { flex: 1 1 40%; align-self: center; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 15px; }
@@ -586,6 +589,31 @@ input[type="text"] { width: 100%; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .check input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
 .check:has(input:disabled) { color: var(--second); }
+/* How the plans run: each account, and each of its limits with a number to read from across the room. */
+#use { width: min(600px, calc(100vw - 40px)); }
+#use-body { display: grid; gap: 10px; margin: 6px 0 2px; }
+#use-body:empty { display: none; }
+.use-account { display: grid; gap: 6px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); box-shadow: inset 0 1px 0 var(--edge); overflow-wrap: anywhere; }
+.use-account > .line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 14px; }
+.use-account > .line .use { margin-left: auto; font-size: 12px; color: var(--second); }
+.use-limits { display: grid; gap: 14px; }
+.use-limits:empty { display: none; }
+.use-limits:not(:empty) { margin: 6px 0 4px; }
+.use-limit { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 3px 12px; }
+.use-name { font-size: 13px; color: var(--second); padding-bottom: 3px; }
+.use-percent { font: 600 26px/1 var(--ui); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.use-limit[data-level="high"] .use-percent { color: var(--orange-text); }
+.use-limit[data-level="full"] .use-percent { color: var(--red-text); }
+/* The bar, and across it the line of the time that has passed. */
+.use-bar { grid-column: 1 / -1; position: relative; height: 8px; margin: 5px 0 4px; border-radius: 4px; background: var(--line); }
+.use-bar b { display: block; height: 100%; min-width: 3px; border-radius: 4px; background: var(--accent); }
+.use-limit[data-level="high"] .use-bar b { background: var(--orange); }
+.use-limit[data-level="full"] .use-bar b { background: var(--red); }
+.use-bar u { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 1.5px var(--card); }
+.use-limit > p { grid-column: 1 / -1; font-variant-numeric: tabular-nums; }
+.use-pace.ahead { color: var(--orange-text); }
+.use-limit[data-level="full"] .use-pace.ahead { color: var(--red-text); }
+#use-mark { margin-top: 4px; }
 /* One attached thing, larger: a picture as it is, the names in a folder, and where it is. */
 #look { width: min(720px, calc(100vw - 40px)); }
 #look h2, #look-path { overflow-wrap: anywhere; }
@@ -630,7 +658,7 @@ dialog.narrow { width: min(440px, calc(100vw - 40px)); overflow-wrap: anywhere; 
 /* A contrast theme of Windows takes the colour out of every background. What shows its state with one keeps it, and what is
    chosen has the colours of the theme for that, with all that stands in it. */
 @media (forced-colors: active) {
-  .switch, .lamp, .meter i { forced-color-adjust: none; }
+  .switch, .lamp, .meter i, .use-bar { forced-color-adjust: none; }
   .seg button[aria-pressed="true"], #settings-nav button[aria-current], .chip[aria-pressed="true"], .row.chosen { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .chip[aria-pressed="true"] b, .row.chosen :not(.lamp) { background: none; color: inherit; }
 }

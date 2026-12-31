@@ -9,6 +9,7 @@ import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { keysOf, shortcut } from "./keys.js";
 import { drawEditor, openEditor } from "./schedules.js";
 import { closeSettings, drawSettings, openSettings, sectionOpen, settingsOpen } from "./settings.js";
+import { drawUse, openUse } from "./use.js";
 import * as side from "./side.js";
 import { createSub, drawSubs, focusSub, subItems, subKey, updateSub } from "./subs.js";
 import { sync } from "./sync.js";
@@ -892,6 +893,7 @@ function render() {
   if (state) drawEditor({ state, tools: state.tools, t, accountsOf, accountWords, chosenName, foldersBefore, inFull, scheduleReason, scheduleFailed, keepSchedule });
   if (state) drawRule(forAccounts());
   renderSettings();
+  renderUse();
   fitNew();
   // Whatever else has moved them, such as rows of the board that are gone. While this runs nobody can have scrolled.
   for (const [place, id, before] of guarded) if (buttonsAt(id) !== before) hold(place);
@@ -956,16 +958,19 @@ const accountName = (a) => a.name || t("accounts.usual");
 const chosenName = (tool) => accountsOf(tool).find((a) => a.chosen)?.name ?? "";
 
 /** In the bar: an account by its fullest limit, and the fullest first, as many as there is room for. Which of them, the
- *  user says in Settings: those that are near a limit, all, or none. Each is under the accounts there in any case. */
+ *  user says in Settings: all, those that are near a limit, or none. A click shows every limit of each of them, so
+ *  where no account is to be seen, a word stands there for that. */
 function renderUsage() {
   const show = state?.settings.showUse;
-  const known = (state?.accounts ?? []).filter((a) => a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) }));
+  const all = state?.accounts ?? [];
+  const known = all.filter((a) => a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) }));
   const used = known.filter((a) => show === "all" || (show !== "off" && levelOf(a.most) !== "fine")).sort((a, b) => b.most - a.most);
   // There is little room here, so the usual one has no name.
   const name = (a) => [shortTool(a.tool), a.name].filter(Boolean).join(" · ");
-  $("usage").hidden = !used.length;
-  $("usage").title = [t("sections.accounts"), ...used.map((a) => `${name(a)} ${Math.round(a.most)}%`)].join("\n");
-  sync($("usage"), used, (a) => a.id, () => createMeter(el("em")), (node, a) => {
+  $("usage").hidden = !all.length;
+  $("usage").title = [t("use.open"), ...used.map((a) => `${name(a)} ${Math.round(a.most)}%`)].join("\n");
+  sync($("usage"), used.length ? used : [{ door: true }], (a) => (a.door ? " door" : a.id), (a) => (a.door ? el("em", "door") : createMeter(el("em"))), (node, a) => {
+    if (a.door) return put(node, t("use.door"));
     putMeter(node, a.most);
     put(node.firstElementChild, name(a));
   });
@@ -1106,6 +1111,7 @@ function showSettings(id) {
   openSettings(id);
   render();
 }
+const renderUse = () => drawUse({ ...forAccounts(), showSettings });
 function leaveSettings() {
   closeSettings();
   render();
@@ -1120,7 +1126,7 @@ $("settings").addEventListener("click", (event) => {
   trouble = null;
   render();
 }, true);
-$("usage").addEventListener("click", () => showSettings("accounts"));
+$("usage").addEventListener("click", () => { openUse(); render(); });
 $("idle").addEventListener("click", () => showSettings("automation"));
 
 // ---- a newer version of this app

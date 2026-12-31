@@ -276,12 +276,13 @@ pub enum OnClose {
     Quit,
 }
 
-/// Of which accounts the bar of the window says how much of their plan is used. All of it is in Settings in any case.
+/// Of which accounts the bar of the window says how much of their plan is used. All of it is one click away in any case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShowUse {
-    /// Only of those that are near a limit.
-    Near,
+    /// Only of those that are near a limit. 0.4.1 called this `near` and wrote it into every file without being asked:
+    /// with a name of its own here, that is read as no choice.
+    Limit,
     All,
     Off,
 }
@@ -329,7 +330,7 @@ impl Default for Settings {
             phone_new: false,
             most_working: 0,
             hold_busy: false,
-            show_use: ShowUse::Near,
+            show_use: ShowUse::All,
             show_step: true,
             show_times: false,
             show_meter: true,

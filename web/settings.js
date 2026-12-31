@@ -147,7 +147,7 @@ const OPTIONS = {
   refreshMs: (t) => [1000, 5000].map((ms) => [ms, t("seconds", ms / 1000)]),
   notify: (t) => ["off", "waiting", "all"].map((value) => [value, t(`notify.${value}`)]),
   onClose: (t) => ["ask", "stay", "quit"].map((value) => [value, t(`close.${value}`)]),
-  showUse: (t) => ["near", "all", "off"].map((value) => [value, t(`showUse.${value}`)]),
+  showUse: (t) => ["all", "limit", "off"].map((value) => [value, t(`showUse.${value}`)]),
 };
 
 /** The app's own settings, one row each, by the names that `set_settings` has for them. */

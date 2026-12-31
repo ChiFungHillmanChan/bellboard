@@ -87,7 +87,7 @@ const plain = (terminal, more) => ({ id: "shop", key: "shell:" + terminal, tool:
 const screenText = () => $$(".term").find((n) => n.checkVisibility())?.querySelector(".xterm-rows").textContent.trim(); // the cursor is a space
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
 let look = {}; // what the beat says about the window
-let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false, phoneNew: false, mostWorking: 0, holdBusy: false, showUse: "near", showStep: true, showTimes: false, showMeter: true };
+let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false, phoneNew: false, mostWorking: 0, holdBusy: false, showUse: "all", showStep: true, showTimes: false, showMeter: true };
 const names = ${JSON.stringify(Object.fromEntries(table))};
 /** A tool is found when it has a path here. */
 let paths = { claude: "/h/bin/claude", codex: "/h/bin/codex" };
@@ -819,25 +819,80 @@ try {
 
   const settingsAt = () => run(`await wait(50); return [!$$("#settings")[0].hidden, $$("#settings-nav [aria-current=true]").map((n) => n.dataset.key).join()]`);
 
-  await scene("the bar has the counts, the use of the accounts that are near a limit, and two buttons", async () => {
+  await scene("the bar has the counts, the use of the accounts, and two buttons", async () => {
     const usage = () => run(`await wait(50); return $$("#usage .meter").map((m) => [m.textContent, m.dataset.level])`);
+    /** Whether the bar leads to the use of the plans, and the word that stands there where no account does. */
+    const door = () => run(`await wait(50); return [!$$("#usage")[0].hidden, $$("#usage .door").map((n) => n.textContent).join()]`);
     assert.deepEqual(await run(`push(); await wait(50); return [...$$(".bar")[0].children].map((n) => n.id || (n.matches("[data-new]") ? "new" : n.outerHTML))`), ["counts", "in-line", "usage", "new", "open-settings"]);
     assert.equal(await run(`return $$("#in-line")[0].hidden`), true, "nobody waits");
     assert.equal(await run(`return $$("#usage")[0].hidden`), true, "nothing is known");
     await run(`${accounts} push()`);
-    assert.deepEqual(await usage(), [["Claude91%", "full"]], "one with room to spare is not there, and one without limits has nothing to show");
+    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Codex14%", "fine"]], "every account that has a limit, the fullest first: one without limits has nothing to show");
+    await run(`settings.showUse = "limit"; push()`);
+    assert.deepEqual(await usage(), [["Claude91%", "full"]], "where the user wants only those near a limit, one with room to spare is not there");
     await run(`madeAccounts[1].limits = [limit(300, 75), limit(10080, 20)]; push()`);
     assert.deepEqual(await usage(), [["Claude91%", "full"], ["Claude · work75%", "high"]], "also one that new agents do not use, by its fullest limit");
     await run(`settings.showUse = "all"; push()`);
-    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Claude · work75%", "high"], ["Codex14%", "fine"]], "every account, where the user wants that");
+    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Claude · work75%", "high"], ["Codex14%", "fine"]]);
     await run(`settings.showUse = "off"; push()`);
-    assert.equal(await run(`await wait(50); return $$("#usage")[0].hidden`), true, "and none");
-    await run(`settings.showUse = "near"; madeAccounts[0].limits = [limit(300, 70)]; madeAccounts[1].limits = [limit(300, 20)]; push()`);
-    assert.equal(await run(`await wait(50); return $$("#usage")[0].hidden`), true, "while no account is near a limit the bar says nothing of them");
+    assert.deepEqual([await usage(), await door()], [[], [true, "Use"]], "and none: a word alone leads to all of them");
+    await run(`settings.showUse = "limit"; madeAccounts[0].limits = [limit(300, 70)]; madeAccounts[1].limits = [limit(300, 20)]; push()`);
+    assert.deepEqual([await usage(), await door()], [[], [true, "Use"]], "while no account is near a limit the bar says nothing of them");
     await run(`madeAccounts[0].limits = [limit(300, 70.5)]; push()`);
-    assert.deepEqual(await usage(), [["Claude71%", "high"]], "it is there from where its bar changes colour");
+    assert.deepEqual([await usage(), await door()], [[["Claude71%", "high"]], [true, ""]], "it is there from where its bar changes colour");
+    assert.deepEqual(await run(`const use = $$("#usage")[0]; return [use.title.split("\\n"), use.getAttribute("aria-haspopup")]`), [["Show how much of each plan is used", "Claude 71%"], "dialog"]);
     await click("#usage");
-    assert.deepEqual(await settingsAt(), [true, "accounts"]);
+    await shows(() => run(`return [$$("#use")[0].open, $$("#use-h")[0].textContent, $$("#settings")[0].hidden]`), [true, "Plan use", true], "a click shows the use, and Settings stays closed");
+    await strike("Escape", 27);
+    await shows(() => run(`return [$$("#use")[0].open, document.activeElement.id]`), [false, "usage"], "and the keys are back on it");
+  });
+
+  await scene("the use of the plans has a place of its own: every limit of every account, how much of its time has passed, and how it runs", async () => {
+    // Five hours with an hour and a half to go, a week with three days to go, one that is used up, and one whose time
+    // nobody knows. Each has a little more time than that, so that the scene can take a while.
+    await run(`${accounts} const of = (minutes, percent, left, more) => ({ minutes, percent, resetsAt: left === null ? null : Date.now() / 1000 + left, ...more });
+      madeAccounts[0].limits = [of(300, 42.6, 5445), of(10080, 91, 262800)];
+      madeAccounts[1] = { ...madeAccounts[1], plan: "<img src=x onerror=window.hacked=1>", limits: [of(300, 100, 3645)] };
+      madeAccounts[2].limits = [of(10080, 14, null, { models: "GPT" })]; madeAccounts[2].at = Date.now() - 125000; push()`);
+    await click("#usage");
+    /** Each account: its name, its plan, what stands beside the name, and each limit with its name, its number, how wide
+     *  its bar is, where the line of the time is, its colour, and its two sentences. Without the times of day, which are
+     *  another every time. */
+    const use = () => run(`return $$("#use")[0].open ? $$("#use-body .use-account").map((one) => [...[...one.querySelector(".line").children].map((n) => (n.hidden ? null : n.textContent)),
+      [...one.querySelectorAll(".use-limit")].map((l) => { const [name, percent, bar, again, runs] = l.children;
+        return [name.textContent, percent.textContent, bar.firstChild.style.width, bar.lastChild.hidden ? null : Math.round(parseFloat(bar.lastChild.style.left)), l.dataset.level, again.hidden ? null : again.textContent.replace(/Resets .*?, in/, "Resets …, in"), runs.hidden ? null : runs.textContent.replace(/by .*?, before/, "by …, before"), runs.classList.contains("ahead")]; }),
+      [...one.querySelectorAll(":scope > p")].filter((n) => !n.hidden && n.textContent).map((n) => n.textContent.replace(/of \\d+ s ago/, "of … s ago"))]) : null`);
+    await shows(use, [
+      ["Claude Code · usual account", "max", "New agents use this", [
+        ["5-hour limit", "43%", "42.6%", 70, "fine", "Resets …, in 1 h 30 min. 70% of its time has passed.", "At this pace it lasts until it resets.", false],
+        ["7-day limit", "91%", "91%", 57, "full", "Resets …, in 3 d. 57% of its time has passed.", "At this pace it is used up by …, before it resets.", true],
+      ], ["as of … s ago"]],
+      ["Claude Code · work", "<img src=x onerror=window.hacked=1>", null, [["5-hour limit", "100%", "100%", 80, "full", "Resets …, in 1 h 0 min. 80% of its time has passed.", "This limit is used up.", true]], ["as of … s ago"]],
+      ["Codex · usual account", "max", null, [["GPT · 7-day limit", "14%", "14%", null, "fine", null, null, false]], ["as of 2 min ago"]],
+    ]);
+    assert.deepEqual(await run(`return [$$("#use img").length, window.hacked ?? 0, $$("#use-about")[0].textContent, $$("#use-mark")[0].checkVisibility(), $$("#use-body .use-bar").map((bar) => bar.getAttribute("aria-label"))]`),
+      [0, 0, "How much of each plan is used, as its tool last said.", true, ["43% used", "91% used", "100% used", "14% used"]], "a plan is text, and each bar has words for who cannot see it");
+    // It follows the board while it is open.
+    await run(`madeAccounts[0].limits[0].percent = 55; push()`);
+    await shows(async () => (await use())[0][3][0].slice(1, 3), ["55%", "55%"]);
+    // Asked again from here, and then nobody is asked twice at once.
+    await run(`replies.ask_accounts = () => new Promise((done) => { window.answered = done; }); calls.length = 0`);
+    await click("#use-again");
+    await shows(() => run(`const again = $$("#use-again")[0]; return [again.textContent, again.getAttribute("aria-disabled")]`), ["Looking…", "true"]);
+    await click("#use-again");
+    assert.equal((await called("ask_accounts")).length, 1);
+    await run(`answered()`);
+    await shows(() => run(`const again = $$("#use-again")[0]; return [again.textContent, again.getAttribute("aria-disabled")]`), ["Look again", "false"]);
+    // Where nothing is asked, there is no button for that, and the account says why it has no number.
+    await run(`settings.usage = false; madeAccounts[2].limits = []; push()`);
+    await shows(async () => [await run(`return $$("#use-again")[0].hidden`), (await use())[2].slice(3)], [true, [[], ["Not asked: that is turned off under What Bellboard may call."]]]);
+    await run(`settings.usage = true; settings.lang = "zh"; push()`);
+    await shows(async () => [await run(`return [$$("#use-h")[0].textContent, $$("#use-accounts")[0].textContent]`), (await use())[0][3][0][0]], [["計劃用量", "管理帳戶"], "5 小時限額"]);
+    await run(`settings.lang = "en"; push()`);
+    // The accounts themselves are in Settings.
+    await click("#use-accounts");
+    await shows(async () => [await use(), await settingsAt()], [null, [true, "accounts"]]);
+    await run(`$$("#settings-done")[0].click()`);
   });
 
   await scene("an account that the page cannot read costs only itself, and never the rest", async () => {
@@ -981,18 +1036,18 @@ try {
     /** What the row of the agent says: its step, how long it is open, when the step was, its context. And whose use the bar has. */
     const seen = () => run(`await wait(50); const part = (what) => { const n = $$(".row " + what)[0]; return n.checkVisibility() && n.textContent ? n.textContent : null; };
       return [part(".doing"), part(".age"), part(".ago"), part(".meter"), $$("#usage .meter em").filter((n) => n.checkVisibility()).map((n) => n.textContent).join()]`);
-    assert.deepEqual(await seen(), ["Edit src/cart.ts", null, null, "42%", "Claude"], "a calm board, until the user asks for more");
+    assert.deepEqual(await seen(), ["Edit src/cart.ts", null, null, "42%", "Claude,Codex"], "a calm board, until the user asks for more");
     await run(`on["settings-asked"]({ payload: "board" })`);
     const chosen = () => run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("b").textContent, r.querySelector("[aria-pressed=true]")?.textContent ?? r.querySelector("[role=switch]").getAttribute("aria-checked")])`);
-    assert.deepEqual(await chosen(), [["Plan use in the bar", "Near a limit"], ["Last step", "true"], ["Times", "false"], ["Context", "true"]]);
+    assert.deepEqual(await chosen(), [["Plan use in the bar", "Always"], ["Last step", "true"], ["Times", "false"], ["Context", "true"]]);
     assert.ok(await run(`return $$("#settings-body .pref").every((r) => r.querySelector(".small").textContent.length > 10 && r.querySelector("[role=group], [role=switch]").getAttribute("aria-label") === r.querySelector("b").textContent)`), "each has a sentence, and a name for who cannot see it");
     const use = () => run(`await wait(50); return $$("#usage .meter em").filter((n) => n.checkVisibility()).map((n) => n.textContent).join()`);
     await run(`$$("#settings-body .seg button")[1].click()`);
-    assert.equal(await use(), "Claude,Codex", "the bar is in sight above Settings, and follows at once");
+    assert.equal(await use(), "Claude", "the bar is in sight above Settings, and follows at once");
     await run(`$$("#settings-body .seg button")[2].click()`);
     assert.equal(await use(), "");
     await run(`for (const one of $$("#settings-body [role=switch]")) { one.click(); await wait(50); }`);
-    assert.deepEqual(await called("set_settings"), [{ patch: { showUse: "all" } }, { patch: { showUse: "off" } }, { patch: { showStep: false } }, { patch: { showTimes: true } }, { patch: { showMeter: false } }]);
+    assert.deepEqual(await called("set_settings"), [{ patch: { showUse: "limit" } }, { patch: { showUse: "off" } }, { patch: { showStep: false } }, { patch: { showTimes: true } }, { patch: { showMeter: false } }]);
     assert.deepEqual(await chosen(), [["Plan use in the bar", "Never"], ["Last step", "false"], ["Times", "true"], ["Context", "false"]]);
     await click("#settings-done");
     assert.deepEqual(await seen(), [null, "open for 2 h 30 min", null, null, ""], "one line for each agent, with the time that was asked for");
@@ -6706,7 +6761,7 @@ try {
     await picture("board-all");
     await run(`Object.assign(settings, { showUse: "off", showStep: false, showTimes: false, showMeter: false }); fill()`);
     await picture("board-least");
-    await run(`Object.assign(settings, { showUse: "near", showStep: true, showMeter: true }); push()`);
+    await run(`Object.assign(settings, { showUse: "limit", showStep: true, showMeter: true }); push()`);
     await picture("empty");
     await run(`paths = { claude: paths.claude }; push()`);
     await picture("empty-one-tool");
@@ -6722,8 +6777,19 @@ try {
       }
       await run(`madeAccounts = kept; fill()`);
     }
-    await run(`settings.showUse = "near"; fill()`);
+    await run(`settings.showUse = "limit"; fill()`);
     await resize(1280);
+    // How the plans run: limits that began at different times, one ahead of its time and one behind it.
+    await run(`window.hadAccounts = JSON.stringify(madeAccounts); const of = (minutes, percent, left, more) => ({ minutes, percent, resetsAt: Date.now() / 1000 + left, ...more });
+      const limits = [[of(300, 43, 5400), of(10080, 91, 250000)], [of(300, 75, 12600), of(10080, 20, 430000)], [of(10080, 14, 380000)], [of(10080, 3, 500000, { models: "Gemini" }), of(10080, 0, 500000, { models: "Claude and GPT" })]];
+      madeAccounts.forEach((one, i) => { one.limits = limits[i] ?? []; }); fill(); $$("#usage")[0].click()`);
+    await picture("use");
+    await resize(560, 720);
+    await picture("narrow-use");
+    await resize(1280);
+    await run(`$$("#use")[0].close(); madeAccounts = JSON.parse(hadAccounts); settings.showUse = "off"; fill()`);
+    await picture("bar-word");
+    await run(`settings.showUse = "limit"; fill()`);
     await click("#open-settings");
     const ids = await run(`return $$("#settings-nav button").map((n) => n.dataset.key)`);
     for (const id of ids) {

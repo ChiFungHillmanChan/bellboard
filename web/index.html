@@ -12,7 +12,7 @@
 <header class="bar" data-tauri-drag-region>
   <div class="counts" id="counts" role="group" data-tauri-drag-region></div>
   <button type="button" class="chip" id="in-line" hidden></button>
-  <button type="button" class="usage" id="usage" hidden></button>
+  <button type="button" class="usage" id="usage" aria-haspopup="dialog" hidden></button>
   <button type="button" class="btn go" data-new data-label="tabs.add" data-keys="new"></button>
   <button type="button" class="btn" id="open-settings" data-t="settings" aria-expanded="false" aria-controls="settings"></button>
 </header>
@@ -249,6 +249,23 @@
     </div>
     <div>
       <div class="actions">
+        <button type="submit" class="btn go" value="" data-t="done" autofocus></button>
+      </div>
+    </div>
+  </form>
+</dialog>
+<dialog id="use" class="tall" aria-labelledby="use-h">
+  <form method="dialog">
+    <div>
+      <h2 id="use-h" data-t="use.title"></h2>
+      <p class="small" id="use-about"></p>
+      <div id="use-body"></div>
+      <p class="small" id="use-mark" data-t="use.mark"></p>
+    </div>
+    <div>
+      <div class="actions">
+        <button type="button" class="btn" id="use-again"></button>
+        <button type="button" class="btn" id="use-accounts" data-t="use.accounts"></button>
         <button type="submit" class="btn go" value="" data-t="done" autofocus></button>
       </div>
     </div>
