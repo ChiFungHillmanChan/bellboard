@@ -27,8 +27,10 @@ export function button(cls, onClick) {
 
 /** How much of a limit is used: perhaps a name, a bar, and a number. */
 export const createMeter = (...name) => el("span", "meter", ...name, el("i", "", el("b")), el("span"));
+/** From where a limit is near, and from where it is as good as reached. */
+export const levelOf = (percent) => (percent > 90 ? "full" : percent > 70 ? "high" : "fine");
 export function putMeter(node, percent) {
-  node.dataset.level = percent > 90 ? "full" : percent > 70 ? "high" : "fine";
+  node.dataset.level = levelOf(percent);
   node.querySelector("b").style.width = `${Math.min(100, percent)}%`;
   put(node.lastElementChild, `${Math.round(percent)}%`);
 }

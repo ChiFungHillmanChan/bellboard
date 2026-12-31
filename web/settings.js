@@ -6,7 +6,7 @@ import { keysOf } from "./keys.js";
 import { sync } from "./sync.js";
 
 /** Every section there can be, in the order of the list. */
-const ORDER = ["general", "agents", "accounts", "automation", "phone", "calls", "about"];
+const ORDER = ["general", "board", "agents", "accounts", "automation", "phone", "calls", "about"];
 const sections = [];
 let chosen = null;
 let entered = null; // the one that the user has come to and that knows it
@@ -158,6 +158,7 @@ const OPTIONS = {
   refreshMs: (t) => [1000, 5000].map((ms) => [ms, t("seconds", ms / 1000)]),
   notify: (t) => ["off", "waiting", "all"].map((value) => [value, t(`notify.${value}`)]),
   onClose: (t) => ["ask", "stay", "quit"].map((value) => [value, t(`close.${value}`)]),
+  showUse: (t) => ["near", "all", "off"].map((value) => [value, t(`showUse.${value}`)]),
 };
 
 /** The app's own settings, one row each, by the names that `set_settings` has for them. */
@@ -197,8 +198,20 @@ addSection({
       shortcuts.id = "shortcuts";
       return [el("div", "rows"), shortcuts];
     });
-    drawOwn(rows, Object.keys(OPTIONS), ctx);
+    drawOwn(rows, ["lang", "refreshMs", "notify", "onClose"], ctx);
     drawShortcuts(shortcuts, ctx);
+  },
+});
+
+/** What the window shows by itself, beyond who works and who waits. The page alone draws by these: nothing is read or
+ *  asked for them, and what is left out stays where it always is, the use under the accounts. */
+addSection({
+  id: "board",
+  title: "sections.board",
+  draw(root, ctx) {
+    const [about, rows] = parts(root, () => [el("p", "small"), el("div", "rows")]);
+    put(about, ctx.t("boardAbout"));
+    drawOwn(rows, ["showUse", "showStep", "showTimes", "showMeter"], ctx);
   },
 });
 
@@ -268,14 +281,17 @@ addSection({
   id: "about",
   title: "sections.about",
   mark: ({ newer, t }) => (newer ? t("update.to", newer.version) : ""),
-  draw(root, { t, span, beat, version, newer, update }) {
+  draw(root, { state, t, span, beat, version, newer, update }) {
     const [rows] = parts(root, () => {
-      const list = el("div", "rows", row({ control: button("btn go", () => ctx.update()) }), row({}), row({}));
-      const [app, fresh, cost] = list.children;
-      [app.control.id, fresh.id, cost.id] = ["update", "fresh", "cost"];
+      const list = el("div", "rows", row({ control: button("btn go", () => ctx.update()) }), row({}), row({}), row({}));
+      const [app, fresh, cost, folder] = list.children;
+      [app.control.id, fresh.id, cost.id, folder.id] = ["update", "fresh", "cost", "folder-read"];
+      folder.querySelector(".small").classList.add("path");
       return [list];
     });
-    const [app, fresh, cost] = rows.children;
+    const [app, fresh, cost, folder] = rows.children;
+    // Where the board looks for Claude Code: who misses an agent there can see it.
+    folder.update({ label: t("about.folder"), facts: shortPath(state.folder, state.home) });
     app.update({ label: `Bellboard ${version ?? ""}`, hint: newer ? t("about.newer", newer.version) : t("about.none") });
     app.control.hidden = !newer;
     if (newer) {

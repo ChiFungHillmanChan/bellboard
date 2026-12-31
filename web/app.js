@@ -2,7 +2,7 @@ import { drawRule } from "./accounts.js";
 import { drawQueue, few, goesBy, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
-import { $, askWith, button, confirmed, createMeter, el, put, putCut, putMeter, settleLast } from "./dom.js";
+import { $, askWith, button, confirmed, createMeter, el, levelOf, put, putCut, putMeter, settleLast } from "./dom.js";
 import { beginning, daysAgo, duration, lampOf, matches, recapOf, shortPath, untilOf, withoutFolder } from "./format.js";
 import { accountIn, createRuleOf, drawCards, drawFolders, drawOptions, slides } from "./form.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
@@ -482,8 +482,8 @@ function createRow(session) {
   return row;
 }
 
-function putDoing(node, doing, folder, none = "noDoing") {
-  const text = doing?.text ?? t(none);
+function putDoing(node, doing, folder) {
+  const text = doing?.text ?? t("noDoing");
   put(node, withoutFolder(text, folder));
   if (node.title !== text) node.title = text; // the whole line, with full paths
 }
@@ -492,21 +492,24 @@ function updateRow(row, s) {
   const p = row.parts;
   const now = Date.now();
   const lamp = lampOf(s);
+  const { showStep, showTimes, showMeter } = state.settings; // what the user wants to see of each (Settings, Board)
   row.dataset.state = lamp;
   row.classList.toggle("chosen", side.current.key === s.key);
   put(p.end, t(lamp === "stalled" ? "remove" : s.tool === SHELL ? "shut" : "stop"));
-  side.drawMeter(p.meter, s.meter, t);
+  side.drawMeter(p.meter, showMeter ? s.meter : null, t);
   put(p.name, nameOf(s));
   p.name.title = s.cwd;
   putTool(p.tool, s);
   p.kind.hidden = s.kind !== "background";
   put(p.kind, t("background"));
-  const state = t(`state.${s.status === "shell" ? "shell" : lamp}`);
-  put(p.status, s.since && ["waiting", "working", "idle"].includes(lamp) ? `${state} · ${span(now - s.since)}` : state);
-  put(p.age, s.startedAt ? t(lamp === "stalled" ? "startedAgo" : "openFor", span(now - s.startedAt)) : "");
-  p.doing.hidden = s.tool === SHELL; // a shell is not expected to say anything
-  putDoing(p.doing, s.doing, s.cwd, can(s.tool, "full") ? "noDoing" : "noProgress");
-  put(p.ago, s.doing?.at ? t("ago", span(now - s.doing.at)) : "");
+  const said = t(`state.${s.status === "shell" ? "shell" : lamp}`);
+  put(p.status, s.since && ["waiting", "working", "idle"].includes(lamp) ? `${said} · ${span(now - s.since)}` : said);
+  // Since when one has stalled says whether it can go, so that is no time to leave out.
+  put(p.age, s.startedAt && (showTimes || lamp === "stalled") ? t(lamp === "stalled" ? "startedAgo" : "openFor", span(now - s.startedAt)) : "");
+  // Only what an agent has said: a line that says that there is nothing to say is one line too many.
+  p.doing.hidden = !showStep || !s.doing || s.tool === SHELL; // nor is a shell expected to say anything
+  putDoing(p.doing, s.doing, s.cwd);
+  put(p.ago, showTimes && !p.doing.hidden && s.doing.at ? t("ago", span(now - s.doing.at)) : "");
 
   const open = opened.has(s.key) && s.subagentTotal > 0;
   p.toggle.hidden = s.subagentTotal === 0;
@@ -862,9 +865,7 @@ function render() {
   sync($("asks"), waiting, (s) => s.key, createAsk, updateAsk);
   renderQueue();
   renderUsage();
-  put($("empty-text"), t(state ? "boardEmpty" : "starting"));
-  $("empty-hint").hidden = !state;
-  put($("empty-folder"), state ? t("watching", shortPath(state.folder, state.home)) : "");
+  renderEmpty();
   sync($("board"), groups, (g) => g.root, createGroup, (node, g) => {
     put(node.parts.name, g.project);
     put(node.parts.root, shortPath(g.root, state.home));
@@ -894,6 +895,27 @@ function render() {
   fitNew();
   // Whatever else has moved them, such as rows of the board that are gone. While this runs nobody can have scrolled.
   for (const [place, id, before] of guarded) if (buttonsAt(id) !== before) hold(place);
+}
+
+/** Whether the app has looked for the tools and found none. Until it has looked, nobody knows. */
+const noTools = () => { const known = state.tools.filter((tool) => tool.id !== SHELL); return known.length > 0 && !known.some((tool) => tool.installed); };
+/** So many tools have a button of their own on the empty board. The dialog has all of them. */
+const AT_HAND = 3;
+
+/** The empty board is the way in: one click to each tool that was found on this computer, with the dialog open for that
+ *  one, and to a plain terminal. Where none was found it says so, and leads to the list of those that Bellboard knows. */
+function renderEmpty() {
+  put($("empty-text"), t(state ? "boardEmpty" : "starting"));
+  $("empty-hint").hidden = !state;
+  if (!state) return $("empty-tools").replaceChildren();
+  put($("empty-hint"), t(noTools() ? "noTools" : "boardEmptyHint"));
+  const found = state.tools.filter((tool) => tool.installed).map((tool) => tool.id);
+  const agents = found.filter((id) => id !== SHELL).slice(0, AT_HAND);
+  const list = [...agents, ...found.filter((id) => id === SHELL), ...(noTools() ? ["known"] : [])];
+  sync($("empty-tools"), list, (id) => id, (id) => button("btn", () => (id === "known" ? showSettings("agents") : openNew({ tool: id }))), (node, id) => {
+    put(node, id === "known" ? t("knownTools") : t("start", toolName(id)));
+    node.classList.toggle("go", id === list[0] && id !== "known");
+  });
 }
 
 /** Whether the page can draw this account. One that it cannot costs only itself: it is left out, and all else is drawn. */
@@ -933,9 +955,12 @@ const accountName = (a) => a.name || t("accounts.usual");
 /** The one that new agents of this tool use. */
 const chosenName = (tool) => accountsOf(tool).find((a) => a.chosen)?.name ?? "";
 
-/** In the bar: every account by its fullest limit, and the fullest first, as many as there is room for. */
+/** In the bar: an account by its fullest limit, and the fullest first, as many as there is room for. Which of them, the
+ *  user says in Settings: those that are near a limit, all, or none. Each is under the accounts there in any case. */
 function renderUsage() {
-  const used = (state?.accounts ?? []).filter((a) => a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) })).sort((a, b) => b.most - a.most);
+  const show = state?.settings.showUse;
+  const known = (state?.accounts ?? []).filter((a) => a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) }));
+  const used = known.filter((a) => show === "all" || (show !== "off" && levelOf(a.most) !== "fine")).sort((a, b) => b.most - a.most);
   // There is little room here, so the usual one has no name.
   const name = (a) => [shortTool(a.tool), a.name].filter(Boolean).join(" · ");
   $("usage").hidden = !used.length;
@@ -1169,8 +1194,7 @@ function renderNew() {
   $("phone").checked = phone && !outside; // there it starts without that
   const about = can(chosen, "phone") ? (outside ? "phoneHere" : phone ? `confirm.phone.${chosen}` : "") : chosen === "codex" ? "phoneCodex" : "";
   put($("phone-hint"), about && t(about));
-  const absent = state.tools.filter((tool) => !tool.installed).map((tool) => tool.name);
-  put($("absent"), absent.length ? t("notInstalled", ...absent) : "");
+  put($("absent"), noTools() ? t("noTools") : ""); // which tools there are is in Settings, under Agents
   put($("new-start"), t("start", toolName(chosen))); // in a low window the tool itself can be out of sight
   $("new-start").hidden = held !== null;
   for (const id of ["held-why", "held-anyway", "held-wait"]) $(id).hidden = held === null;

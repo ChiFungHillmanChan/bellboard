@@ -87,7 +87,7 @@ const plain = (terminal, more) => ({ id: "shop", key: "shell:" + terminal, tool:
 const screenText = () => $$(".term").find((n) => n.checkVisibility())?.querySelector(".xterm-rows").textContent.trim(); // the cursor is a space
 const S = (o) => ({ tool: "claude", key: "claude:" + o.id, pid: 10, sessionId: o.id, name: o.id, cwd: "/w/shop", kind: "interactive", status: "idle", startedAt: 1, doing: null, subagents: [], subagentTotal: 0, subagentRunning: 0, source: "files", ...o });
 let look = {}; // what the beat says about the window
-let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false, phoneNew: false, mostWorking: 0, holdBusy: false };
+let settings = { lang: "en", refreshMs: 1000, notify: "waiting", onClose: "ask", updates: true, usage: true, barUsage: false, phoneNew: false, mostWorking: 0, holdBusy: false, showUse: "near", showStep: true, showTimes: false, showMeter: true };
 const names = ${JSON.stringify(Object.fromEntries(table))};
 /** A tool is found when it has a path here. */
 let paths = { claude: "/h/bin/claude", codex: "/h/bin/codex" };
@@ -657,25 +657,26 @@ try {
       }
     }
     await run(`$$("#new-cancel")[0].click(); paths = {}; push({ id: "a" }); $$("[data-new]")[0].click()`);
-    assert.equal(await button(), "開啟 Terminal", "where no tool is installed");
+    assert.deepEqual([await button(), await run(`const n = $$("#absent")[0]; return n.checkVisibility() && n.textContent`)], ["開啟 Terminal", "在這部電腦找不到任何 coding agent。安裝一個（例如 Claude Code 或 Codex）之後，它便會自動在這裏出現。"], "where no tool is installed, and that is said");
     await run(`$$("#new-cancel")[0].click(); for (const id of Object.keys(names)) delete names[id]; push({ id: "a" }); $$("[data-new]")[0].click()`);
     assert.deepEqual([await button(), await run(`return [$$("#tools label").length, $$("#absent")[0].textContent]`)], ["開啟 Terminal", [1, ""]], "where the app does not know yet what is installed");
   });
 
   await scene("in a low window what a person can do without gives way in the dialog", async () => {
     await run(`localStorage.removeItem("tool"); push({ id: "a" }); $$("[data-new]")[0].click()`);
-    /** Whether the tools that are not here, the words about the settings and those about the phone can be seen. */
+    /** Whether a list of the tools that are not here, the words about the settings and those about the phone can be seen. The
+     *  list is in Settings, and never here. */
     const words = () => run(`await wait(50); return ["#absent", "#launch-hint", "#phone-hint"].map((what) => { const node = $$(what)[0]; return node.checkVisibility() && Boolean(node.textContent); })`);
     for (const [height, enough] of [[820, true], [420, false], [820, true]]) {
       await resize(560, height);
       await run(`$$("#tools input")[0].click(); $$("#phone")[0].checked || $$("#phone")[0].click()`);
-      assert.deepEqual(await words(), [enough, enough, true], `Claude Code on the phone, ${height}`);
+      assert.deepEqual(await words(), [false, enough, true], `Claude Code on the phone, ${height}`);
       await run(`$$("#phone")[0].click()`);
-      assert.deepEqual(await words(), [enough, true, false], `without the phone nothing else is under the box, ${height}`);
+      assert.deepEqual(await words(), [false, true, false], `without the phone nothing else is under the box, ${height}`);
       await run(`$$("#tools input")[1].click()`);
-      assert.deepEqual(await words(), [enough, enough, true], `Codex, ${height}`);
+      assert.deepEqual(await words(), [false, enough, true], `Codex, ${height}`);
       await run(`$$("#tools input").at(-1).click()`);
-      assert.deepEqual(await words(), [enough, true, false], `a plain terminal, ${height}`);
+      assert.deepEqual(await words(), [false, true, false], `a plain terminal, ${height}`);
     }
     await send("Emulation.clearDeviceMetricsOverride");
   });
@@ -818,22 +819,30 @@ try {
 
   const settingsAt = () => run(`await wait(50); return [!$$("#settings")[0].hidden, $$("#settings-nav [aria-current=true]").map((n) => n.dataset.key).join()]`);
 
-  await scene("the bar has the counts, the use of every account, and two buttons", async () => {
+  await scene("the bar has the counts, the use of the accounts that are near a limit, and two buttons", async () => {
     const usage = () => run(`await wait(50); return $$("#usage .meter").map((m) => [m.textContent, m.dataset.level])`);
     assert.deepEqual(await run(`push(); await wait(50); return [...$$(".bar")[0].children].map((n) => n.id || (n.matches("[data-new]") ? "new" : n.outerHTML))`), ["counts", "in-line", "usage", "new", "open-settings"]);
     assert.equal(await run(`return $$("#in-line")[0].hidden`), true, "nobody waits");
     assert.equal(await run(`return $$("#usage")[0].hidden`), true, "nothing is known");
     await run(`${accounts} push()`);
-    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Codex14%", "fine"]], "an account without limits has nothing to show");
+    assert.deepEqual(await usage(), [["Claude91%", "full"]], "one with room to spare is not there, and one without limits has nothing to show");
     await run(`madeAccounts[1].limits = [limit(300, 75), limit(10080, 20)]; push()`);
-    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Claude · work75%", "high"], ["Codex14%", "fine"]], "also one that new agents do not use, by its fullest limit");
+    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Claude · work75%", "high"]], "also one that new agents do not use, by its fullest limit");
+    await run(`settings.showUse = "all"; push()`);
+    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Claude · work75%", "high"], ["Codex14%", "fine"]], "every account, where the user wants that");
+    await run(`settings.showUse = "off"; push()`);
+    assert.equal(await run(`await wait(50); return $$("#usage")[0].hidden`), true, "and none");
+    await run(`settings.showUse = "near"; madeAccounts[0].limits = [limit(300, 70)]; madeAccounts[1].limits = [limit(300, 20)]; push()`);
+    assert.equal(await run(`await wait(50); return $$("#usage")[0].hidden`), true, "while no account is near a limit the bar says nothing of them");
+    await run(`madeAccounts[0].limits = [limit(300, 70.5)]; push()`);
+    assert.deepEqual(await usage(), [["Claude71%", "high"]], "it is there from where its bar changes colour");
     await click("#usage");
     assert.deepEqual(await settingsAt(), [true, "accounts"]);
   });
 
   await scene("an account that the page cannot read costs only itself, and never the rest", async () => {
     await run(`${accounts} const [first] = madeAccounts, without = (what) => ({ ...first, id: "claude@" + what, name: what, [what]: undefined });
-      madeAccounts = [null, "claude", {}, without("tool"), without("limits"), without("name"), { ...first, id: undefined, name: "id" }, ...madeAccounts]; push({ id: "A" }, { id: "B", account: "work" })`);
+      madeAccounts = [null, "claude", {}, without("tool"), without("limits"), without("name"), { ...first, id: undefined, name: "id" }, ...madeAccounts]; settings.showUse = "all"; push({ id: "A" }, { id: "B", account: "work" })`);
     await shows(() => run(`return [$$(".row .name").map((n) => n.textContent), $$("#usage .meter").map((m) => m.textContent)]`), [["A", "B"], ["Claude91%", "Codex14%"]], "the board and the bar");
     await run(`$$(".row .name")[1].click()`);
     await shows(() => run(`return [$$("#side-name")[0].textContent, $$("#side-account option").map((o) => o.textContent)]`), ["B", ["Account: usual account", "Account: work"]], "the panel");
@@ -842,7 +851,7 @@ try {
   });
 
   await scene("in a narrow window the bar shows what fits, and never half of it", async () => {
-    await run(`${accounts} madeAccounts[1].limits = [limit(300, 75)]; window.counted = { working: 3, waiting: 1, idle: 2, open: 1, stalled: 1 }; push()`);
+    await run(`${accounts} madeAccounts[1].limits = [limit(300, 75)]; settings.showUse = "all"; window.counted = { working: 3, waiting: 1, idle: 2, open: 1, stalled: 1 }; push()`);
     // With twelve in line there is less room for the accounts, and in a narrow window there may be none.
     for (const [width, least, inLine] of [[1280, 3, 0], [900, 2, 0], [560, 1, 0], [560, 0, 12], [900, 0, 12], [1280, 1, 12]]) {
       await resize(width);
@@ -966,12 +975,82 @@ try {
     await run(`localStorage.clear()`);
   });
 
+  await scene("Settings say what the board shows besides who works and who waits, and the board follows", async () => {
+    await run(`${accounts} const now = Date.now();
+      window.fill = () => push({ id: "A", status: "busy", since: now - 40000, startedAt: now - 9e6, doing: { text: "Edit src/cart.ts", at: now - 3000 }, meter: { used: 84000, window: 200000 } }); fill()`);
+    /** What the row of the agent says: its step, how long it is open, when the step was, its context. And whose use the bar has. */
+    const seen = () => run(`await wait(50); const part = (what) => { const n = $$(".row " + what)[0]; return n.checkVisibility() && n.textContent ? n.textContent : null; };
+      return [part(".doing"), part(".age"), part(".ago"), part(".meter"), $$("#usage .meter em").filter((n) => n.checkVisibility()).map((n) => n.textContent).join()]`);
+    assert.deepEqual(await seen(), ["Edit src/cart.ts", null, null, "42%", "Claude"], "a calm board, until the user asks for more");
+    await run(`on["settings-asked"]({ payload: "board" })`);
+    const chosen = () => run(`await wait(50); return $$("#settings-body .pref").map((r) => [r.querySelector("b").textContent, r.querySelector("[aria-pressed=true]")?.textContent ?? r.querySelector("[role=switch]").getAttribute("aria-checked")])`);
+    assert.deepEqual(await chosen(), [["Plan use in the bar", "Near a limit"], ["Last step", "true"], ["Times", "false"], ["Context", "true"]]);
+    assert.ok(await run(`return $$("#settings-body .pref").every((r) => r.querySelector(".small").textContent.length > 10 && r.querySelector("[role=group], [role=switch]").getAttribute("aria-label") === r.querySelector("b").textContent)`), "each has a sentence, and a name for who cannot see it");
+    const use = () => run(`await wait(50); return $$("#usage .meter em").filter((n) => n.checkVisibility()).map((n) => n.textContent).join()`);
+    await run(`$$("#settings-body .seg button")[1].click()`);
+    assert.equal(await use(), "Claude,Codex", "the bar is in sight above Settings, and follows at once");
+    await run(`$$("#settings-body .seg button")[2].click()`);
+    assert.equal(await use(), "");
+    await run(`for (const one of $$("#settings-body [role=switch]")) { one.click(); await wait(50); }`);
+    assert.deepEqual(await called("set_settings"), [{ patch: { showUse: "all" } }, { patch: { showUse: "off" } }, { patch: { showStep: false } }, { patch: { showTimes: true } }, { patch: { showMeter: false } }]);
+    assert.deepEqual(await chosen(), [["Plan use in the bar", "Never"], ["Last step", "false"], ["Times", "true"], ["Context", "false"]]);
+    await click("#settings-done");
+    assert.deepEqual(await seen(), [null, "open for 2 h 30 min", null, null, ""], "one line for each agent, with the time that was asked for");
+    await run(`settings.showStep = true; fill()`);
+    const [step, , ago] = await seen();
+    assert.deepEqual([step, /^\d+ s ago$/.test(ago)], ["Edit src/cart.ts", true], `when a step was stands only beside the step: ${ago}`);
+    await run(`settings.lang = "zh"; fill(); on["settings-asked"]({ payload: "board" })`);
+    assert.deepEqual((await chosen()).map(([name]) => name), ["在頂部顯示計劃用量", "最近一步", "時間", "上下文用量"]);
+  });
+
+  await scene("a row of the board has no line for what nobody has said, and one that has stalled still says since when", async () => {
+    await run(`const now = Date.now(); push({ id: "new" }, { id: "quiet", tool: "gemini", sessionId: null, status: "open" }, { id: "old", kind: "background", job: "j", status: "blocked", pid: null, startedAt: now - 9e7 }, { id: "busy", status: "busy", startedAt: now - 9e6, doing: { text: "Edit a.ts", at: now } })`);
+    const rows = () => run(`return $$(".row").map((row) => [".name", ".doing", ".age"].map((what) => { const n = row.querySelector(what); return n.checkVisibility() && n.textContent ? n.textContent : null; }))`);
+    await shows(rows, [["new", null, null], ["quiet", null, null], ["old", null, "started 1 d ago"], ["busy", "Edit a.ts", null]]);
+    const [none, , , one] = await run(`return $$(".row").map((row) => row.offsetHeight)`);
+    assert.ok(none < one, `a row without a step is one line: ${none}, ${one}`);
+  });
+
+  await scene("the empty board has a button for each tool that was found, and each opens the dialog with its tool", async () => {
+    await run(`push()`);
+    /** The buttons there, and which of them is the one to press. And what stands above them. */
+    const buttons = () => run(`await wait(50); return $$("#empty-tools button").filter((n) => n.checkVisibility()).map((n) => (n.classList.contains("go") ? "> " : "") + n.textContent)`);
+    const hint = () => run(`return $$("#empty-hint")[0].textContent`);
+    assert.deepEqual(await buttons(), ["> Open Claude Code", "Open Codex", "Open Terminal"]);
+    assert.match(await hint(), /^Open one here, or run claude, codex, agy/);
+    await click("#empty-tools button:nth-child(2)");
+    assert.deepEqual(await run(`await wait(50); return [$$("#new")[0].open, $$("#tools .chosen")[0].textContent, $$("#new-start")[0].textContent]`), [true, "Codex", "Open Codex"]);
+    await click("#new-cancel");
+    await click("#empty-tools button:last-child");
+    assert.deepEqual(await run(`await wait(50); return [$$("#new")[0].open, $$("#new-h")[0].textContent, $$("#new-start")[0].textContent]`), [true, "New terminal", "Open Terminal"]);
+    await click("#new-cancel");
+    // Three of them are at hand. The dialog has all.
+    await run(`paths = { ...paths, gemini: "/h/bin/gemini", cursor: "/h/bin/cursor-agent" }; settings.lang = "zh"; push()`);
+    assert.deepEqual(await buttons(), ["> 開啟 Claude Code", "開啟 Codex", "開啟 Gemini CLI", "開啟 Terminal"]);
+    await run(`$$(".bar [data-new]")[0].click()`);
+    assert.equal(await run(`await wait(50); return $$("#tools .tool").length`), 5);
+    await click("#new-cancel");
+    // An agent on the board, and they make room for it.
+    await run(`settings.lang = "en"; push({ id: "A" })`);
+    assert.deepEqual(await buttons(), []);
+    // None was found: that is said, with the way to those that could be.
+    await run(`paths = {}; push()`);
+    assert.deepEqual([await buttons(), await hint()], [["> Open Terminal", "Tools that Bellboard knows"], "No coding agent was found on this computer. Install one, such as Claude Code or Codex, and it shows up here by itself."]);
+    await click("#empty-tools button:last-child");
+    assert.deepEqual(await settingsAt(), [true, "agents"]);
+    await click("#settings-done");
+    // Until the app has looked, nobody knows whether there is one.
+    await run(`for (const id of Object.keys(names)) delete names[id]; push()`);
+    assert.deepEqual(await buttons(), ["> Open Terminal"]);
+    assert.match(await hint(), /^Open one here/);
+  });
+
   await scene("Settings opens over the board, and closes to where it was opened", async () => {
     await run(`push({ id: "A" }); await till(() => $$(".row").length)`);
     const at = () => run(`return [$$("#settings")[0].hidden, $$("#main")[0].checkVisibility(), document.activeElement.id]`);
     await click("#open-settings");
     await shows(at, [false, false, "settings-h"]);
-    await shows(() => run(`return $$("#settings-nav button").map((n) => [n.dataset.key, n.textContent])`), [["general", "General"], ["agents", "Agents"], ["accounts", "Accounts and use"], ["automation", "Automation"], ["phone", "Phone"], ["calls", "What Bellboard may call"], ["about", "About"]]);
+    await shows(() => run(`return $$("#settings-nav button").map((n) => [n.dataset.key, n.textContent])`), [["general", "General"], ["board", "Board"], ["agents", "Agents"], ["accounts", "Accounts and use"], ["automation", "Automation"], ["phone", "Phone"], ["calls", "What Bellboard may call"], ["about", "About"]]);
     await shows(settingsAt, [true, "general"]);
     await strike("Escape", 27);
     await shows(at, [true, true, "open-settings"]);
@@ -3281,6 +3360,7 @@ try {
   await scene("about says how fresh the board is and what it costs", async () => {
     await run(`push(); on["settings-asked"]({ payload: "about" })`);
     assert.match(await run(`await wait(50); return $$("#fresh")[0].textContent + $$("#cost")[0].textContent`), /Updated \d\d:\d\d:\d\d.*The part that watches uses 1 MB of memory and 1\.0% of one CPU core; each refresh takes 1\.0 ms\. The window itself and the tools' own programs are not counted\.$/);
+    assert.deepEqual(await run(`return [...$$("#folder-read")[0].firstElementChild.children].map((n) => n.textContent)`), ["Claude Code folder", "~/.claude"], "and where it looks: who misses an agent on the board finds that here");
     await run(`on.beat({ payload: { at: Date.now() - 9000, ms: 1, everyMs: 1000, rssMb: 1, cpuPct: 1 } })`);
     const said = await until(async () => {
       const text = await run(`return $$("#fresh.stale")[0]?.textContent`);
@@ -5787,7 +5867,7 @@ try {
     assert.deepEqual(await rows(), [false, false, false, false, true]);
     assert.ok(![before, ""].includes(await words()), "it says something else");
     assert.equal(await title(), "New terminal");
-    assert.deepEqual(await run(`return [$$(".bar [data-new]")[0], $$("#empty [data-new]")[0]].map((n) => [n.textContent, n.getAttribute("aria-label")])`), [["New agent or terminal", "New agent or terminal"], ["New agent or terminal", null]], "the buttons that lead there say so too");
+    assert.deepEqual(await run(`const n = $$(".bar [data-new]")[0]; return [n.textContent, n.getAttribute("aria-label")]`), ["New agent or terminal", "New agent or terminal"], "the button that leads there says so too");
     await run(`$$("#new-start")[0].click()`);
     const [asked] = await until(async () => { const list = await called("open_here"); assert.equal(list.length, 1); return list; });
     assert.deepEqual([asked.what, await called("launch"), await called("add_account")], [{ shell: { folder: "/w/shop" } }, [], []]);
@@ -6286,7 +6366,7 @@ try {
     await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }, { name: "forced-colors", value: on ? "active" : "none" }] });
     await shows(() => run(`return matchMedia("(forced-colors: active)").matches`), on);
   };
-  const themed = `${accounts} madeAccounts[1].limits = [limit(300, 75)]; settings.updates = false; window.counted = { working: 2, waiting: 1, idle: 1 }; push({ id: "A", status: "busy" }, { id: "B", status: "busy", account: "work" });`;
+  const themed = `${accounts} madeAccounts[1].limits = [limit(300, 75)]; settings.updates = false; settings.showUse = "all"; window.counted = { working: 2, waiting: 1, idle: 1 }; push({ id: "A", status: "busy" }, { id: "B", status: "busy", account: "work" });`;
   await scene("with a contrast theme of Windows a switch, a lamp and a bar still show how things are", async () => {
     await run(`${themed} on["settings-asked"]({ payload: "calls" })`);
     /** The colours of a switch that is off and of one that is on, of the lamps, and of the bars. */
@@ -6310,7 +6390,7 @@ try {
     await shows(() => looks("#counts .chip"), [yes, no, no]);
     await shows(() => looks("#board .row"), [yes, no]);
     await run(`on["settings-asked"]({ payload: "general" })`);
-    await shows(() => looks("#settings-nav button"), [yes, no, no, no, no, no, no]);
+    await shows(() => looks("#settings-nav button"), [yes, no, no, no, no, no, no, no]);
     await shows(async () => [...new Set(await looks("#settings-body .seg button"))].sort(), [no, yes]);
     await send("Emulation.setEmulatedMedia", { features: [] });
   });
@@ -6353,9 +6433,17 @@ try {
         { id: "old import", kind: "background", job: "j", status: "blocked", pid: null, startedAt: now - 9e7 });
       fill()`);
     await picture("board");
-    await run(`push()`);
+    await run(`Object.assign(settings, { showUse: "all", showTimes: true }); fill()`);
+    await picture("board-all");
+    await run(`Object.assign(settings, { showUse: "off", showStep: false, showTimes: false, showMeter: false }); fill()`);
+    await picture("board-least");
+    await run(`Object.assign(settings, { showUse: "near", showStep: true, showMeter: true }); push()`);
     await picture("empty");
-    await run(`fill()`);
+    await run(`paths = { claude: paths.claude }; push()`);
+    await picture("empty-one-tool");
+    await run(`window.had = paths; paths = {}; push()`);
+    await picture("empty-no-tool");
+    await run(`paths = had; settings.showUse = "all"; fill()`);
     // The bar, with four accounts and with one.
     for (const [name, list] of [["bar", "madeAccounts"], ["bar-one-account", "madeAccounts.slice(0, 1)"]]) {
       await run(`window.kept = madeAccounts; madeAccounts = ${list}; fill()`);
@@ -6365,12 +6453,13 @@ try {
       }
       await run(`madeAccounts = kept; fill()`);
     }
+    await run(`settings.showUse = "near"; fill()`);
     await resize(1280);
     await click("#open-settings");
     const ids = await run(`return $$("#settings-nav button").map((n) => n.dataset.key)`);
     for (const id of ids) {
       await run(`$$("#settings-nav [data-key=${id}]")[0].click()`);
-      await picture(id);
+      await picture(`settings-${id}`);
     }
     await run(`$$("#settings-nav [data-key=accounts]")[0].click(); $$("#settings-body")[0].scrollTop = 1e4`);
     await picture("accounts-end");
@@ -6379,7 +6468,7 @@ try {
     await resize(560, 720);
     for (const id of ids) {
       await run(`$$("#settings-nav [data-key=${id}]")[0].click()`);
-      await picture(`narrow-${id}`);
+      await picture(`narrow-settings-${id}`);
     }
     // In the smallest window, from the top and at the end. One tool is in a folder with a long name.
     await run(`paths.gemini = "/opt/${"a-folder-with-a-long-name/".repeat(5)}bin/gemini"; fill()`);

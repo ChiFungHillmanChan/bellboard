@@ -2,6 +2,9 @@
 
 ## 0.4.1
 
+- A calmer window. The bar at the top shows the use of an account only once it is near a limit (more than 70 percent of one), a row of the board no longer says how long its agent has been open or when its last step was, and it has no line for an agent that has said nothing. Settings has a new part, Board, where you choose all of this yourself: the use in the bar always, near a limit or never, and the last step, the times and the context each on or off. The use of every account is still under Accounts and use, as before.
+- The empty board has a button for each tool that was found on this computer, and one click opens the dialog with that tool chosen. Where no tool was found it says so, and leads to the list of the tools that Bellboard knows.
+- The dialog for a new agent no longer lists the tools that are not installed: they are in Settings, under Agents. The folder that Bellboard reads for Claude Code is in Settings too now, under About.
 - Newer libraries inside: Tauri 2.13 for the window, its updater 2.14, and the newest of the others that fit together. This takes in the fixes for the faults that were known in seven of them (`zip`, `tar`, `cookie`, `serde_with`, `tauri`, `rand`, `glib`).
 
 ## 0.4.0

@@ -163,6 +163,10 @@ main { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 28px; }
 .pair { display: flex; gap: 8px; }
 .notice { background: var(--card); border: 1px solid var(--orange); border-radius: 12px; padding: 10px 14px; margin: 14px 20px 0; max-height: 30vh; overflow: auto; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .empty { display: grid; justify-items: center; gap: 12px; text-align: center; padding: 15vh 20px; overflow-wrap: anywhere; }
+.empty .small { max-width: 44em; text-wrap: balance; }
+/* The tools that were found here, side by side, and under each other where the window is narrow. */
+.found { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
+.found:empty { display: none; }
 .project { margin-bottom: 20px; }
 .project h3 { display: flex; gap: 10px; align-items: baseline; font: 600 14px/1.4 var(--ui); margin: 0 6px 7px; }
 .project h3 span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -488,9 +492,9 @@ dialog form, .tall > form > div { padding: 20px 22px; display: grid; grid-templa
 /* What the user has to know before they press one of the buttons under it. */
 #held-why, #plan-off { padding: 8px 12px; border: 1px solid var(--orange); border-radius: 12px; background: var(--card); font-weight: 600; }
 :is(#plan-off, #plan-phone-hint):empty { display: none; }
-/* What a low window has no room for: the tools that are not here are in Settings too, and how a tool is run is the
-   same each time. */
-@media (max-height: 560px) { #absent, #phone-hint:not(:empty) + #launch-hint { display: none; } }
+/* What a low window has no room for: how a tool is run is the same each time. */
+@media (max-height: 560px) { #phone-hint:not(:empty) + #launch-hint { display: none; } }
+#absent:empty { display: none; }
 fieldset { border: 0; margin: 6px 0; padding: 0; min-width: 0; }
 legend, dialog label[for], .label { font-size: 12.5px; font-weight: 500; color: var(--second); padding: 0; }
 .field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
