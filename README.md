@@ -21,7 +21,7 @@ You also need at least one of the [tools below](#tools). When a new version is o
 
 ## How to use it
 
-1. **Open Bellboard.** Agents that are already running in any terminal show up by themselves.
+1. **Open Bellboard.** Agents that are already running in any terminal show up by themselves. While the board is empty, it has a button for each tool that was found on your computer.
 2. **Look at the lamps.** Green works, orange waits for you, red has stalled. Click a number at the top to see only those, or search.
 3. **Click an agent.** Read its conversation, bring its own terminal window to the front, or move the session into Bellboard.
 4. **New agent.** Choose a tool and a folder, and for Claude Code, Codex and Antigravity a first message if you like. The tool's own program starts in a real terminal inside the window, or in your own terminal app.
@@ -37,7 +37,8 @@ You also need at least one of the [tools below](#tools). When a new version is o
 - **Plain terminals:** choose "Terminal" in place of a tool, and your own shell opens in the folder. An agent that you start there is on the board too, but Bellboard types nothing in such a terminal, no message and no answer.
 - **The strip** above the terminal, in the panel beside the board, has every terminal of the window, each with its lamp. A button beside the name gives the terminal the whole window.
 - **Idle terminals:** Settings, under Automation, lists the agents in the window that have been idle for 10 minutes or more: how much memory each holds, what it still runs, and a button to close it. Bellboard never closes one by itself.
-- **Settings** open in place of the board: the language, the notifications, which tools were found, the accounts, the automation, the phone, and all that Bellboard asks other programs or the internet for by itself.
+- **What a row says:** who the agent is, where it works, what its last step was and how full its context is. How long it has been open and when that step was are left out until you turn on the times in Settings, under Board. The last step and the context can be turned off there. A row that has stalled always says since when.
+- **Settings** open in place of the board: the language, the notifications, what the board shows, which tools were found, the accounts, the automation, the phone, and all that Bellboard asks other programs or the internet for by itself.
 
 | Shortcut | Mac | Windows |
 |---|---|---|
@@ -59,7 +60,7 @@ What such an agent asks waits for you, as with any other. Nothing is installed i
 
 ## Accounts and use
 
-- **How much is used:** the icon's menu and the window show the limits of your plans in Claude Code, Codex and Antigravity; the window also says when they start again. On a Mac you can have them beside the icon in the menu bar as well.
+- **How much is used:** the icon's menu and Settings show the limits of your plans in Claude Code, Codex and Antigravity; Settings also say when they start again. The bar at the top of the window shows an account only once it has used more than 70 percent of a limit. In Settings, under Board, you can have every account there always, or none. On a Mac you can have the limits beside the icon in the menu bar as well.
 - **Several accounts:** for Claude Code and Codex you can add another account, for example to keep work and private apart. Each has a folder of its own, such as `~/.claude-work`, through the tool's own setting for it: [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/authentication.md#log-in-with-multiple-accounts) or [`CODEX_HOME`](https://learn.chatgpt.com/docs/config-file/config-advanced). You sign in on the tool's own screen. Folders with such names that you have already are found.
 - **Changing accounts:** choose the account for new agents in the icon's menu or in the window, or for one agent when you open it. A Claude Code conversation can go on with another account, after you say yes, and stays with it. If you delete the folder of the account you chose, new agents get the usual one again.
 - **An account for a folder:** in Settings you can say which account new agents use in a folder and in all below it. The dialog shows which account an agent gets, and from which rule, before you open it. An account that you pick there yourself comes before a rule, and a saved schedule keeps its own.
@@ -112,7 +113,7 @@ node tests/cost.mjs --check --case hidden   # the start of the file has the othe
 | Claude Code | yes | yes | yes | yes | yes, in Bellboard |
 | Codex | yes | yes | yes | yes | approvals, in Bellboard |
 | Antigravity (`agy`) | yes | | yes | | shown, answered in its terminal |
-| Grok Build, Gemini CLI, GitHub Copilot, Cursor, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose, Aider | that it is open, where, and for how long | | | | in its terminal |
+| Grok Build, Gemini CLI, GitHub Copilot, Cursor, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose, Aider | that it is open and where; for how long too, with the times turned on | | | | in its terminal |
 
 All of them can be opened, used and stopped in Bellboard. Good to know:
 
@@ -129,7 +130,8 @@ All of them can be opened, used and stopped in Bellboard. Good to know:
 - When the clocks go forward in spring, a daily schedule at a time in the hour that is left out does not run that night.
 - Before 0.4.0 was published, it was tried in the real window on a Mac with the real Claude Code: opening, messages, questions, the conversations from before, the line, schedules, an account for a folder, and closing and opening again. Codex, Antigravity and Cursor were only started there.
 - First messages and schedules have been tried with the real Claude Code, and not yet with Codex or Antigravity. Also never tried: the line while memory is really short, and the card for an account at its limit, with one that really is. The card goes by the numbers that the tools give. The screens of Claude Code in the tests are those of version 2.1.358.
-- "Update" has not installed a real update yet: 0.4.0 is the first version that has it, and none has come after it.
+- What 0.4.1 added, the choices under Board and the buttons of the empty board, is tested in the page, in Chrome. Nobody had used it in the real window before it was published.
+- "Update" could not be tried with a real update before 0.4.1 was published: 0.4.0 is the first version that has it, and 0.4.1 is the first that came after it. If it does not work for you, download the new version above, and please [tell us](../../issues/new/choose).
 - The tools in the last row were added by the name of their command, and most have not been tried with the real program yet. If one does not show up, please [tell us](../../issues/new/choose).
 - Agents that run inside Bellboard go on when you close its window, and end when you quit it. It asks first.
 - The Mac version is built and tested on macOS 26. It asks for 13.3 because the terminal in its window needs the WebKit that came with that version. It has not been tried on 13.3, or on any other macOS older than 26.
@@ -174,7 +176,7 @@ Written in Rust with [Tauri](https://tauri.app); the terminal is [xterm.js](http
 
 **使用方法**
 
-1. 開啟 Bellboard。在任何 Terminal 執行中的 agent 會自動出現。
+1. 開啟 Bellboard。在任何 Terminal 執行中的 agent 會自動出現。看板空白時，會為每個在你電腦上找到的工具顯示一個按鈕。
 2. 看燈號：綠色是執行中，橙色是等待你，紅色是已停滯。點選上方的數字可以篩選。
 3. 點選一個 agent，閱讀它的對話、跳到它的視窗，或把它移到 Bellboard 內繼續。
 4. 按「開新 Agent」，選擇工具和資料夾，便會在視窗內的真正 Terminal 開啟。Claude Code、Codex 和 Antigravity 可以同時寫下第一則訊息。
@@ -190,7 +192,8 @@ Written in Rust with [Tauri](https://tauri.app); the terminal is [xterm.js](http
 - 自己的 Terminal：選擇「Terminal」而不是工具，便會在資料夾開啟你平時的 shell。你在裏面開的 agent 也會在看板出現，但 Bellboard 不會在這種 Terminal 輸入任何內容，包括訊息和答案。
 - 分頁：在看板旁邊的面板內，Terminal 上面有一列分頁，顯示這個視窗的所有 Terminal 和它們的燈號。名稱旁邊的按鈕可以讓 Terminal 使用整個視窗。
 - 閒置的 Terminal：在設定的「自動化」會列出視窗內閒置了 10 分鐘或以上的 agent、佔用多少記憶體、仍在執行甚麼，並有關閉按鈕。Bellboard 不會自行關閉它們。
-- 設定會在看板的位置開啟，包括語言、通知、找到了哪些工具、帳戶、自動化、手機，以及 Bellboard 自行向其他程式或互聯網查詢的所有項目。鍵盤快速鍵也列在那裏，例如 ⌘T（Windows：Ctrl+Shift+T）開新 agent 或 Terminal，⌘L（Ctrl+Shift+L）前往訊息欄。
+- 每一行顯示甚麼：這個 agent 是誰、在哪個資料夾工作、最近一步做了甚麼，以及上下文用了多少。開啟了多久和那一步在何時，要在設定的「看板」開啟「時間」才會顯示；最近一步和上下文用量也可以在那裏關閉。已停滯的 agent 一定會顯示由何時開始。
+- 設定會在看板的位置開啟，包括語言、通知、看板顯示甚麼、找到了哪些工具、帳戶、自動化、手機，以及 Bellboard 自行向其他程式或互聯網查詢的所有項目。鍵盤快速鍵也列在那裏，例如 ⌘T（Windows：Ctrl+Shift+T）開新 agent 或 Terminal，⌘L（Ctrl+Shift+L）前往訊息欄。
 
 **自行開啟的 agent**：Bellboard 可以自行開啟 agent，但只限於你設定的排程，或你放入輪候的 agent。每一次都會連同原因寫在設定的「自動化」，你可以隨時查看。
 
@@ -199,7 +202,7 @@ Written in Rust with [Tauri](https://tauri.app); the terminal is [xterm.js](http
 
 這些 agent 有問題時，會像其他 agent 一樣等待你。Bellboard 不會為此在系統安裝任何東西。
 
-**帳戶與用量**：圖示的選單和視窗會顯示 Claude Code、Codex 和 Antigravity 的計劃用量，以及何時重設；在 Mac 亦可以直接顯示在選單列。Claude Code 和 Codex 可以加入多個帳戶，例如把工作和私人分開：每個帳戶有自己的資料夾（例如 `~/.claude-work`），使用的是工具官方的設定，登入只在工具自己的畫面進行。你可以選擇新 agent 使用哪個帳戶，Claude Code 的對話也可以在你確認後用另一個帳戶繼續。在設定可以為資料夾選擇帳戶：在那個資料夾和它下面的所有資料夾，新 agent 會使用該帳戶；開啟前會顯示使用哪個帳戶和來自哪條規則。你親自選擇的帳戶優先於規則，已儲存的排程會保留自己的帳戶。Agent 的帳戶達到用量上限時（由 98% 起計），它的 Terminal 或對話下面會出現一張卡，如果知道何時重設，也會一併顯示。Bellboard 不知道你有沒有付費使用計劃以外的用量。如果另一個帳戶仍未達到上限，你可以用它繼續（Claude Code；那個帳戶會得到整個對話，並會先問你）或用它開新 agent（Codex，以及在背景執行的 Claude Code），也可以等待。你沒有按下按鈕，便甚麼也不會發生。Bellboard 不會讀取或搬動登入資料，也不會自行轉換帳戶。多個帳戶不是用來繞過限額的，請遵守各公司的條款。Claude Code 的用量要在 Bellboard 內開啟的 session 收到第一個回覆後才會顯示。
+**帳戶與用量**：圖示的選單和設定會顯示 Claude Code、Codex 和 Antigravity 的計劃用量，設定亦會顯示何時重設。視窗頂部只會在帳戶用了某項限額超過 70% 之後才顯示它；在設定的「看板」可以改為一直顯示所有帳戶，或全部不顯示。在 Mac 亦可以把用量直接顯示在選單列。Claude Code 和 Codex 可以加入多個帳戶，例如把工作和私人分開：每個帳戶有自己的資料夾（例如 `~/.claude-work`），使用的是工具官方的設定，登入只在工具自己的畫面進行。你可以選擇新 agent 使用哪個帳戶，Claude Code 的對話也可以在你確認後用另一個帳戶繼續。在設定可以為資料夾選擇帳戶：在那個資料夾和它下面的所有資料夾，新 agent 會使用該帳戶；開啟前會顯示使用哪個帳戶和來自哪條規則。你親自選擇的帳戶優先於規則，已儲存的排程會保留自己的帳戶。Agent 的帳戶達到用量上限時（由 98% 起計），它的 Terminal 或對話下面會出現一張卡，如果知道何時重設，也會一併顯示。Bellboard 不知道你有沒有付費使用計劃以外的用量。如果另一個帳戶仍未達到上限，你可以用它繼續（Claude Code；那個帳戶會得到整個對話，並會先問你）或用它開新 agent（Codex，以及在背景執行的 Claude Code），也可以等待。你沒有按下按鈕，便甚麼也不會發生。Bellboard 不會讀取或搬動登入資料，也不會自行轉換帳戶。多個帳戶不是用來繞過限額的，請遵守各公司的條款。Claude Code 的用量要在 Bellboard 內開啟的 session 收到第一個回覆後才會顯示。
 
 **用手機操作**：Bellboard 沒有伺服器，所以使用各工具官方的手機連線。開新 agent 時剔選「同時可以用手機操作」，或在閒置的 agent 按「用手機繼續」，然後在手機的 Claude app 開啟 Code 分頁。在它的 Terminal 輸入 `/remote-control` 可以看到 QR code。Antigravity 的做法一樣；Codex 要在 ChatGPT 桌面程式內設定。預設是關閉的。在設定可以讓每個在視窗內開啟的新 agent 都預先剔選，每次都可以取消；由排程開啟的 agent 不會跟隨這個設定，只看排程自己的選擇。開啟期間，對話內容會經過該公司的伺服器，電腦亦要保持開啟。
 
@@ -221,7 +224,7 @@ Bellboard 只會執行各工具原本的程式，使用你自己的帳戶，不�
 - 在 Mac 上第一次在「桌面」下面的資料夾開啟 agent 時，macOS 會問是否讓 Bellboard 使用該資料夾。你回答之前，它的 Terminal 會是空白的。
 - 在 Windows 不能從外面請程式自行結束，所以「停止」會即時結束它。之前的對話會保留。
 
-**試過和未試過的**：0.4.0 推出前，曾在 Mac 的真正視窗內用真正的 Claude Code 試過：開啟、訊息、提問、以前的對話、輪候、排程、按資料夾使用帳戶，以及關閉後再開啟；Codex、Antigravity 和 Cursor 只開啟過。「更新」至今未曾安裝過真正的新版本：0.4.0 是第一個有這個功能的版本，之後未有新版本。第一則訊息和排程只曾用真正的 Claude Code 試過，未用 Codex 或 Antigravity 試過。從未試過的還有：記憶體真正不足時的輪候，以及帳戶真正達到用量上限時的那張卡；那張卡是根據各工具提供的數字顯示的。測試所用的 Claude Code 畫面來自 2.1.358 版。Mac 版在 macOS 26 上建置和測試；要求 13.3，是因為視窗內的 Terminal 需要隨該版本推出的 WebKit，但未曾在 13.3 或其他比 26 舊的 macOS 上試過。Windows 版每次修改都會在 GitHub 的真正 Windows 電腦上測試，但程式自己的指令（開啟、輸入、輪候和排程）幾乎只在 Mac 上測試。亦未有人用真正的 agent 親手試過 Windows 版，包括快速鍵、輪候、排程和按資料夾使用帳戶。
+**試過和未試過的**：0.4.0 推出前，曾在 Mac 的真正視窗內用真正的 Claude Code 試過：開啟、訊息、提問、以前的對話、輪候、排程、按資料夾使用帳戶，以及關閉後再開啟；Codex、Antigravity 和 Cursor 只開啟過。0.4.1 新增的「看板」選項和空白看板的按鈕，只在 Chrome 內的頁面測試過；推出前未有人在真正的視窗內用過。0.4.1 推出前，「更新」無法用真正的新版本試：0.4.0 是第一個有這個功能的版本，0.4.1 是它之後的第一個版本。如果更新不成功，請在上面再下載一次，並告訴我們。第一則訊息和排程只曾用真正的 Claude Code 試過，未用 Codex 或 Antigravity 試過。從未試過的還有：記憶體真正不足時的輪候，以及帳戶真正達到用量上限時的那張卡；那張卡是根據各工具提供的數字顯示的。測試所用的 Claude Code 畫面來自 2.1.358 版。Mac 版在 macOS 26 上建置和測試；要求 13.3，是因為視窗內的 Terminal 需要隨該版本推出的 WebKit，但未曾在 13.3 或其他比 26 舊的 macOS 上試過。Windows 版每次修改都會在 GitHub 的真正 Windows 電腦上測試，但程式自己的指令（開啟、輸入、輪候和排程）幾乎只在 Mac 上測試。亦未有人用真正的 agent 親手試過 Windows 版，包括快速鍵、輪候、排程和按資料夾使用帳戶。
 
 **製作方式**：有很多程式碼是用 coding agent 寫成的。每次修改都會在 GitHub 的真正 Mac 和真正 Windows 電腦上測試。頁面顯示的 session 內容絕不會變成 HTML，只會當作純文字。
 
