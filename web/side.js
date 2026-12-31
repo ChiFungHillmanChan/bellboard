@@ -1,6 +1,7 @@
 // The right half: one session, as its own terminal or as a conversation to read, or one of its subagents.
-import { $, el, put, putCut } from "./dom.js";
+import { $, button, el, put, putCut } from "./dom.js";
 import { lampOf, shortPath } from "./format.js";
+import { draw, parse } from "./markdown.js";
 import { subName } from "./subs.js";
 import { sync } from "./sync.js";
 import { forget, SHELL, showTerminal, terminals } from "./term.js";
@@ -17,7 +18,12 @@ const nothing = () => ({ about: about(), stamp: null, turns: [], known: false })
 let talk = nothing();
 let behind = talk; // that of the session, while that of a subagent is shown. `top`: where the user was in it
 let empty = ""; // what stands in place of a conversation without a word
+let words = () => ""; // the words of the page in the user's language, once it has been drawn
 let asking = false;
+/** So many steps of an agent stay in sight where it took several without a word. The ones before them are behind a
+ *  button, by the first of them: `unfolded` has those that the user has opened. */
+const STEPS = 3;
+const unfolded = new Set();
 const listed = new Set(); // sessions whose list of subagents is open here
 
 export const isOpen = () => current.key !== null || current.terminal !== null || current.starting !== null;
@@ -133,38 +139,100 @@ function turnTo(next) {
   if (talk.turns.length) drawTalk();
 }
 
-/** ``` blocks in a fixed-width font, the rest as it was written. */
+/** What the user wrote: ``` blocks in a fixed-width font, the rest as it was written. */
 function fill(node, text) {
   const parts = text.split(/^```.*$/m);
   node.replaceChildren(...parts.map((part, i) => el(i % 2 ? "pre" : "p", "", part.replace(/^\n+|\n+$/g, ""))).filter((n) => n.textContent));
 }
 
+/** Puts a text where the user can paste it from. A window that does not let the page do that has the old way. */
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const field = el("textarea");
+    field.value = text;
+    field.style.cssText = "position: fixed; opacity: 0; user-select: text; -webkit-user-select: text;";
+    document.body.append(field);
+    field.select();
+    document.execCommand("copy");
+    field.remove();
+  }
+}
+
+/** What an agent said, as it meant it to look: headings, lists, tables and code. Each block of code can be copied. */
+function fillSaid(node, text) {
+  node.replaceChildren(...draw(parse(text)));
+  for (const code of node.querySelectorAll(".code")) {
+    const again = button("copy", async () => {
+      await copy(code.firstElementChild.textContent);
+      put(again, words(again.dataset.t = "talk.copied"));
+      setTimeout(() => put(again, words(again.dataset.t = "talk.copy")), 1500);
+    });
+    put(again, words(again.dataset.t = "talk.copy"));
+    code.append(again);
+  }
+}
+
+/** One step of an agent: the name of what it used, and on what. The app writes two spaces between them. */
+function fillStep(node, text) {
+  const at = text.indexOf("  ");
+  node.replaceChildren(...(at < 0 ? [el("span", "", text)] : [el("b", "", text.slice(0, at)), "  ", el("span", "", text.slice(at + 2))]));
+}
+
 /** Whether the user reads the last words of the conversation, and so wants to see the next ones. */
 const atEnd = () => $("talk").scrollHeight - $("talk").scrollTop - $("talk").clientHeight < 60;
 
-function drawTalk() {
+/** `stays`: the user has opened or closed steps, and goes on reading where the button is. */
+function drawTalk(stays = false) {
   const box = $("talk");
-  const follows = atEnd() || !box.childElementCount;
+  const follows = !stays && (atEnd() || !box.childElementCount);
   // A turn keeps its place in the list, so reading further up is not disturbed.
   const seen = new Map();
-  const items = talk.turns.map((turn) => {
+  const turns = talk.turns.map((turn) => {
     const id = `${turn.at}:${turn.who}:${turn.text.length}`;
     seen.set(id, (seen.get(id) ?? 0) + 1);
     return { ...turn, id: `${id}:${seen.get(id)}` };
   });
+  // Where the agent took many steps without a word, the last ones say what it is at.
+  const items = [];
+  for (let i = 0; i < turns.length; ) {
+    let end = i;
+    while (end < turns.length && turns[end].who === "tool") end++;
+    if (end === i) {
+      items.push(turns[i++]);
+      continue;
+    }
+    const more = end - i - STEPS;
+    const fold = more > 0 ? `fold:${talk.about}:${turns[i].id}` : null;
+    const open = unfolded.has(fold);
+    if (fold) items.push({ id: fold, fold: more, open });
+    for (; i < end; i++) items.push({ ...turns[i], folded: Boolean(fold) && !open && i < end - STEPS });
+  }
   if (!box.childElementCount) box.textContent = ""; // the "nothing yet" line
-  sync(box, items, (turn) => turn.id, (turn) => {
-    const node = el("div", `turn ${turn.who === "tool" ? "ran" : turn.who}`);
-    if (turn.who === "tool") put(node, turn.text);
-    else fill(node, turn.text);
+  sync(box, items, (item) => item.id, (item) => {
+    if (item.fold) return button("fold", () => { if (!unfolded.delete(item.id)) unfolded.add(item.id); drawTalk(true); });
+    const node = el("div", `turn ${item.who === "tool" ? "ran" : item.who}`);
+    if (item.who === "tool") fillStep(node, item.text);
+    else if (item.who === "agent") fillSaid(node, item.text);
+    else fill(node, item.text);
     return node;
-  }, () => {});
+  }, (node, item) => {
+    if (item.fold) {
+      node.dataset.count = item.fold;
+      node.setAttribute("aria-expanded", String(item.open));
+      put(node, words(item.open ? "talk.fewer" : "talk.steps", item.fold));
+    } else if (item.who === "tool") node.hidden = item.folded;
+  });
   if (!items.length) put(box, empty);
   if (follows) box.scrollTop = box.scrollHeight;
 }
 
 export function render(state, sessions, t, toolOf) {
+  words = t;
   if (!isOpen()) return;
+  // In another language now, perhaps. The buttons on code have their words from the page itself.
+  for (const fold of $("talk").querySelectorAll(".fold")) put(fold, t(fold.getAttribute("aria-expanded") === "true" ? "talk.fewer" : "talk.steps", Number(fold.dataset.count)));
   let session = sessions.find((s) => s.key === current.key);
   const terminal = terminals.get(current.terminal) ?? current.starting;
   // What runs in the terminal that is shown decides: a new agent gets its place on the board a

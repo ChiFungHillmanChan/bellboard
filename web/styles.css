@@ -425,12 +425,54 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 #side-back::before { content: "‹"; margin-right: .5em; }
 /* What the panel is for has at least this height, as long as there is any: five rows of a terminal. */
 .talk, .terms { flex: 1 1 88px; min-height: 0; }
-.talk { overflow: auto; padding: 16px 18px; color: var(--second); user-select: text; -webkit-user-select: text; }
-.turn { color: var(--text); margin-bottom: 12px; overflow-wrap: anywhere; }
-.turn p { white-space: pre-wrap; margin-bottom: 6px; }
-.turn pre { font: 12px/1.55 var(--code); white-space: pre-wrap; margin: 0 0 6px; padding: 8px 12px; border-radius: 10px; background: var(--well); }
-.turn.you { margin-left: 12%; padding: 9px 13px 4px; border-radius: 14px; background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.turn.ran { font: 12px/1.5 var(--code); color: var(--second); margin-bottom: 5px; padding-left: 10px; border-left: 2px solid var(--line); }
+/* The conversation has the form of a chat: one column that is good to read, however wide the panel is. What the user
+   wrote stands to the right, what the agent said looks as the agent meant it, and its steps are small between them. */
+.talk { overflow: auto; padding: 20px max(22px, (100% - 760px) / 2) 28px; color: var(--second); user-select: text; -webkit-user-select: text; }
+.turn { color: var(--text); margin-bottom: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.turn p { white-space: pre-wrap; margin-bottom: 10px; }
+.turn pre { font: 12.5px/1.55 var(--code); white-space: pre-wrap; margin: 0; }
+.turn > :last-child, .turn li > :last-child { margin-bottom: 0; }
+.turn.you { width: fit-content; max-width: 85%; margin: 20px 0 20px auto; padding: 9px 14px; border-radius: 18px; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.turn.you pre { margin-bottom: 10px; padding: 8px 12px; border-radius: 10px; background: var(--well); }
+.talk > :first-child { margin-top: 0; }
+.agent :is(h3, h4, h5, h6) { margin: 22px 0 8px; font-weight: 600; line-height: 1.3; text-wrap: balance; }
+.agent h3 { font-size: 19px; }
+.agent h4 { font-size: 16.5px; }
+.agent :is(h5, h6) { font-size: 14.5px; }
+.agent h6 { color: var(--second); }
+.agent > :first-child { margin-top: 0; }
+.agent :is(ul, ol) { margin: 0 0 10px; padding-left: 1.5em; }
+.agent li { margin: 4px 0; white-space: pre-wrap; }
+.agent li::marker { color: var(--second); }
+.agent li > :is(ul, ol) { margin: 4px 0 0; }
+.agent li.task { list-style: none; }
+.agent li.task > input { margin: 0 .55em 0 -1.5em; vertical-align: -1px; }
+.agent strong { font-weight: 600; }
+.agent code { font: .88em/1.4 var(--code); padding: 1.5px 5px; border-radius: 5px; background: color-mix(in srgb, var(--text) 8%, transparent); }
+/* Where a link leads is read beside its words. Nothing here is followed with a click. */
+.agent .url { font-size: .92em; color: var(--second); }
+.agent blockquote { margin: 0 0 10px; padding-left: 14px; border-left: 3px solid var(--line); color: var(--second); }
+.agent hr { height: 1px; margin: 18px 0; border: 0; background: var(--line); }
+.code { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; margin: 0 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--well); }
+.code::before { content: attr(data-lang); padding: 0 12px; font: 500 11.5px/1 var(--code); color: var(--second); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.code pre { grid-row: 2; grid-column: 1 / -1; padding: 2px 12px 10px; }
+/* Without the name of a language there is no line above the code: the button stands beside its first line. */
+.code:not([data-lang])::before { content: none; }
+.code:not([data-lang]) pre { grid-row: 1; grid-column: 1; padding-top: 10px; }
+.copy { grid-row: 1; grid-column: 2; align-self: start; margin: 3px; padding: 6px 9px; border: 0; border-radius: 7px; background: none; font: 500 11.5px/1 var(--ui); color: var(--second); }
+.copy:hover { color: var(--text); background: var(--well); }
+.table { margin: 0 0 12px; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+.table table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.45; }
+.table :is(th, td) { padding: 7px 12px; text-align: left; vertical-align: top; overflow-wrap: break-word; border-top: 1px solid var(--line); }
+.table th { border-top: 0; font-weight: 600; background: var(--well); }
+.turn.ran { display: flex; gap: 8px; align-items: baseline; margin-bottom: 2px; padding: 1px 0 1px 12px; border-left: 2px solid var(--line); font: 12px/1.5 var(--code); color: var(--second); }
+.turn.ran b { flex: none; font: 600 11.5px/1.5 var(--ui); }
+.turn.ran span { min-width: 0; white-space: pre-wrap; }
+.turn.ran + :not(.ran) { margin-top: 14px; }
+.fold { display: block; margin: 0 0 2px; padding: 1px 8px 1px 12px; border: 0; border-left: 2px solid var(--line); background: none; font: 500 12px/1.5 var(--ui); color: var(--second); text-align: left; }
+.fold:hover { color: var(--text); }
+.fold::before { content: "›"; display: inline-block; width: 1em; }
+.fold[aria-expanded="true"]::before { transform: rotate(90deg) translate(1px, 2px); }
 .terms { position: relative; overflow: hidden; background: #1c1c1e; }
 .term { position: absolute; inset: 0; padding: 8px 4px 8px 12px; }
 .term .xterm { height: 100%; }

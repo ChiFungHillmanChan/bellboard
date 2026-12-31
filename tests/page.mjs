@@ -5808,6 +5808,81 @@ try {
     }
   });
 
+  /** What stands in the conversation at these places, as text. */
+  const texts = (what) => run(`return $$(${JSON.stringify(what)}).map((n) => n.textContent)`);
+
+  await scene("what an agent said has its headings, lists, table and code, and none of the marks that it wrote them with", async () => {
+    const text = ["## Plan **B**", "", "It has `two` parts, *both* small:", "", "- one", "  - under one", "- [x] done", "", "| What | Score |", "|---|--:|", "| **Valid** | +7 |", "| Spam | −10 |", "",
+      "```sh", "ls **", "```", "See [the notes](https://example.com/notes)."].join("\n");
+    await run(`replies.talk = async ({ seen }) => (seen ? null : [[1, 1], [{ who: "you", text: "## as I wrote it, **every** mark", at: 1 }, { who: "agent", text: ${JSON.stringify(text)}, at: 2 }]]); push({ id: "O" })`);
+    await choose(0);
+    await shows(() => texts("#talk .agent h4"), ["Plan B"]);
+    assert.deepEqual(await texts("#talk .agent :is(h4 strong, p code, p em)"), ["B", "two", "both"]);
+    assert.deepEqual(await texts("#talk .agent li"), ["oneunder one", "under one", "done"]);
+    assert.deepEqual(await run(`return $$("#talk .agent li input").map((box) => [box.type, box.checked, box.disabled])`), [["checkbox", true, true]]);
+    assert.deepEqual(await texts("#talk .agent :is(th, td)"), ["What", "Score", "Valid", "+7", "Spam", "−10"]);
+    assert.deepEqual(await run(`return $$("#talk .agent td").map((cell) => getComputedStyle(cell).textAlign)`), ["left", "right", "left", "right"]);
+    assert.deepEqual(await run(`return $$("#talk .agent .code").map((code) => [code.dataset.lang, code.firstElementChild.textContent])`), [["sh", "ls **"]]);
+    assert.deepEqual(await texts("#talk .agent :is(.link, .url)"), ["the notes", "(https://example.com/notes)"]);
+    assert.equal(await run(`return $$("#talk a, #talk [href]").length`), 0, "where a link leads is read, and nothing is followed");
+    assert.equal(await run(`const all = $$("#talk .agent")[0].cloneNode(true); all.querySelectorAll("pre").forEach((code) => code.remove()); return /[*|#\`]|\\]\\(/.test(all.textContent)`), false, "no mark is left");
+    assert.deepEqual(await texts("#talk .you p"), ["## as I wrote it, **every** mark"], "what the user wrote stays as it was written");
+  });
+
+  await scene("a table that is too wide moves by itself, and the conversation never moves sideways", async () => {
+    const wide = Array.from({ length: 14 }, (_, i) => `column${i}`).join(" | ");
+    await run(`replies.talk = async ({ seen }) => (seen ? null : [[1, 1], [{ who: "agent", text: ${JSON.stringify(`| ${wide} |\n|${"---|".repeat(14)}\n| ${wide} |\n\n${"long".repeat(120)}\n\n\`\`\`\n${"code".repeat(120)}\n\`\`\``)}, at: 1 }]]); push({ id: "O" })`);
+    await choose(0);
+    for (const width of [1280, 560]) {
+      await resize(width);
+      await shows(() => run(`const over = (n) => n.scrollWidth > n.clientWidth; return [over($$("#talk")[0]), over($$("#talk .table")[0]), $$("#talk td").length]`), [false, true, 14], `in a window of ${width}`);
+    }
+    await resize(1280);
+  });
+
+  await scene("a block of code is copied with the button on it, which says so for a moment", async () => {
+    await run(`Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text) => { window.copied = text; } } });
+      replies.talk = async ({ seen }) => (seen ? null : [[1, 1], [{ who: "agent", text: "Run it:\\n\`\`\`\\nnpm test\\n  --run login\\n\`\`\`\\nThat is all.", at: 1 }]]); push({ id: "O" })`);
+    await choose(0);
+    await shows(() => texts("#talk .copy"), ["Copy"]);
+    await run(`settings.lang = "zh"; push({ id: "O" })`);
+    await shows(() => texts("#talk .copy"), ["複製"]);
+    await run(`settings.lang = "en"; push({ id: "O" })`);
+    await shows(() => texts("#talk .copy"), ["Copy"]);
+    await run(`$$("#talk .copy")[0].focus()`);
+    assert.match(await run(`return getComputedStyle($$("#talk .copy")[0]).outlineStyle`), /solid|auto/, "the keys reach it, and that is seen");
+    await space();
+    await shows(() => run(`return [window.copied, $$("#talk .copy")[0].textContent]`), ["npm test\n  --run login", "Copied"]);
+    await shows(() => texts("#talk .copy"), ["Copy"], "and then it is ready again");
+    // A window that keeps the page from the clipboard: the old way still copies.
+    await run(`Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }); window.old = [];
+      document.execCommand = (what) => { old.push([what, document.activeElement.value]); return true; }; $$("#talk .copy")[0].click()`);
+    await shows(() => run(`return [old, $$("textarea").filter((n) => !n.id).length]`), [[["copy", "npm test\n  --run login"]], 0]);
+  });
+
+  await scene("of many steps that an agent took without a word, the last three are in sight, and a button shows the ones before", async () => {
+    await run(`window.steps = (n) => Array.from({ length: n }, (_, i) => ({ who: "tool", text: "Read  /w/shop/src/" + i + ".ts", at: 10 + i }));
+      window.told = (...turns) => { replies.talk = async ({ seen }) => (String(seen) === String([turns.length, 1]) ? null : [[turns.length, 1], turns]); };
+      told({ who: "you", text: "look", at: 1 }, ...steps(3), { who: "agent", text: "so far", at: 5 }, ...steps(7)); push({ id: "O" })`);
+    await choose(0);
+    const seen = () => run(`return $$("#talk > *").filter((n) => n.checkVisibility()).map((n) => (n.matches(".fold") ? [n.textContent, n.getAttribute("aria-expanded")] : n.textContent))`);
+    const step = (...which) => which.map((i) => `Read  /w/shop/src/${i}.ts`);
+    await shows(seen, ["look", ...step(0, 1, 2), "so far", ["Show 4 earlier steps", "false"], ...step(4, 5, 6)]);
+    assert.deepEqual(await texts("#talk .ran b"), Array(10).fill("Read"), "what it used stands before what it used it on");
+    await run(`told({ who: "you", text: "look", at: 1 }, ...steps(3), { who: "agent", text: "so far", at: 5 }, ...steps(8)); beat()`);
+    await shows(seen, ["look", ...step(0, 1, 2), "so far", ["Show 5 earlier steps", "false"], ...step(5, 6, 7)], "the next step takes the place of the one before");
+    await run(`$$("#talk")[0].scrollTop = 0; $$("#talk .fold")[0].focus()`);
+    await space();
+    await shows(seen, ["look", ...step(0, 1, 2), "so far", ["Hide 5 earlier steps", "true"], ...step(0, 1, 2, 3, 4, 5, 6, 7)]);
+    assert.equal(await run(`return document.activeElement === $$("#talk .fold")[0]`), true, "the keys are still on the button");
+    await run(`told({ who: "you", text: "look", at: 1 }, ...steps(3), { who: "agent", text: "so far", at: 5 }, ...steps(9), { who: "agent", text: "done", at: 30 }, ...steps(1)); settings.lang = "zh"; push({ id: "O" })`);
+    await shows(seen, ["look", ...step(0, 1, 2), "so far", ["隱藏之前的 6 個步驟", "true"], ...step(0, 1, 2, 3, 4, 5, 6, 7, 8), "done", ...step(0)], "what the user opened stays open");
+    await space();
+    await shows(seen, ["look", ...step(0, 1, 2), "so far", ["顯示之前的 6 個步驟", "false"], ...step(6, 7, 8), "done", ...step(0)]);
+    await run(`settings.lang = "en"; told({ who: "tool", text: "Read  /w/shop/src/0.ts", at: 10 }, ...steps(4).slice(1), { who: "agent", text: "x", at: 20 }); push({ id: "O" })`);
+    await shows(seen, [["Show 1 earlier step", "false"], ...step(1, 2, 3), "x"]);
+  });
+
   await scene("the words of a subagent stay when its agent ends", async () => {
     await run(`${team} openedByApp(1); show(0, "bye"); push(withSubs("A", 1))`);
     await choose(0);
@@ -6397,14 +6472,17 @@ try {
 
   await scene("text from a session is never HTML", async () => {
     const seen = await run(`const x = "<img src=x onerror=window.hacked=1><b>hi</b>";
-      replies.talk = async () => [[1, 1], [{ who: "you", text: x, at: 1 }, { who: "agent", text: "a\\n\`\`\`\\n" + x + "\\n\`\`\`", at: 2 }, { who: "tool", text: x, at: 3 }]];
+      // What an agent said is read as markdown: its marks make elements, and its words stay words in each of them.
+      const marked = ["a", "\`\`\`" + x, x, "\`\`\`", "# " + x, "- " + x, "> " + x, "| " + x + " |", "|---|", "| **" + x + "** \`" + x + "\` |", "[" + x + "](javascript:window.hacked=1) ![" + x + "](https://example.invalid/p.png)"].join("\\n");
+      replies.talk = async () => [[1, 1], [{ who: "you", text: x, at: 1 }, { who: "agent", text: marked, at: 2 }, { who: "tool", text: x + "  " + x, at: 3 }]];
       const { ask } = asks("t", x, x);
       push({ id: x, cwd: x, status: "waiting", doing: { text: x, at: 1 }, ask: { ...ask, questions: [{ text: x, multi: false, choices: [{ label: x, description: x }] }] },
         subagents: [{ id: x, type: x, description: x, model: x, state: "running", lastAt: 1, doing: { text: x, at: 1 } }], subagentTotal: 1, subagentRunning: 1 });
       await wait(50); $$(".row .name")[0].click(); await wait(200); const turns = $$(".turn").length;
       $$(".row .subs-toggle")[0].click(); $$("#side-subs-line")[0].click(); $$(".pick")[0].click(); await wait(200);
-      return [$$("img").length, window.hacked ?? 0, turns, $$(".turn").length, $$(".sub .name, #side-sub b").map((n) => n.textContent === x)]`);
-    assert.deepEqual(seen, [0, 0, 3, 3, [true, true, true]]);
+      const drawn = $$("#talk :is(h3, li, blockquote p, th, td strong, td code, .code pre, .link, .ran b, .ran span)").map((n) => n.textContent === x);
+      return [$$("img").length, window.hacked ?? 0, turns, $$(".turn").length, $$(".sub .name, #side-sub b").map((n) => n.textContent === x), drawn, $$("#talk :is(a, b:not(.ran > b), script, [href], [src], [onerror])").length]`);
+    assert.deepEqual(seen, [0, 0, 3, 3, [true, true, true], Array(11).fill(true), 0]);
     // The strip has the name while it runs, and also after that.
     const strip = await run(`const x = "<img src=x onerror=window.hacked=1><b>hi</b>", tab = () => [$$("#side-tabs .tab-name")[0].textContent === x, $$("#side-tabs [role=tab]")[0].dataset.state];
       openedByApp(1); push({ id: x, cwd: x, terminal: 1 }); $$(".row .name")[0].click(); await wait(100); const runs = tab();
@@ -6515,8 +6593,26 @@ try {
     await resize(560, 720);
     await picture("narrow-say-unsent");
     await resize(1280);
-    await run(`push({ id: "new checkout" }); await wait(50); $$(".row .name")[0].click()`);
+    // A conversation with all that an agent writes: a heading, a table, lists, code, a link, and more steps than are shown.
+    const report = ["## What I found", "", "The cart is saved in **one place**, and the test fails because of the slow server:", "", "| File | What it does | Tests |", "|---|---|--:|",
+      "| `src/cart.ts` | saves the cart with `saveCart(items)` | 12 |", "| `src/login.ts` | waits for the server, **without a limit** | 3 |", "| `src/速度.ts` | 量度伺服器的回應時間 | 0 |", "",
+      "### What I would do", "", "1. Give the wait a limit of *five seconds*.", "2. Add a test for the slow server:", "   - one that answers late", "   - one that never answers", "3. Run it:", "",
+      "```sh", "npm test -- --run login", "```", "", "> The notes are in [the handbook](https://example.com/handbook)."].join("\n");
+    const step = (text, at) => ({ who: "tool", text, at });
+    const turns = [{ who: "you", text: "Why does the login test fail? Say which file and which line.", at: 1 }, step("Grep  saveCart", 2), step("Read  /w/shop/src/cart.ts", 3), step("Read  /w/shop/src/login.ts", 4),
+      step("Bash  npm test -- --run login", 5), step("Read  /w/shop/src/速度.ts", 6), step("Grep  timeout", 7), { who: "agent", text: report, at: 8 }, { who: "you", text: "Do it.", at: 9 }, step("Edit  /w/shop/src/login.ts", 10),
+      { who: "agent", text: "Done: the wait ends after five seconds, and `npm test` passes.", at: 11 }];
+    await run(`replies.talk = async ({ seen }) => (seen ? null : [[1, 1], ${JSON.stringify(turns)}]); push({ id: "new checkout" }); await wait(50); $$(".row .name")[0].click()`);
     await picture("say-outside");
+    await run(`$$("#talk")[0].scrollTop = 0`);
+    await picture("talk");
+    await run(`$$("#side-wide")[0].click(); await wait(50); $$("#talk")[0].scrollTop = 0`);
+    await picture("talk-wide");
+    await run(`$$("#side-wide")[0].click()`);
+    await resize(560, 720);
+    await run(`$$("#talk")[0].scrollTop = 0`);
+    await picture("narrow-talk");
+    await resize(1280);
     // The subagents beside the terminal.
     await run(`${team} const about = { model: "sonnet", lastAt: Date.now() - 4000 };
       window.crew = [sub("s1", "running", { ...about, type: "Explore", description: "Find where the cart is saved", doing: { text: "Grep saveCart", at: 1 } }), sub("s2", "running", { description: "Write a test for the slow server", lastAt: Date.now() - 21000, doing: { text: "Bash npm test -- --run login", at: 1 } }),

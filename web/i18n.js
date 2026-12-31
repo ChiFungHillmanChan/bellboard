@@ -84,6 +84,7 @@ export const TEXT = {
     wide: "用整個視窗顯示",
     showBoard: "顯示看板",
     noTalk: "未有可顯示的對話",
+    talk: { copy: "複製", copied: "已複製", steps: (n) => `顯示之前的 ${n} 個步驟`, fewer: (n) => `隱藏之前的 ${n} 個步驟` },
     quit: "結束程式",
     confirm: {
       stopH: (name) => `停止「${name}」？`,
@@ -525,6 +526,7 @@ export const TEXT = {
     wide: "Use the whole window",
     showBoard: "Show board",
     noTalk: "No conversation to show yet",
+    talk: { copy: "Copy", copied: "Copied", steps: (n) => `Show ${n} earlier ${n === 1 ? "step" : "steps"}`, fewer: (n) => `Hide ${n} earlier ${n === 1 ? "step" : "steps"}` },
     quit: "Quit",
     confirm: {
       stopH: (name) => `Stop “${name}”?`,
