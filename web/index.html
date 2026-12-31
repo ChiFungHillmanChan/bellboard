@@ -81,6 +81,7 @@
     <div class="terms" id="terms" role="tabpanel"></div>
     <div class="unsent" id="unsent" hidden><label for="unsent-text" data-t="say.kept"></label><textarea id="unsent-text" rows="3" readonly spellcheck="false"></textarea></div>
     <div class="say" id="say" hidden>
+      <div class="files" id="say-files" role="list" hidden></div>
       <div class="grow"><textarea id="say-text" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="say-note"></textarea></div>
       <button type="button" class="btn go" id="say-send" data-t="say.send"></button>
       <p id="say-note" role="status"></p>
@@ -234,6 +235,22 @@
     <div class="actions">
       <button type="submit" class="btn" value=""><span data-t="cancel"></span><span id="confirm-no"></span></button>
       <button type="submit" class="btn danger" value="yes" id="confirm-yes"></button>
+    </div>
+  </form>
+</dialog>
+<dialog id="look" class="tall" aria-labelledby="look-h">
+  <form method="dialog">
+    <div>
+      <h2 id="look-h"></h2>
+      <p class="small" id="look-about"></p>
+      <div id="look-body"></div>
+      <p class="small" data-t="files.goes"></p>
+      <p id="look-path"></p>
+    </div>
+    <div>
+      <div class="actions">
+        <button type="submit" class="btn go" value="" data-t="done" autofocus></button>
+      </div>
     </div>
   </form>
 </dialog>

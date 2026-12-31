@@ -45,6 +45,7 @@ mod mac;
 #[cfg(windows)]
 mod win;
 mod accounts;
+mod attach;
 mod auto;
 mod tray;
 mod update;
@@ -63,6 +64,9 @@ mod system {
     pub fn listen(_: impl Fn(String) + Send + Sync + 'static) {}
     pub fn notify(_: &str, _: &str, _: &str) {}
     pub fn withdraw(_: &str) {}
+    pub fn copied_paths() -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
 }
 
 /// `claude agents`, which tools are installed, and which agents here have been idle for long.
@@ -404,6 +408,8 @@ struct Hub {
     tools: Mutex<Vec<ToolInfo>>,
     /// For the small scripts that open a terminal window.
     scratch: PathBuf,
+    /// For what the user pastes into a message and is no file yet.
+    pasted: PathBuf,
     home: PathBuf,
     accounts: Mutex<Accounts>,
     /// The accounts that were there at the last look.
@@ -1821,6 +1827,8 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
     };
     let claude = ClaudeAccounts::new(shared.clone(), clis.clone(), running);
 
+    // What was pasted into a message long ago goes now, also when nothing is ever pasted again.
+    bellboard_core::attach::forget_old(&data_dir.join("pasted"), std::time::SystemTime::now());
     let (wake, woken) = channel();
     app.manage(Hub {
         settings: Mutex::new(SettingsStore::open(data_dir.join("settings.json"))),
@@ -1829,6 +1837,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         tools: Mutex::new(vec![plain_terminal()]),
         programs,
         scratch: data_dir.join("launch"),
+        pasted: data_dir.join("pasted"),
         home: home.clone(),
         accounts: Mutex::new(accounts),
         shared,
@@ -1896,6 +1905,11 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             accounts::rule_put,
             accounts::rule_remove,
             accounts::rule_for,
+            attach::attached,
+            attach::copied,
+            attach::keep_pasted,
+            attach::picture,
+            attach::inside,
             auto::activity,
             auto::get_auto,
             auto::queue_start,

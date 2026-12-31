@@ -59,10 +59,10 @@ addEventListener("unhandledrejection", ({ reason }) => broken.push("rejection: "
 // The Rust side knows a channel only by the number that it was made with.
 const channels = [];
 class Channel { onmessage = () => {}; id = channels.push(this) - 1; }
-window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }, core: { Channel, invoke: (command, args) => {
+window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }, core: { Channel, invoke: (command, args, more) => {
   if (args?.output) args = { ...args, output: channels[args.output.id] ?? new Channel() };
   if (command !== "talk") calls.push([command, JSON.parse(JSON.stringify({ ...args, output: undefined }))]);
-  const reply = replies[command] ? replies[command](args) : Promise.resolve(command === "get_state" ? [null, null] : null);
+  const reply = replies[command] ? replies[command](args, more) : Promise.resolve(command === "get_state" ? [null, null] : null);
   if (command === "open_here") reply.then((id) => { pages[id] = args.output; }, () => {});
   return reply;
 } } };
@@ -4059,7 +4059,7 @@ try {
       await resize(width);
       await run(`settings.lang = "${lang}"; board()`);
       await shows(seen, [true]);
-      for (const code of ["unsent", "taken", "noLine", "oneLine", "tooLong", "gone"]) {
+      for (const code of ["unsent", "taken", "noLine", "oneLine", "tooLong", "gone", "tooLarge", "unkept", "noFile"]) {
         const [words, before] = await run(`window.why = "${code}"; fill("x"); const before = places(); $$("#say-send")[0].click(); return [TEXT.${lang}.error.${code}, before]`);
         await shows(seen, [false, words], `${width}, ${lang}, ${code}`);
         // It stays there as long as nobody has read it, and a click where the card was goes nowhere.
@@ -5263,7 +5263,7 @@ try {
   /** The message box: what is in it, whether one can type there, and its line of words. */
   const sayBox = () => run(`const box = $$("#say-text")[0]; return $$("#say")[0].checkVisibility() ? [box.value, !box.disabled, $$("#say-note")[0].textContent] : null`);
   const said = async () => (await called("say")).map((c) => [c.key, c.text]);
-  const hint = "Enter sends, Shift+Enter makes a new line.";
+  const hint = "Enter sends, Shift+Enter makes a new line. Paste or drop a file to attach it.";
   const ask = "It is asking a question. Answer it first.";
   const unsent = "It is typed in the terminal but was not sent: Bellboard was not sure that Enter would send exactly this. Look there, and press Enter if it is right.";
   /** Agents A, B and so on, each in a terminal of the app, and the first one on the screen. */
@@ -5881,6 +5881,194 @@ try {
     await shows(seen, ["look", ...step(0, 1, 2), "so far", ["顯示之前的 6 個步驟", "false"], ...step(6, 7, 8), "done", ...step(0)]);
     await run(`settings.lang = "en"; told({ who: "tool", text: "Read  /w/shop/src/0.ts", at: 10 }, ...steps(4).slice(1), { who: "agent", text: "x", at: 20 }); push({ id: "O" })`);
     await shows(seen, [["Show 1 earlier step", "false"], ...step(1, 2, 3), "x"]);
+  });
+
+  /** The cards above the message box: the name on each, what it is, and whether something can be done with it. */
+  const cards = () => run(`return $$("#say-files")[0].checkVisibility() ? $$("#say-files .file").map((card) => [card.querySelector(".file-open").textContent, card.dataset.kind, !card.querySelector(".file-off").disabled]) : null`);
+  /** A picture as a program writes it, and the app's side of attaching: it keeps what was pasted under a number, tells
+   *  of the paths that are there, and gives every picture but a broken one. `paste`: what the browser tells the box when
+   *  the user pastes these words and files, and whether the page has taken that for itself. */
+  const attaching = `window.png = new Uint8Array(await (await new Promise((done) => { const sheet = Object.assign(document.createElement("canvas"), { width: 4, height: 4 }), pen = sheet.getContext("2d"); pen.fillStyle = "rgb(200, 30, 30)"; pen.fillRect(0, 0, 4, 4); sheet.toBlob(done, "image/png"); })).arrayBuffer());
+    window.about = (path, kind = "file", size = 1234) => ({ path, name: path.split("/").pop(), kind, size: kind === "folder" ? null : size });
+    window.keptAs = []; window.copied = [];
+    replies.copied = async () => copied;
+    replies.keep_pasted = async (bytes, more) => { keptAs.push([more.headers.name, bytes.length]); return bytes.length > 500 ? Promise.reject("tooLarge") : about("/data/pasted/" + keptAs.length + "-" + more.headers.name, "picture", bytes.length); };
+    replies.attached = async ({ paths }) => paths.filter((path) => !path.includes("gone")).map((path) => about(path, path.endsWith(".png") ? "picture" : path.includes(".") ? "file" : "folder"));
+    replies.picture = async ({ path }) => (path.includes("broken") ? Promise.reject("noPicture") : png.buffer.slice(0));
+    replies.inside = async ({ path }) => window.insideOf?.(path) ?? null;
+    window.drop = (...paths) => on["tauri://drag-drop"]({ payload: { paths, position: { x: 10, y: 10 } } });
+    window.paste = (text, ...files) => { const data = new DataTransfer(); if (text) data.setData("text/plain", text); for (const file of files) data.items.add(file);
+      const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }); $$("#say-text")[0].dispatchEvent(event); return event.defaultPrevented; };`;
+
+  await scene("a picture that is pasted is kept by the app, stands above the message box, and goes to the agent as a path after the words", async () => {
+    await run(attaching);
+    await inTerminals("A", "B");
+    await click("#say-text");
+    assert.equal(await cards(), null, "nothing is attached yet");
+    assert.equal(await run(`return paste("", new File([png], "", { type: "image/png" }))`), true, "it is no text for the box");
+    await shows(cards, [["1-pasted.png", "picture", true]]);
+    assert.deepEqual(await run(`return [keptAs, png.length < 500]`), [[["pasted.png", await run(`return png.length`)]], true], "the app got its bytes, and a name for them");
+    await shows(() => run(`const sheet = $$("#say-files .thumb canvas")[0]; return sheet ? [sheet.width, ...[...sheet.getContext("2d").getImageData(28, 28, 1, 1).data].map((part) => Math.round(part / 10))] : null`), [56, 20, 3, 3, 26], "it is drawn small on its card");
+    assert.deepEqual([await sayBox(), await run(`return $$("#say-send")[0].disabled`)], [["", true, hint], false], "it can be sent without a word");
+    await press("look");
+    await enter();
+    await shows(said, [["claude:A", "look [attached: /data/pasted/1-pasted.png]"]]);
+    await shows(cards, null, "it has gone with the message");
+    assert.deepEqual(await sayBox(), ["", true, hint]);
+    // Two at once. The one that is too large is not attached, and the box says so.
+    await run(`calls.length = 0; paste("", new File([png], "Screen Shot 1.png", { type: "image/png" }), new File([new Uint8Array(600)], "huge.png", { type: "image/png" }))`);
+    await shows(async () => [await cards(), (await sayBox())[2]], [[["2-Screen-Shot-1.png", "picture", true]], "What was pasted is too large, so it was not attached: at most 64 MB."]);
+    await enter();
+    await shows(said, [["claude:A", "[attached: /data/pasted/2-Screen-Shot-1.png]"]], "the path alone is a message");
+  });
+
+  await scene("files that were copied are attached where they are, and words that come with a picture of them are pasted as words", async () => {
+    await run(attaching);
+    await inTerminals("A");
+    await click("#say-text");
+    const two = [["src", "folder", true], ["My Notes.txt", "file", true]];
+    await run(`copied = [about("/w/shop/src", "folder"), about("/w/shop/My Notes.txt")]; paste("My Notes.txt", new File(["x"], "My Notes.txt"))`);
+    await shows(cards, two);
+    assert.deepEqual([await run(`return keptAs`), (await sayBox())[0]], [[], ""], "the app keeps no copy of them, and the name of a file is no text for the box");
+    await run(`paste("src", new File(["x"], "src"))`);
+    await run(`await wait(100)`);
+    assert.deepEqual(await cards(), two, "the same file is there once");
+    // A program that copies words puts a picture of them beside them. The words were meant.
+    await run(`copied = []; paste("42", new File([png], "image.png", { type: "image/png" }))`);
+    await shows(async () => (await sayBox())[0], "42");
+    assert.deepEqual([await cards(), await run(`return keptAs`)], [two, []]);
+    assert.equal(await run(`return paste("words alone")`), false, "words alone are pasted as ever");
+    await enter();
+    await shows(said, [["claude:A", '42 [attached: /w/shop/src/, "/w/shop/My Notes.txt"]']]);
+    // Nothing of it is anywhere: the box says so.
+    await run(`const data = new DataTransfer(); data.items.add(new File(["x"], "gone")); data.items.clear(); const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+      Object.defineProperty(data, "types", { value: ["Files"] }); $$("#say-text")[0].dispatchEvent(event)`);
+    await shows(async () => (await sayBox())[2], "No file or folder was found to attach.");
+  });
+
+  await scene("a file that is dropped on the window is attached for the agent whose message box is open, and nowhere else", async () => {
+    await run(attaching);
+    await inTerminals("A", "B");
+    const marked = () => run(`return [$$("#say")[0].classList.contains("drop"), getComputedStyle($$("#say .grow")[0], "::before").content]`);
+    await run(`on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/a.png"], position: { x: 10, y: 10 } } })`);
+    assert.deepEqual(await marked(), [true, '"Drop to attach it to this message"']);
+    await run(`on["tauri://drag-leave"]({ payload: null })`);
+    assert.deepEqual(await marked(), [false, "none"]);
+    await run(`on["tauri://drag-enter"]({ payload: { paths: [], position: { x: 1, y: 1 } } }); drop("/w/shop/a.png", "/w/shop/gone.txt", "/w/shop/src")`);
+    await shows(cards, [["a.png", "picture", true], ["src", "folder", true]]);
+    assert.deepEqual([(await marked())[0], await called("attached")], [false, [{ paths: ["/w/shop/a.png", "/w/shop/gone.txt", "/w/shop/src"] }]], "the app is asked what they are");
+    // Each agent has its own.
+    await choose(1);
+    await shows(cards, null);
+    await run(`drop("/w/shop/b.txt")`);
+    await shows(cards, [["b.txt", "file", true]]);
+    await choose(0);
+    await shows(cards, [["a.png", "picture", true], ["src", "folder", true]]);
+    await run(`drop("/w/shop/gone.txt")`);
+    await shows(async () => [await cards(), (await sayBox())[2]], [[["a.png", "picture", true], ["src", "folder", true]], "No file or folder was found to attach."]);
+    // Behind an open dialog nothing is taken: the user is somewhere else.
+    await run(`calls.length = 0; $$("#look")[0].showModal(); on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/c.txt"], position: { x: 1, y: 1 } } })`);
+    assert.equal((await marked())[0], false);
+    await run(`drop("/w/shop/c.txt"); await wait(100); $$("#look")[0].close()`);
+    assert.deepEqual([await called("attached"), (await cards()).length], [[], 2]);
+    // An agent that runs somewhere else has no box to type in, so nothing is attached for it.
+    await run(`push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }, { id: "O" }); await wait(50); calls.length = 0`);
+    await choose(2);
+    await shows(async () => (await sayBox())?.[1], false);
+    await run(`on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/c.txt"], position: { x: 1, y: 1 } } }); drop("/w/shop/c.txt"); await wait(100)`);
+    assert.deepEqual([(await marked())[0], await called("attached"), await cards()], [false, [], null]);
+  });
+
+  await scene("what is attached can be taken off with the keys, and a click shows it larger: a picture, the names in a folder, or where a file is", async () => {
+    await run(attaching);
+    await inTerminals("A");
+    const x = "<img src=x onerror=window.hacked=1>";
+    await run(`window.insideOf = (path) => (path.endsWith("src") ? { names: [{ name: "lib", folder: true }, { name: ${JSON.stringify(x)}, folder: false }], more: 7 } : path.endsWith("empty") ? { names: [], more: 0 } : null);
+      drop("/w/shop/a.png", "/w/shop/src", "/w/shop/notes.txt", "/w/shop/broken.png", "/w/shop/empty", "/w/shop/locked", "/w/shop/" + ${JSON.stringify(x)} + ".txt")`);
+    // A long name has its middle left out on the card. The agent gets all of it.
+    const short = "<img src=x on…ked=1>.txt";
+    await shows(async () => (await cards())?.map(([name]) => name), ["a.png", "src", "notes.txt", "broken.png", "empty", "locked", short]);
+    await shows(() => run(`return $$("#say-files .file").map((card) => card.querySelector(".thumb").firstElementChild.localName)`), ["canvas", "svg", "svg", "svg", "svg", "svg", "svg"], "what the window cannot draw keeps the sign of a file");
+    /** The dialog: its name, what it says about it, where it is, and what stands in its middle. */
+    const look = () => run(`const body = $$("#look-body")[0]; return $$("#look")[0].open ? [$$("#look-h")[0].textContent, $$("#look-about")[0].textContent, $$("#look-path")[0].textContent,
+      body.checkVisibility() ? [...body.children].map((part) => (part.localName === "canvas" ? [part.width, part.height] : part.localName === "ul" ? [...part.children].map((row) => [row.textContent, row.className]) : part.textContent)) : null] : null`);
+    const opens = async (i, ...expected) => {
+      await click(`#say-files .file:nth-child(${i}) .file-open`);
+      await shows(look, expected);
+      await click("#look .btn.go");
+      await shows(look, null);
+    };
+    await opens(1, "a.png", "Picture, 1.2 KB", "/w/shop/a.png", [[4, 4]]);
+    await opens(2, "src", "Folder", "/w/shop/src", [[["lib", "folder"], [x, ""]], "and 7 more"]);
+    await opens(3, "notes.txt", "File, 1.2 KB", "/w/shop/notes.txt", null);
+    await opens(4, "broken.png", "Picture, 1.2 KB", "/w/shop/broken.png", ["This picture cannot be shown here. The agent still gets where it is."]);
+    await opens(5, "empty", "Folder", "/w/shop/empty", ["This folder is empty."]);
+    await opens(6, "locked", "Folder", "/w/shop/locked", ["What is in this folder cannot be read here."]);
+    assert.deepEqual(await run(`return [$$("img").length, window.hacked ?? 0]`), [0, 0], "a name is text, on a card and in a folder");
+    // Without a mouse: each card has two buttons, and they say what they do.
+    assert.deepEqual(await run(`return $$("#say-files .file:nth-child(2) button").map((b) => b.getAttribute("aria-label"))`), ["Show src", "Remove src"]);
+    await run(`settings.lang = "zh"; push({ id: "A", terminal: 1 })`);
+    await shows(() => run(`return $$("#say-files .file:nth-child(2) button").map((b) => b.getAttribute("aria-label"))`), ["顯示「src」", "移除「src」"]);
+    await run(`settings.lang = "en"; push({ id: "A", terminal: 1 }); $$("#say-text")[0].focus()`);
+    // Shift and Tab lead from the box back over the cards: the two buttons of the last one, then the one before it.
+    for (let i = 0; i < 3; i++) for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: 8 });
+    assert.deepEqual(await run(`const has = document.activeElement; return [has.getAttribute("aria-label"), /solid|auto/.test(getComputedStyle(has).outlineStyle)]`), ["Remove locked", true], "the keys are seen on it");
+    await space();
+    await shows(async () => (await cards()).map(([name]) => name), ["a.png", "src", "notes.txt", "broken.png", "empty", short]);
+    assert.equal(await run(`return document.activeElement.id`), "say-text", "and the user goes on writing");
+    await run(`$$("#say-files .file:nth-child(1) .file-open")[0].focus()`);
+    await space();
+    await shows(async () => (await look())?.[0], "a.png");
+    await strike("Escape", 27);
+    await shows(look, null);
+    assert.equal(await run(`return document.activeElement.getAttribute("aria-label")`), "Show a.png", "the keys are back where they were");
+    await click("#say-text");
+    await enter();
+    await shows(async () => (await said())[0]?.[1], `[attached: /w/shop/a.png, /w/shop/src/, /w/shop/notes.txt, /w/shop/broken.png, /w/shop/empty/, "/w/shop/${x}.txt"]`);
+  });
+
+  await scene("what was attached comes back with the words when the message was not sent, unless it stands in the terminal", async () => {
+    await run(attaching);
+    await inTerminals("A");
+    await click("#say-text");
+    await run(`replies.say = () => Promise.reject(window.why); window.why = "taken"; drop("/w/shop/a.png")`);
+    await shows(cards, [["a.png", "picture", true]]);
+    await press("go");
+    await enter();
+    await shows(async () => [await cards(), (await sayBox())[0]], [[["a.png", "picture", true]], "go"]);
+    assert.deepEqual(await said(), [["claude:A", "go [attached: /w/shop/a.png]"]]);
+    await run(`window.why = "unsent"`);
+    await enter();
+    await shows(async () => [await cards(), (await sayBox())[0]], [null, ""], "the words and the path stand in the terminal, so here they would be twice");
+  });
+
+  await scene("while a message is on its way, what goes with it stays above the box, and the terminal keeps its size", async () => {
+    await run(attaching);
+    await inTerminals("A");
+    await click("#say-text");
+    await run(`replies.say = () => new Promise((done) => { window.sent = done; }); drop("/w/shop/a.png", "/w/shop/src")`);
+    await shows(cards, [["a.png", "picture", true], ["src", "folder", true]]);
+    const height = () => run(`await framed(); return Math.round($$("#terms")[0].getBoundingClientRect().height)`);
+    const before = await height();
+    await enter();
+    await shows(cards, [["a.png", "picture", false], ["src", "folder", false]], "nothing can be done with them now");
+    assert.equal(await height(), before);
+    // What comes meanwhile is for the next message.
+    await run(`drop("/w/shop/b.txt"); await wait(100)`);
+    assert.deepEqual(await cards(), [["a.png", "picture", false], ["src", "folder", false]]);
+    await run(`sent()`);
+    await shows(cards, [["b.txt", "file", true]]);
+  });
+
+  await scene("the line under the message box has room for its words in both languages, also with wider letters", async () => {
+    await inTerminals("A");
+    for (const width of [560, 861, 1280]) for (const lang of ["en", "zh"]) {
+      await resize(width);
+      await run(`settings.lang = "${lang}"; push({ id: "A", terminal: 1 })`);
+      await shows(() => run(`await framed(); const note = $$("#say-note")[0]; note.style.letterSpacing = "0.4px"; const cut = note.scrollHeight > note.clientHeight; note.style.letterSpacing = "";
+        return [cut, note.textContent === (await import("/i18n.js")).TEXT.${lang}.say.hint]`), [false, true], `${width}, ${lang}`);
+    }
+    await resize(1280);
   });
 
   await scene("the words of a subagent stay when its agent ends", async () => {
@@ -6582,6 +6770,25 @@ try {
     await picture("say-empty");
     await type("Add a test for the slow server:\n- no answer for ten seconds\n- then an answer that is wrong");
     await picture("say-draft");
+    // With a picture of the screen, a folder and a file attached. The picture is one that a program has drawn.
+    await run(`${attaching} window.png = new Uint8Array(await (await new Promise((done) => { const sheet = Object.assign(document.createElement("canvas"), { width: 960, height: 600 }), pen = sheet.getContext("2d");
+        pen.fillStyle = "#f4f5f7"; pen.fillRect(0, 0, 960, 600); pen.fillStyle = "#1f2430"; pen.fillRect(0, 0, 960, 56); pen.fillStyle = "#ffffff"; pen.fillRect(60, 110, 840, 400);
+        pen.fillStyle = "#c2343f"; pen.font = "600 30px sans-serif"; pen.fillText("The server did not answer in time", 100, 190);
+        pen.fillStyle = "#59606d"; pen.font = "22px sans-serif"; pen.fillText("login.test.ts, line 42", 100, 240); pen.fillStyle = "#2f6fed"; pen.fillRect(100, 300, 220, 56); sheet.toBlob(done, "image/png"); })).arrayBuffer());
+      window.insideOf = () => ({ names: [...["components", "pages", "styles"].map((name) => ({ name, folder: true })), ...["cart.ts", "login.test.ts", "login.ts", "速度.ts"].map((name) => ({ name, folder: false }))], more: 0 });
+      replies.attached = async ({ paths }) => paths.map((path) => about(path, path.endsWith(".png") ? "picture" : path.includes(".") ? "file" : "folder", path.endsWith(".png") ? 184000 : 2300));
+      drop("/w/shop/Screenshot 2026-12-31 at 20.52.59.png", "/w/shop/src", "/w/shop/notes.md")`);
+    await picture("say-files");
+    await run(`$$("#say-files .file-open")[0].click()`);
+    await picture("look-picture");
+    await run(`$$("#look .btn.go")[0].click(); $$("#say-files .file-open")[1].click()`);
+    await picture("look-folder");
+    await run(`$$("#look .btn.go")[0].click(); on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/a.png"], position: { x: 1, y: 1 } } })`);
+    await picture("say-drop");
+    await resize(560, 720);
+    await picture("narrow-say-files");
+    await resize(1280);
+    await run(`on["tauri://drag-leave"]({ payload: null }); for (const off of $$("#say-files .file-off")) off.click()`);
     await run(`push({ ...${JSON.stringify(now)}, ...asks("t", "Bash", "npm test") })`);
     await picture("say-asking");
     await run(`replies.say = () => new Promise((sent) => { window.answered = sent; }); push(${JSON.stringify(now)}); $$("#say-send")[0].click()`);

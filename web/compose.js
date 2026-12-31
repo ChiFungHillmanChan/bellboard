@@ -1,18 +1,21 @@
 // The message box under a terminal. What is typed here is given to the app as it is. The app types it on
 // the agent's own input line, and presses Enter only when it stands alone there (`say_to` in Rust).
+import { attachMore, pastedName, withAttached } from "./attach.js";
 import { $, put, putCut } from "./dom.js";
+import { drawFiles } from "./files.js";
 import { lampOf } from "./format.js";
 import { canMove, current, isOpen, isPlain } from "./side.js";
 import { terminals } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
 const box = $("say-text");
 /** What belongs to each terminal, by its number: an agent gets its key a moment later, and can change
  *  it. `last`: the last message to it. `first`: the one it was opened with. `note`: why a message was not
- *  sent. */
+ *  sent. `files`: what is attached to the next message, and `sending`: to the one that is on its way. */
 const kept = new Map();
 const of = (id) => {
-  if (!kept.has(id)) kept.set(id, { draft: "", last: "", first: "", note: null });
+  if (!kept.has(id)) kept.set(id, { draft: "", last: "", first: "", note: null, files: [], sending: [] });
   return kept.get(id);
 };
 const early = new Set(); // the terminals that have ended with their first message before the page has their number
@@ -27,7 +30,7 @@ let again = () => {};
  *  of the terminal then, and with another size its tool would draw something else there. */
 function changed() {
   if (!onWay) box.parentElement.dataset.text = box.value;
-  $("say-send").disabled = !key || !box.value.trim();
+  $("say-send").disabled = !key || !(box.value.trim() || kept.get(shown)?.files.length);
 }
 
 function fill(text) {
@@ -66,6 +69,12 @@ export function drawCompose(session, name, t, reason, drawCard) {
     if (!closed && held === id && document.activeElement === document.body) box.focus();
   }
   const one = id === null ? null : of(id);
+  // The row of a message that is on its way stays as it is: like the box, it keeps its height until the app has answered.
+  drawFiles(one?.sending.length ? one.sending : one?.files ?? [], t, Boolean(one?.sending.length), (gone) => {
+    one.files = one.files.filter((file) => file.path !== gone.path);
+    box.focus();
+    again();
+  });
   // Someone has pressed Enter in the terminal since. After a question it goes on without that.
   if (one?.note?.lamp === "idle" && lamp === "working") one.note = null;
   if (one?.note) one.note.lamp = lamp;
@@ -79,30 +88,62 @@ export function drawCompose(session, name, t, reason, drawCard) {
   putCut($("side-full-said"), says);
   const covered = drawCard(closed === null && alert);
   box.setAttribute("aria-label", t("say.to", name));
+  box.parentElement.dataset.drop = t("files.drop");
   box.placeholder = covered && id === null && !current.starting ? says : t("say.to", name);
   changed();
 }
 
-/** The app did not send it. What is not in the terminal now comes back to the box. */
-function refused(id, code, text, first = false) {
+/** The app did not send it. What is not in the terminal now comes back to the box, with what was attached to it. */
+function refused(id, code, text, first = false, files = []) {
   const one = of(id);
   one.note = { code, first };
   if (code !== "unsent" && text) one.draft = [text, one.draft].filter(Boolean).join("\n");
+  if (code !== "unsent") one.files = attachMore(files, one.files);
   if (id === shown) fill(one.draft);
   again();
 }
 
 async function send() {
   const [id, text] = [shown, box.value];
-  if (!key || !text.trim()) return;
-  Object.assign(of(id), { draft: "", last: text, note: null });
+  const files = kept.get(id)?.files ?? [];
+  if (!key || !(text.trim() || files.length)) return;
+  Object.assign(of(id), { draft: "", last: text, note: null, files: [], sending: files });
   onWay++;
   fill("");
-  const sent = invoke("say", { key, text });
+  const sent = invoke("say", { key, text: withAttached(text, files) });
   again();
-  await sent.catch((code) => refused(id, code, text));
+  await sent.catch((code) => refused(id, code, text, false, files));
   onWay--;
+  if (kept.has(id)) of(id).sending = [];
   changed();
+  again();
+}
+
+/** Attaches these to the next message for the agent in this terminal. `code`: why something else was not attached. */
+function attach(id, files, code = null) {
+  if (!kept.has(id) && !terminals.has(id)) return;
+  const one = of(id);
+  one.files = attachMore(one.files, files);
+  one.note = code && { code, first: false };
+  again();
+}
+
+/** What was pasted and is no words. A file that was copied in the Finder or the Explorer is attached where it is. What
+ *  is nowhere yet, as a picture of the screen, is kept by the app first. `text`: the words on the clipboard, for the
+ *  programs that copy words and a picture of them together: there the words were meant. */
+async function pasted(id, blobs, text) {
+  const copied = await invoke("copied").catch(() => []);
+  if (copied.length) return attach(id, copied);
+  if (text) {
+    if (id !== shown || box.disabled) return;
+    // As a paste does it, so that it can be taken back. Where the keys are somewhere else by now, without that.
+    if (document.activeElement === box && document.execCommand("insertText", false, text)) return;
+    box.setRangeText(text, box.selectionStart, box.selectionEnd, "end");
+    return box.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  const keeps = blobs.map(async (blob) => invoke("keep_pasted", new Uint8Array(await blob.arrayBuffer()), { headers: { name: pastedName(blob.name, blob.type) } }));
+  const all = await Promise.allSettled(keeps);
+  attach(id, all.filter((one) => one.status === "fulfilled").map((one) => one.value), blobs.length ? all.find((one) => one.status === "rejected")?.reason ?? null : "noFile");
 }
 
 /** A new agent was opened with a message that waits for it. */
@@ -118,6 +159,26 @@ $("say-send").addEventListener("click", () => { send(); box.focus(); });
 box.addEventListener("input", () => {
   Object.assign(of(shown), { draft: box.value, note: null });
   again();
+});
+box.addEventListener("paste", (event) => {
+  const data = event.clipboardData;
+  const blobs = [...(data?.files ?? [])];
+  if (!blobs.length && !data?.types.includes("Files")) return; // words, as ever
+  event.preventDefault();
+  pasted(shown, blobs, data.getData("text/plain"));
+});
+// A file that is dragged over the window is for the agent whose message box is open. The window tells where it is.
+// Behind a dialog nothing is taken: the user is somewhere else then.
+const takes = () => !$("say").hidden && shown !== null && !document.querySelector("dialog[open]");
+listen("tauri://drag-enter", () => $("say").classList.toggle("drop", takes()));
+listen("tauri://drag-leave", () => $("say").classList.remove("drop"));
+listen("tauri://drag-drop", async ({ payload }) => {
+  $("say").classList.remove("drop");
+  const id = shown;
+  if (!takes() || !payload?.paths?.length) return;
+  const files = await invoke("attached", { paths: payload.paths }).catch(() => []);
+  attach(id, files, files.length ? null : "noFile");
+  if (id === shown && !box.disabled) box.focus();
 });
 box.addEventListener("keydown", (event) => {
   // Keys that choose a character. For the Enter that ends it, WebKit says so only with this number.

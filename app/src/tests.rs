@@ -246,17 +246,23 @@ fn place(claude: &str) -> Place {
 }
 
 fn call(window: &WebviewWindow<MockRuntime>, command: &str, body: Value) -> Result<Value, Value> {
+    ask(window, command, body.into(), Default::default()).map(|body| body.deserialize().unwrap())
+}
+
+/// A call as the page makes it, also one with bytes as its body or as its answer. `headers`: what the page says about
+/// such a body.
+fn ask(window: &WebviewWindow<MockRuntime>, command: &str, body: tauri::ipc::InvokeBody, headers: tauri::http::HeaderMap) -> Result<InvokeResponseBody, Value> {
     let url = if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" };
     let request = InvokeRequest {
         cmd: command.into(),
         callback: tauri::ipc::CallbackFn(0),
         error: tauri::ipc::CallbackFn(1),
         url: url.parse().unwrap(),
-        body: body.into(),
-        headers: Default::default(),
+        body,
+        headers,
         invoke_key: INVOKE_KEY.into(),
     };
-    get_ipc_response(window, request).map(|body| body.deserialize().unwrap())
+    get_ipc_response(window, request)
 }
 
 fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
@@ -4593,4 +4599,59 @@ fn an_agent_is_closed_as_an_idle_one_only_while_it_is() {
     assert_eq!(lock(&hub.terminals).open.len(), 2, "the shell stays, and the one that has begun to work");
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// The page gives the app what was pasted as bytes, and gets a file in the app's own folder to attach. Of what is
+/// attached it gets a picture to draw and the names in a folder, and nothing that is in any other file: the user can
+/// attach a file with a key in it, also one with the name of a picture.
+#[test]
+fn what_is_attached_is_told_and_only_a_picture_of_it_is_read() {
+    let place = place(COUNTING_STAND_IN);
+    let png = b"\x89PNG\r\n\x1a\n and the rest".to_vec();
+    // What was pasted more than a week ago is gone when the app starts, also when nothing is ever pasted again.
+    let store = place.base.join("data/pasted");
+    fs::create_dir_all(&store).unwrap();
+    for name in ["1-old.png", "2-new.png"] {
+        fs::write(store.join(name), &png).unwrap();
+    }
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 3600);
+    fs::File::options().write(true).open(store.join("1-old.png")).unwrap().set_modified(long_ago).unwrap();
+    let (_app, window) = started();
+    assert_eq!(fs::read_dir(&store).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>(), ["2-new.png"]);
+    let work = place.base.join("work");
+    fs::create_dir_all(work.join("src")).unwrap();
+    fs::write(work.join("notes.txt"), "four").unwrap();
+    fs::write(work.join("key.png"), "-----BEGIN PRIVATE KEY-----").unwrap();
+    let pasted = |bytes: Vec<u8>, name: &'static str| {
+        let headers = [(tauri::http::header::HeaderName::from_static("name"), tauri::http::HeaderValue::from_static(name))].into_iter().collect();
+        ask(&window, "keep_pasted", tauri::ipc::InvokeBody::Raw(bytes), headers).map(|kept| kept.deserialize::<Value>().unwrap())
+    };
+
+    // Dropped on the window: what is there, in the order in which it came.
+    let dropped = call(&window, "attached", json!({ "paths": [work.join("src"), work.join("gone"), work.join("notes.txt")] })).unwrap();
+    let told = json!([{ "path": work.join("src"), "name": "src", "kind": "folder", "size": null }, { "path": work.join("notes.txt"), "name": "notes.txt", "kind": "file", "size": 4 }]);
+    assert_eq!(dropped, told);
+    let names = json!([{ "name": "src", "folder": true }, { "name": "key.png", "folder": false }, { "name": "notes.txt", "folder": false }]);
+    assert_eq!(call(&window, "inside", json!({ "path": work })), Ok(json!({ "names": names, "more": 0 })));
+    assert_eq!(call(&window, "inside", json!({ "path": work.join("notes.txt") })), Ok(Value::Null), "a file has no names in it");
+
+    // Pasted: a new file in the app's own folder, with a name that can be typed.
+    let kept = pasted(png.clone(), "Screen Shot.png").unwrap();
+    let path = PathBuf::from(kept["path"].as_str().unwrap());
+    assert_eq!(path.parent(), Some(store.as_path()));
+    assert!(kept["name"].as_str().unwrap().ends_with("-Screen-Shot.png"), "{kept}");
+    assert_eq!((&kept["kind"], &kept["size"]), (&json!("picture"), &json!(png.len())));
+    assert_eq!(fs::read(&path).unwrap(), png);
+    assert_eq!(pasted(Vec::new(), "nothing.png"), Err(json!("unkept")));
+    assert_eq!(call(&window, "keep_pasted", json!({})), Err(json!("unkept")), "words are no bytes");
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 2, "nothing of what was refused is left");
+
+    // A picture comes back as it is, for the page to draw. What is no picture does not come at all.
+    match ask(&window, "picture", json!({ "path": path }).into(), Default::default()) {
+        Ok(InvokeResponseBody::Raw(bytes)) => assert_eq!(bytes, png),
+        other => panic!("no picture came: {other:?}"),
+    }
+    for (name, why) in [("key.png", "noPicture"), ("notes.txt", "noPicture"), ("src", "noPicture"), ("gone.png", "noPicture")] {
+        assert_eq!(call(&window, "picture", json!({ "path": work.join(name) })), Err(json!(why)), "{name}");
+    }
 }

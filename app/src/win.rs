@@ -1,10 +1,16 @@
 //! Notifications of Windows. They belong to the shortcut that the installer makes, which carries
 //! the same id.
+//! And which files were copied in the Explorer.
 
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use windows::core::{IInspectable, Result, HSTRING};
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager, ToastTemplateType};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard};
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
 const APP: &str = "com.hillmanchan.bellboard";
 /// Windows counts at most 64 letters in a tag.
@@ -61,6 +67,31 @@ pub fn withdraw(id: &str) {
             let _ = notifier.Hide(&toast);
         }
     }
+}
+
+/// The files and folders on the clipboard, as after "Copy" in the Explorer. Only where they are: nothing of them is
+/// opened here.
+pub fn copied_paths() -> Vec<PathBuf> {
+    /// The number of the format that is a list of files (`CF_HDROP`).
+    const FILES: u32 = 15;
+    let mut paths = Vec::new();
+    // SAFETY: the list is read while the clipboard is open, and that is closed again. Each name gets as much room as
+    // the system says that it has letters, and one more for the zero after them.
+    unsafe {
+        if IsClipboardFormatAvailable(FILES).is_err() || OpenClipboard(None).is_err() {
+            return paths;
+        }
+        if let Ok(list) = GetClipboardData(FILES) {
+            let files = HDROP(list.0);
+            for i in 0..DragQueryFileW(files, u32::MAX, None) {
+                let mut name = vec![0u16; DragQueryFileW(files, i, None) as usize + 1];
+                let letters = DragQueryFileW(files, i, Some(&mut name)) as usize;
+                paths.push(PathBuf::from(OsString::from_wide(&name[..letters.min(name.len())])));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+    paths
 }
 
 #[cfg(test)]

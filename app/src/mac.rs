@@ -1,10 +1,11 @@
-//! Two things that only macOS can do: asking before it ends the app, and its notifications.
+//! What only macOS can do: asking before it ends the app, its notifications, and saying which files were copied.
 
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{class, define_class, ffi, msg_send, sel, AnyThread};
 use objc2_foundation::{NSBundle, NSObject, NSString};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 #[link(name = "UserNotifications", kind = "framework")]
@@ -115,4 +116,75 @@ pub fn withdraw(id: &str) {
     let ids = objc2_foundation::NSArray::from_retained_slice(&[NSString::from_str(id)]);
     // SAFETY: documented method, with a list of texts.
     unsafe { msg_send![&*center, removeDeliveredNotificationsWithIdentifiers: &*ids] }
+}
+
+/// The files and folders on the pasteboard, as after "Copy" in the Finder. Only where they are: the pasteboard holds no
+/// more of them, and nothing of them is opened here.
+pub fn copied_paths() -> Vec<PathBuf> {
+    let Some(pasteboard) = AnyClass::get(c"NSPasteboard") else { return Vec::new() };
+    // SAFETY: documented method of the class, which answers with the pasteboard of the system or with nothing.
+    let board: Option<Retained<AnyObject>> = unsafe { msg_send![pasteboard, generalPasteboard] };
+    board.map_or_else(Vec::new, |board| paths_on(&board))
+}
+
+/// The files and folders on this pasteboard.
+fn paths_on(board: &AnyObject) -> Vec<PathBuf> {
+    let kind = NSString::from_str("public.file-url");
+    let mut paths = Vec::new();
+    // SAFETY: documented methods of NSPasteboard, NSArray, NSPasteboardItem and NSURL, with arguments and results of
+    // the documented types. Each of them can answer with nothing.
+    unsafe {
+        let items: Option<Retained<AnyObject>> = msg_send![board, pasteboardItems];
+        let Some(items) = items else { return paths };
+        let count: usize = msg_send![&*items, count];
+        for i in 0..count {
+            let item: Option<Retained<AnyObject>> = msg_send![&*items, objectAtIndex: i];
+            let Some(item) = item else { continue };
+            let address: Option<Retained<NSString>> = msg_send![&*item, stringForType: &*kind];
+            let Some(address) = address else { continue };
+            let url: Option<Retained<AnyObject>> = msg_send![class!(NSURL), URLWithString: &*address];
+            let Some(url) = url else { continue };
+            // Also for an address that names a file by its number on the disk: this is where it is now.
+            let path: Option<Retained<NSString>> = msg_send![&*url, path];
+            paths.extend(path.map(|path| PathBuf::from(path.to_string())));
+        }
+    }
+    paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// On a pasteboard of the test's own: what the user has copied is neither read nor replaced. A name with a space
+    /// and with letters that an address writes in another way has to come back as it is on the disk.
+    #[test]
+    fn files_on_a_pasteboard_are_told_by_where_they_are_and_words_are_no_file() {
+        let folder = std::env::temp_dir().join(format!("bellboard-pasteboard-{}", std::process::id()));
+        let file = folder.join("two words/筆記.txt");
+        fs::create_dir_all(folder.join("two words")).unwrap();
+        fs::write(&file, "x").unwrap();
+        let real = |paths: &[PathBuf]| paths.iter().map(|path| fs::canonicalize(path).unwrap()).collect::<Vec<_>>();
+        // SAFETY: documented methods of NSPasteboard and NSURL, with arguments and results of the documented types.
+        unsafe {
+            let board: Option<Retained<AnyObject>> = msg_send![class!(NSPasteboard), pasteboardWithUniqueName];
+            let board = board.expect("a pasteboard of its own");
+            let _: isize = msg_send![&*board, clearContents];
+            let urls = [&file, &folder].map(|path| -> Retained<AnyObject> { msg_send![class!(NSURL), fileURLWithPath: &*NSString::from_str(path.to_str().unwrap())] });
+            let wrote: bool = msg_send![&*board, writeObjects: &*objc2_foundation::NSArray::from_retained_slice(&urls)];
+            // A computer that builds without anybody signed in may have no pasteboard. There is nothing to prove on it.
+            if wrote {
+                assert_eq!(real(&paths_on(&board)), real(&[file, folder.clone()]));
+                let _: isize = msg_send![&*board, clearContents];
+                let wrote: bool = msg_send![&*board, setString: &*NSString::from_str("/tmp/words"), forType: &*NSString::from_str("public.utf8-plain-text")];
+                assert!(wrote);
+                assert_eq!(paths_on(&board), Vec::<PathBuf>::new());
+            } else {
+                eprintln!("no pasteboard on this computer: nothing was tried");
+            }
+            let _: () = msg_send![&*board, releaseGlobally];
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
 }

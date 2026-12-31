@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod activity;
 pub mod antigravity;
 pub mod asks;
+pub mod attach;
 pub mod attention;
 pub mod claude;
 pub mod cli;
