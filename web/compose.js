@@ -124,7 +124,9 @@ function attach(id, files, code = null) {
   if (!kept.has(id) && !terminals.has(id)) return;
   const one = of(id);
   one.files = attachMore(one.files, files);
-  one.note = code && { code, first: false };
+  // What says that something was not attached goes when the next thing is. A warning about a message stays.
+  if (code) one.note = { code, first: false };
+  else if (["tooLarge", "unkept", "noFile"].includes(one.note?.code)) one.note = null;
   again();
 }
 

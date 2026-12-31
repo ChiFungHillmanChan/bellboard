@@ -6040,6 +6040,14 @@ try {
     await run(`window.why = "unsent"`);
     await enter();
     await shows(async () => [await cards(), (await sayBox())[0]], [null, ""], "the words and the path stand in the terminal, so here they would be twice");
+    // That warning stays when something is attached then: what stands in the terminal is still not sent.
+    await run(`drop("/w/shop/b.txt")`);
+    await shows(async () => [await cards(), (await sayBox())[2]], [[["b.txt", "file", true]], unsent]);
+    // What says that nothing was attached goes when something is.
+    await run(`drop("/w/shop/gone.txt")`);
+    await shows(async () => (await sayBox())[2], "No file or folder was found to attach.");
+    await run(`drop("/w/shop/c.txt")`);
+    await shows(async () => [(await cards()).length, (await sayBox())[2]], [2, hint]);
   });
 
   await scene("while a message is on its way, what goes with it stays above the box, and the terminal keeps its size", async () => {
