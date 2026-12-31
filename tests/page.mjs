@@ -6100,8 +6100,12 @@ try {
     await shows(() => run(`return [$$("#usage .meter").length, $$("#say-files canvas").length]`), [2, 1]);
     // Whatever is put into the page, taken out of it or written over is counted. A word or a mark that is written again
     // as it was costs next to nothing and is no change. The clock stands still meanwhile: a minute that ends is news.
-    await run(`await framed(); const clock = Date.now, at = Date.now(); Date.now = () => at; window.changed = []; new MutationObserver((list) => { for (const one of list) if (one.type !== "attributes" || one.oldValue !== one.target.getAttribute(one.attributeName))
-        changed.push([one.type, one.attributeName ?? "", one.target.id || one.target.className || one.target.nodeName].join(" ")); }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeOldValue: true });
+    // What a terminal draws inside itself is not counted: it draws when its program writes and when it gets the keys,
+    // a moment later and by itself, and on GitHub's Windows that moment once came here.
+    await run(`await framed(); const clock = Date.now, at = Date.now(); Date.now = () => at; window.changed = [];
+      const named = (node) => node.id || node.className || node.nodeName, inside = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest(".term");
+      new MutationObserver((list) => { for (const one of list) if (!inside(one.target) && (one.type !== "attributes" || one.oldValue !== one.target.getAttribute(one.attributeName)))
+        changed.push([one.type, one.attributeName ?? "", named(one.target), "in", named(one.target.parentElement ?? one.target)].join(" ")); }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeOldValue: true });
       for (let i = 0; i < 3; i++) { still(); await framed(); await wait(60); }
       Date.now = clock`);
     assert.deepEqual(await run(`return changed`), []);
