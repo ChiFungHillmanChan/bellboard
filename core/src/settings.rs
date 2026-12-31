@@ -27,6 +27,10 @@ fn apply(settings: &mut Settings, key: &str, value: &Value) -> bool {
         "phoneNew" => put(&mut settings.phone_new, value),
         "mostWorking" if matches!(value.as_u64(), Some(0..=4 | 6 | 8)) => put(&mut settings.most_working, value),
         "holdBusy" => put(&mut settings.hold_busy, value),
+        "showUse" => put(&mut settings.show_use, value),
+        "showStep" => put(&mut settings.show_step, value),
+        "showTimes" => put(&mut settings.show_times, value),
+        "showMeter" => put(&mut settings.show_meter, value),
         "refreshMs" if matches!(value.as_u64(), Some(1000 | 5000)) => put(&mut settings.refresh_ms, value),
         _ => false,
     }
@@ -80,7 +84,7 @@ impl SettingsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{Lang, Notify, OnClose};
+    use crate::types::{Lang, Notify, OnClose, ShowUse};
     use std::fs;
 
     #[test]
@@ -88,14 +92,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deep/er/settings.json");
         let mut store = SettingsStore::open(path.clone());
-        let new = Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask, updates: true, usage: true, bar_usage: false, phone_new: false, most_working: 0, hold_busy: false };
+        let new = Settings { lang: Lang::Auto, refresh_ms: 1000, notify: Notify::Waiting, on_close: OnClose::Ask, updates: true, usage: true, bar_usage: false, phone_new: false, most_working: 0, hold_busy: false, show_use: ShowUse::Near, show_step: true, show_times: false, show_meter: true };
         assert_eq!(store.get(), new);
         store.set(&json!({ "lang": "en" })).unwrap();
         store.set(&json!({ "refreshMs": 5000 })).unwrap();
         store.set(&json!({ "notify": "all", "onClose": "stay", "updates": false, "usage": false, "barUsage": true })).unwrap();
         store.set(&json!({ "phoneNew": true })).unwrap();
         store.set(&json!({ "mostWorking": 3, "holdBusy": true })).unwrap();
-        let all = Settings { lang: Lang::En, refresh_ms: 5000, notify: Notify::All, on_close: OnClose::Stay, updates: false, usage: false, bar_usage: true, phone_new: true, most_working: 3, hold_busy: true };
+        store.set(&json!({ "showUse": "all", "showStep": false, "showTimes": true, "showMeter": false })).unwrap();
+        let all = Settings { lang: Lang::En, refresh_ms: 5000, notify: Notify::All, on_close: OnClose::Stay, updates: false, usage: false, bar_usage: true, phone_new: true, most_working: 3, hold_busy: true, show_use: ShowUse::All, show_step: false, show_times: true, show_meter: false };
         assert_eq!(SettingsStore::open(path).get(), all);
     }
 
@@ -110,6 +115,7 @@ mod tests {
     }
 
     /// Nothing goes to a phone and nobody waits in a line that nobody has asked for, and what they did choose is kept.
+    /// What the board shows was never chosen there, so it is the calm board of this version.
     #[test]
     fn a_file_of_an_older_version_loads() {
         let dir = tempfile::tempdir().unwrap();
@@ -117,7 +123,7 @@ mod tests {
         let old = r#"{"barUsage":true,"lang":"zh","notify":"all","onClose":"quit","refreshMs":5000,"updates":false,"usage":false}"#;
         fs::write(&path, old).unwrap();
         let mut store = SettingsStore::open(path.clone());
-        let chosen = Settings { lang: Lang::Zh, refresh_ms: 5000, notify: Notify::All, on_close: OnClose::Quit, updates: false, usage: false, bar_usage: true, phone_new: false, most_working: 0, hold_busy: false };
+        let chosen = Settings { lang: Lang::Zh, refresh_ms: 5000, notify: Notify::All, on_close: OnClose::Quit, updates: false, usage: false, bar_usage: true, phone_new: false, most_working: 0, hold_busy: false, show_use: ShowUse::Near, show_step: true, show_times: false, show_meter: true };
         assert_eq!(store.get(), chosen);
         assert_eq!(fs::read_to_string(&path).unwrap(), old, "looking changes nothing");
         assert_eq!(store.set(&json!({ "phoneNew": true })), Ok(Settings { phone_new: true, ..chosen }));
@@ -128,7 +134,7 @@ mod tests {
     fn bad_patches_change_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = SettingsStore::open(dir.path().join("settings.json"));
-        for bad in [json!({ "lang": "fr" }), json!({ "refreshMs": 2000 }), json!({ "refreshMs": "1000" }), json!({ "notify": true }), json!({ "onClose": "never" }), json!({ "updates": "true" }), json!({ "phoneNew": 1 }), json!({ "mostWorking": 5 }), json!({ "mostWorking": -1 }), json!({ "mostWorking": 256 }), json!({ "mostWorking": 2.0 }), json!({ "mostWorking": "2" }), json!({ "holdBusy": 1 }), json!({ "lang": "en", "extra": 1 }), json!(null), json!("x"), json!([])] {
+        for bad in [json!({ "lang": "fr" }), json!({ "refreshMs": 2000 }), json!({ "refreshMs": "1000" }), json!({ "notify": true }), json!({ "onClose": "never" }), json!({ "updates": "true" }), json!({ "phoneNew": 1 }), json!({ "mostWorking": 5 }), json!({ "mostWorking": -1 }), json!({ "mostWorking": 256 }), json!({ "mostWorking": 2.0 }), json!({ "mostWorking": "2" }), json!({ "holdBusy": 1 }), json!({ "showUse": "some" }), json!({ "showUse": true }), json!({ "showStep": "yes" }), json!({ "showTimes": 1 }), json!({ "showMeter": null }), json!({ "lang": "en", "extra": 1 }), json!(null), json!("x"), json!([])] {
             assert_eq!(store.set(&bad), Err("bad-settings".into()), "{bad}");
         }
         assert_eq!(store.get(), Settings::default());

@@ -276,6 +276,16 @@ pub enum OnClose {
     Quit,
 }
 
+/// Of which accounts the bar of the window says how much of their plan is used. All of it is in Settings in any case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShowUse {
+    /// Only of those that are near a limit.
+    Near,
+    All,
+    Off,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -296,6 +306,14 @@ pub struct Settings {
     pub most_working: u8,
     /// The same while memory or the processor is nearly full. Their use is read only while this is on.
     pub hold_busy: bool,
+    /// What the window shows by itself. The page alone draws by these; nothing is read or asked for them.
+    pub show_use: ShowUse,
+    /// A row of the board says what its agent did last.
+    pub show_step: bool,
+    /// And how long it has been open, and when it did that.
+    pub show_times: bool,
+    /// And how full its context is.
+    pub show_meter: bool,
 }
 
 impl Default for Settings {
@@ -311,6 +329,10 @@ impl Default for Settings {
             phone_new: false,
             most_working: 0,
             hold_busy: false,
+            show_use: ShowUse::Near,
+            show_step: true,
+            show_times: false,
+            show_meter: true,
         }
     }
 }
