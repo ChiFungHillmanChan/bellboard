@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.4
+
+- The use of Claude Code is the one of now. Before, Bellboard knew it only from sessions that were opened in its own window, so it could stand still for days while you worked in another terminal. Now it asks Claude Code itself, with its `/usage`. That asks no model and uses nothing of your plan. The limit of a single model, such as Fable, is shown too, and a number is still known after Bellboard was closed.
+- The accounts of `cswap run` are there by themselves, with their use and their agents; you add nothing. Bellboard asks about such an account only while you have it open, and otherwise shows the last number with its age. It offers none of them for a new agent: open those with `cswap run`, as before.
+- Somebody who is signed in to Claude Code in two folders is listed once.
+- Every percentage says that it is what you have used, also in the icon's menu, and Plan use says how much is left as well: Codex shows what is left on its own screen, so the same limit looked like two. A number in the bar that is older than 45 minutes is grey, and says its age when you point at it.
+- Asking costs less. An account is asked at most every 10 minutes while the window is open and one of its agents works, at most every 30 minutes when only one of these is so, and at most once an hour when neither is. Codex and Antigravity were asked every five minutes before, whatever happened. All these questions let your agents have the processor first.
+
 ## 0.4.3
 
 - Plan use says how a limit runs only from a reading that is fresh enough for that. A number that was read days ago still stands there with its age, and no longer with a time by which the limit would be used up: what was used since then, nobody knows. A reading carries a pace while more of the time that has passed lies before it than after it.
