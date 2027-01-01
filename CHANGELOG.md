@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- Plan use says how a limit runs only from a reading that is fresh enough for that. A number that was read days ago still stands there with its age, and no longer with a time by which the limit would be used up: what was used since then, nobody knows. A reading carries a pace while more of the time that has passed lies before it than after it.
+
 ## 0.4.2
 
 - The conversation of an agent reads like a conversation. What the agent wrote has its headings, lists, tables, quotes and code as they were meant, and none of the marks that they were written with. A block of code has a button that copies it. A table that is too wide moves by itself. Your own words stand on the right. Of many steps that an agent took without a word, the last three are in sight, and a button shows the ones before. A link is shown with its address and cannot be clicked: Bellboard still opens nothing on the internet.
