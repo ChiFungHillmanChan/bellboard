@@ -797,6 +797,8 @@ try {
     assert.deepEqual([inApp.includes("Codex app"), inApp.includes("Stop"), own.includes("Codex app"), own.includes("Stop")], [true, false, false, true]);
     await run(`$$(".row .name")[0].click()`);
     await until(async () => assert.match(await run(`return $$("#talk")[0].textContent`), /of codex:desktop-A/));
+    assert.ok((await rows())[0].includes("Codex app"), "also beside the open one, where a row has less room");
+    assert.equal(await run(`return $$("#side-tool")[0].textContent`), "Codex app");
     const side = () => run(`return [...["side-stop", "side-here", "side-show", "side-phone"].map((id) => $$("#" + id)[0].checkVisibility()), $$("#say-text")[0].disabled, $$("#say-note")[0].textContent]`);
     assert.deepEqual(await side(), [false, false, false, false, true, "This conversation is in the Codex app. It can only be read here: answer or stop it in the Codex app."]);
     await run(`$$(".row .name")[1].click(); await wait(50)`);
