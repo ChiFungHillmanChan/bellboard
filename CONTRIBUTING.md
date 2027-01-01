@@ -36,7 +36,9 @@ It opens the app with made-up agents, waits, and prints what each part has used.
 
 ## Add a tool
 
-One line in `core/src/tools.rs` is enough for a tool to show up, open and stop. Showing its current step needs a reader for its records; `core/src/codex.rs` and `core/src/antigravity.rs` are examples.
+To use a tool of your own you need no code: add it in Settings, under Agents.
+
+For a tool that everybody should find, one line in `core/src/tools.rs` is enough for it to show up, open and stop. Its command to sign in has a table of its own there: put one in only when the maker, or the program's own help, says it. Showing its current step needs a reader for its records; `core/src/codex.rs` and `core/src/antigravity.rs` are examples.
 
 ## Before you open a pull request
 
