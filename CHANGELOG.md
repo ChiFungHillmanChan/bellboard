@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.5
+
+- Less runs while the window is closed. To find the agents that run in the background, Bellboard starts `claude agents --json` for each account of Claude Code but those of `cswap run`. It did so every 30 seconds, and now it does so every two minutes while the window is closed. With the window open it is every 30 seconds as before, and when you open the window it looks at once. So while the window is closed, Bellboard can take up to about two minutes to notice that an agent in the background waits for you.
+
 ## 0.4.4
 
 - The use of Claude Code is the one of now. Before, Bellboard knew it only from sessions that were opened in its own window, so it could stand still for days while you worked in another terminal. Now it asks Claude Code itself, with its `/usage`. That asks no model and uses nothing of your plan. The limit of a single model, such as Fable, is shown too, and a number is still known after Bellboard was closed.
