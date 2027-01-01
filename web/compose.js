@@ -13,16 +13,19 @@ const { listen } = window.__TAURI__.event;
 const box = $("say-text");
 /** What belongs to each terminal, by its number: an agent gets its key a moment later, and can change
  *  it. `last`: the last message to it. `first`: the one it was opened with. `note`: why a message was not
- *  sent. `files`: what is attached to the next message, and `sending`: to the one that is on its way. */
+ *  sent. `files`: what is attached to the next message, and `sending`: to the one that is on its way.
+ *  An agent that runs somewhere else has no terminal here. What belongs to it stands under its key until it has one, and
+ *  `goes` is the message that it is to come here with. */
 const kept = new Map();
 const of = (id) => {
   if (!kept.has(id)) kept.set(id, { draft: "", last: "", first: "", note: null, files: [], sending: [] });
   return kept.get(id);
 };
 const early = new Set(); // the terminals that have ended with their first message before the page has their number
-let shown = null; // the terminal whose draft is in the box
+let shown = null; // the terminal whose draft is in the box, or the key of an agent without one
 let key = null; // the session that gets what is typed, while it can
-let held = null; // the terminal whose box had the keys when it was closed
+let bring = null; // moves the agent here with a message, while it runs somewhere else and can come
+let held = null; // the same as `shown`, of the box that had the keys when it was closed
 let onWay = 0; // how many messages the app has not answered yet
 let again = () => {};
 
@@ -31,7 +34,7 @@ let again = () => {};
  *  of the terminal then, and with another size its tool would draw something else there. */
 function changed() {
   if (!onWay) box.parentElement.dataset.text = box.value;
-  $("say-send").disabled = !key || !(box.value.trim() || kept.get(shown)?.files.length);
+  $("say-send").disabled = !(key || bring) || !(box.value.trim() || kept.get(shown)?.files.length);
 }
 
 function fill(text) {
@@ -40,38 +43,48 @@ function fill(text) {
 }
 
 /** `session`: what runs in the terminal that is shown, or what is shown without one. `reason`: the words
- *  for a code. `drawCard`: draws the card of a full account, which lies on the note, and answers whether it is there.
- *  It waits while the note `warns` of a message that was not sent. */
-export function drawCompose(session, name, t, reason, drawCard) {
-  again = () => drawCompose(session, name, t, reason, drawCard);
-  for (const id of kept.keys()) {
+ *  for a code. `drawCard`: draws the card of a full account, which lies on the note. It waits while the note `warns` of a
+ *  message that was not sent. `move`: asks the user, and moves a session that runs somewhere else here with a message. */
+export function drawCompose(session, name, t, reason, drawCard, move) {
+  again = () => drawCompose(session, name, t, reason, drawCard, move);
+  for (const [id, one] of kept) {
     if (terminals.has(id)) early.delete(id);
-    else if (!early.has(id)) kept.delete(id);
+    else if (typeof id === "string" ? id !== current.key && !one.draft && !one.files.length : !early.has(id)) kept.delete(id);
   }
   const id = current.terminal;
   const lamp = session && lampOf(session);
+  const away = id === null && !current.starting && canMove(session) && !session.past;
+  const place = id ?? (away || current.starting ? current.key : null);
   // Nobody gets it any more, and nobody but the page has it.
-  const left = isOpen() && !current.sub && terminals.get(id)?.ended ? of(id).draft : "";
+  const gone = id === null ? !away && !current.starting : terminals.get(id)?.ended;
+  const left = isOpen() && !current.sub && gone ? kept.get(id ?? current.key)?.draft ?? "" : "";
   $("unsent").hidden = !left;
   if ($("unsent-text").value !== left) $("unsent-text").value = left;
-  // A shell is typed to in its terminal. The app types only on the input line of an agent that it has opened.
-  $("say").hidden = !isOpen() || isPlain() || Boolean(current.sub || terminals.get(id)?.ended) || (id === null && !current.starting && !isInApp(session) && (!canMove(session) || session.past));
-  if (shown !== id) {
-    shown = id;
-    fill(id === null ? "" : of(id).draft);
+  // A shell is typed to in its terminal. The app types only on the input line of an agent that it has opened, so one that
+  // runs somewhere else comes here with the message. Where nobody can ever type there are only the words that say so.
+  const inApp = id === null && !current.starting && isInApp(session);
+  $("say").hidden = !isOpen() || isPlain() || Boolean(current.sub || terminals.get(id)?.ended) || (id === null && !current.starting && !inApp && !away);
+  box.parentElement.hidden = $("say-send").hidden = inApp;
+  if (shown !== place) {
+    shown = place;
+    fill(place === null ? "" : of(place).draft);
   }
-  // It has its room from the start, so that a new terminal gets the size that it keeps.
-  const closed = isPlain() ? reason("inShell") : id === null && !current.starting ? reason(isInApp(session) ? "inApp" : "notHere") : !session || id === null ? t("starting") : lamp === "waiting" ? reason("asking") : null;
-  key = closed === null ? session.key : null;
+  // It has its room from the start, so that a new terminal gets the size that it keeps. Until the board says what runs in
+  // it, it can still have the session as it was somewhere else, and nobody can be typed to there.
+  const asks = lamp === "waiting" && (id !== null || away);
+  const closed = isPlain() ? reason("inShell") : inApp ? reason("inApp") : away ? null : !session || session.terminal !== id || id === null ? t("starting") : asks ? reason("asking") : null;
+  key = closed === null && !away ? session.key : null;
+  bring = away && !asks ? (text) => move(session, text) : null;
   if (box.disabled !== Boolean(closed)) {
-    if (closed) held = document.activeElement === box ? id : null;
+    if (closed) held = document.activeElement === box ? place : null;
     box.disabled = Boolean(closed);
     // The user goes on where the question came, but not if they have gone somewhere else.
-    if (!closed && held === id && document.activeElement === document.body) box.focus();
+    if (!closed && held === place && document.activeElement === document.body) box.focus();
   }
-  const one = id === null ? null : of(id);
+  const one = place === null ? null : of(place);
   // The row of a message that is on its way stays as it is: like the box, it keeps its height until the app has answered.
-  drawFiles(one?.sending.length ? one.sending : one?.files ?? [], t, Boolean(one?.sending.length), (gone) => {
+  const busy = Boolean(one?.sending.length || current.starting);
+  drawFiles(one?.sending.length ? one.sending : one?.files ?? [], t, busy, (gone) => {
     one.files = one.files.filter((file) => file.path !== gone.path);
     box.focus();
     again();
@@ -80,17 +93,18 @@ export function drawCompose(session, name, t, reason, drawCard) {
   if (one?.note?.lamp === "idle" && lamp === "working") one.note = null;
   if (one?.note) one.note.lamp = lamp;
   const note = one?.note;
-  const says = closed ?? (!note ? t("say.hint") : note.first && note.code !== "unsent" ? t("say.first", reason(note.code)) : reason(note.code));
-  const alert = closed === null ? Boolean(note) : lamp === "waiting" && id !== null;
+  const hint = t(!away ? "say.hint" : session.job ? "say.behind" : "say.away");
+  const says = closed ?? (asks ? reason("asking") : !note ? hint : note.first && note.code !== "unsent" ? t("say.first", reason(note.code)) : reason(note.code));
+  const alert = asks || (closed === null && Boolean(note));
   put($("say-note"), says);
   $("say").classList.toggle("alert", alert);
-  // The card says itself that the agent asks something. That a message cannot be typed here has its place in the box.
+  // The card lies on the note, so it says itself what the user has to know of that.
   $("side-full-said").hidden = !alert || $("say").hidden;
   putCut($("side-full-said"), says);
-  const covered = drawCard(closed === null && alert);
+  drawCard(alert && !asks);
   box.setAttribute("aria-label", t("say.to", name));
   box.parentElement.dataset.drop = t("files.drop");
-  box.placeholder = covered && id === null && !current.starting ? says : t("say.to", name);
+  box.placeholder = t("say.to", name);
   changed();
 }
 
@@ -107,7 +121,12 @@ function refused(id, code, text, first = false, files = []) {
 async function send() {
   const [id, text] = [shown, box.value];
   const files = kept.get(id)?.files ?? [];
-  if (!key || !(text.trim() || files.length)) return;
+  if (!(key || bring) || !(text.trim() || files.length)) return;
+  // It stays in the box until the agent is here: the user can say no to that, and it can fail.
+  if (bring) {
+    of(id).goes = { text, files };
+    return bring(withAttached(text, files));
+  }
   Object.assign(of(id), { draft: "", last: text, note: null, files: [], sending: files });
   onWay++;
   fill("");
@@ -163,6 +182,18 @@ const plainOpen = () => (isOpen() && isPlain() && !current.sub && terminals.has(
 
 /** A new agent was opened with a message that waits for it. */
 export const began = (id, text) => { if (text) Object.assign(of(id), { first: text, last: text }); };
+/** An agent that ran somewhere else has this terminal now, and with it all that was typed and attached for it. `text`: the
+ *  message that it has come with, which the app types. Only what has come into the box since is left of that. */
+export function cameHere(key, id, text) {
+  const was = kept.get(key);
+  if (held === key) held = id;
+  if (!was) return;
+  kept.delete(key);
+  const [one, goes] = [of(id), text === null ? { files: [] } : was.goes];
+  if (text !== null) Object.assign(one, { first: text, last: goes.text });
+  one.draft = [one.draft, was.draft === goes.text ? "" : was.draft].filter(Boolean).join("\n");
+  one.files = attachMore(one.files, was.files.filter((file) => !goes.files.includes(file)));
+}
 /** That message was not sent. The user may have sent another one since. `text`: the message, which this page does not
  *  know of an agent that the app has started by itself. */
 export function firstUnsent(id, code, text) {
@@ -170,7 +201,8 @@ export function firstUnsent(id, code, text) {
   refused(id, code, of(id).first || text, true);
 }
 
-$("say-send").addEventListener("click", () => { send(); box.focus(); });
+// First the keys: after a question they go back to where they were.
+$("say-send").addEventListener("click", () => { box.focus(); send(); });
 box.addEventListener("input", () => {
   Object.assign(of(shown), { draft: box.value, note: null });
   again();

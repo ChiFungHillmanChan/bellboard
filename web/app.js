@@ -2,7 +2,7 @@ import { drawRule } from "./accounts.js";
 import "./agents.js";
 import { drawQueue, few, goesBy, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
-import { began, drawCompose, firstUnsent } from "./compose.js";
+import { began, cameHere, drawCompose, firstUnsent } from "./compose.js";
 import { $, askWith, button, confirmed, createMeter, el, levelOf, put, putCut, putMeter, settleLast } from "./dom.js";
 import { beginning, daysAgo, duration, isInApp, lampOf, matches, recapOf, shortPath, untilOf, withoutFolder } from "./format.js";
 import { accountIn, createRuleOf, drawCards, drawFolders, drawOptions, slides } from "./form.js";
@@ -160,8 +160,9 @@ const moving = new Set(); // sessions on their way into this window
 const brought = new Map();
 const broughtTo = (key) => { const one = brought.get(key); return one && terminals.has(one.id) && !terminals.get(one.id).ended ? one : null; };
 
-/** Goes on with a session in a terminal of this window. `account`: with this other account. */
-async function bringHere({ key }, account = null) {
+/** Goes on with a session in a terminal of this window. `account`: with this other account. `first`: with this message,
+ *  which the app types once the agent waits. */
+async function bringHere({ key }, account = null, first = null) {
   let s = find(key);
   if (!s || moving.has(key)) return;
   // Whoever clicks once more wants to see that one, and no second one.
@@ -169,12 +170,15 @@ async function bringHere({ key }, account = null) {
   if (isHere()) return openSide(s);
   const other = account !== null && { title: t("confirm.accountH", nameOf(s), account || t("accounts.usual")), text: t(s.past ? "confirm.accountPast" : "confirm.account"), yes: t("goOn"), calm: true };
   // A background session has no window of its own, and one from before has ended already.
-  const here = !s.job && !s.past && { title: t("confirm.hereH", nameOf(s)), text: t("confirm.here"), yes: t("continueHere") };
+  const words = first === null ? [t("confirm.hereH", nameOf(s)), t("confirm.here"), t("continueHere")] : [t("confirm.sendH", nameOf(s)), t("confirm.send"), t("confirm.sendYes")];
+  const here = !s.job && !s.past && { title: words[0], text: words[1], yes: words[2] };
   if ((other || here) && !(await confirmed(other || here))) return;
   const now = find(key);
   if (!now) return fail(s, "gone");
   s = now;
   if (isHere()) return openSide(s);
+  // It has begun to ask something since. The line under the box says that, and the message is still in the box.
+  if (first !== null && lampOf(s) === "waiting") return;
   moving.add(key);
   trouble = null;
   const about = { tool: s.tool, account: account ?? s.account, folder: s.cwd, name: s.name };
@@ -183,9 +187,11 @@ async function bringHere({ key }, account = null) {
   // It can take seconds. Someone who looks at something else by then stays there.
   const waiting = () => side.current.starting === about;
   try {
-    const id = await openHere({ continue: { key, account, shown: s.account ?? "" } }, about);
+    const id = await openHere({ continue: { key, account, shown: s.account ?? "", ...(first !== null && { first }) } }, about);
     brought.set(key, { id, account: about.account });
-    if (waiting()) side.open(s, id);
+    cameHere(key, id, first);
+    // Who has sent a message goes on in its box. On the line in the terminal the app is about to type.
+    if (waiting()) side.open(s, id, first === null ? true : null);
   } catch (error) {
     // What is here was too old. The right account comes with the words that ask for another click.
     if (error === "otherAccount") await readPast();
@@ -896,8 +902,7 @@ function render() {
     const [has, card] = [document.activeElement, cardOf];
     moved(settleFull, renderFull(warns ? null : open));
     if (card !== null && card === side.current.key && has?.closest("#side-full") && !has.offsetWidth) leaveButton();
-    return cardOf !== null;
-  });
+  }, (s, text) => bringHere(s, null, text));
   $("say-text").title = withKeys($("say-text").getAttribute("aria-label"), "say");
   renderNew();
   if (state) drawEditor({ state, tools: state.tools, t, accountsOf: toOpen, accountWords, chosenName, foldersBefore, inFull, scheduleReason, scheduleFailed, keepSchedule });

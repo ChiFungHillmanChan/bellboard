@@ -498,7 +498,7 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 .grow { display: grid; }
 .grow > *, .grow::after { grid-area: 1 / 1; }
 .grow::after { content: attr(data-text) " "; visibility: hidden; box-sizing: border-box; max-height: 126px; overflow: hidden; padding: 8px 12px; border: 1px solid transparent; font: 13px/18px var(--ui); white-space: pre-wrap; overflow-wrap: break-word; }
-.say textarea:disabled::placeholder { color: var(--second); } /* it can say why nobody can type there */
+.say textarea:disabled::placeholder { color: var(--second); } /* whose box it is can be read like all other small words */
 .say .btn { min-height: 36px; } /* as high as one row */
 /* What is attached to the next message: small cards in one row above the box. More than fit move sideways, so that they
    take one row from the terminal, however many they are. */

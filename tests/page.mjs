@@ -815,10 +815,10 @@ try {
     await until(async () => assert.match(await run(`return $$("#talk")[0].textContent`), /of codex:desktop-A/));
     assert.ok((await rows())[0].includes("Codex app"), "also beside the open one, where a row has less room");
     assert.equal(await run(`return $$("#side-tool")[0].textContent`), "Codex app");
-    const side = () => run(`return [...["side-stop", "side-here", "side-show", "side-phone"].map((id) => $$("#" + id)[0].checkVisibility()), $$("#say-text")[0].disabled, $$("#say-note")[0].textContent]`);
-    assert.deepEqual(await side(), [false, false, false, false, true, "This conversation is in the Codex app. It can only be read here: answer or stop it in the Codex app."]);
+    const side = () => run(`return [...["side-stop", "side-here", "side-show", "side-phone"].map((id) => $$("#" + id)[0].checkVisibility()), $$("#say-text, #say-send").filter((n) => n.checkVisibility()).length, $$("#say-note")[0].textContent]`);
+    assert.deepEqual(await side(), [false, false, false, false, 0, "This conversation is in the Codex app. It can only be read here: answer or stop it in the Codex app."]);
     await run(`$$(".row .name")[1].click(); await wait(50)`);
-    assert.deepEqual((await side()).slice(0, 3), [true, true, true], "one in a terminal is as before");
+    assert.deepEqual([(await side()).slice(0, 3), (await side())[4]], [[true, true, true], 2], "one in a terminal is as before");
   });
 
   await scene("the user adds an agent of their own, and takes it away again", async () => {
@@ -4566,18 +4566,18 @@ try {
     assert.equal(await said(), "It is asking a question. Answer it first.");
     await run(`board()`);
     assert.equal(await said(), null);
-    // One in an outside window cannot be typed to. The card lies on the reason, so the box itself says it, whole also in the
-    // smallest window.
+    // One in an outside window can be typed to as well. The card lies on what the note says of that, and the question before
+    // it is moved says it again.
     const box = () => run(`const box = $$("#say-text")[0]; return [$$("#side-full")[0].checkVisibility(), box.disabled, box.placeholder, box.getAttribute("aria-label")]`);
-    const [reason, name] = ["Move it here to type to it", "Message to O"];
+    const name = "Message to O";
     await run(`push({ id: "O", key: "claude:O" }); $$(".row .name")[0].click()`);
-    await shows(box, [true, true, reason, name]);
+    await shows(box, [true, false, name, name]);
     assert.equal(await said(), null, "the time of the reset keeps its place in the card");
-    await resize(560, 420);
-    assert.equal(await run(`const box = $$("#say-text")[0]; return box.scrollHeight <= box.clientHeight`), true);
+    await run(`push({ id: "O", key: "claude:O", ...asks("t9", "Bash", "ls") })`);
+    await shows(said, "It is asking a question. Answer it first.");
     await run(`isFree(0); push({ id: "O", key: "claude:O" })`);
-    await shows(box, [false, true, name, name], "without the card it stands under the box, as ever");
-    assert.equal(await run(`return $$("#say-note")[0].textContent`), reason);
+    await shows(box, [false, false, name, name]);
+    assert.match(await run(`return $$("#say-note")[0].textContent`), /^It runs in another terminal/, "without the card it stands under the box, as ever");
     await send("Emulation.clearDeviceMetricsOverride");
   });
 
@@ -5454,6 +5454,7 @@ try {
   const said = async () => (await called("say")).map((c) => [c.key, c.text]);
   const hint = "Enter sends, Shift+Enter makes a new line. Paste or drop a file to attach it.";
   const ask = "It is asking a question. Answer it first.";
+  const away = "It runs in another terminal. Send asks you first, and then moves it here with your message.";
   const unsent = "It is typed in the terminal but was not sent: Bellboard was not sure that Enter would send exactly this. Look there, and press Enter if it is right.";
   /** Agents A, B and so on, each in a terminal of the app, and the first one on the screen. */
   const inTerminals = async (...ids) => {
@@ -5510,16 +5511,17 @@ try {
   });
 
   await scene("the box says why nobody can type in it", async () => {
-    await run(`paths.gemini = "/h/bin/gemini"; openedByApp(1); push({ id: "O" }, { id: "G", tool: "gemini" }, { id: "S", status: "blocked", pid: null, job: "s" }, { id: "A", terminal: 1 })`);
+    await run(`paths.gemini = "/h/bin/gemini"; openedByApp(1); push({ id: "O", terminal: 1, ...asks("t", "Bash", "ls") }, { id: "G", tool: "gemini" }, { id: "S", status: "blocked", pid: null, job: "s" })`);
     await choose(0);
-    assert.deepEqual([await sayBox(), await run(`return [$$("#side-here")[0].checkVisibility(), $$("#say-send")[0].disabled]`)], [["", false, "Move it here to type to it"], [true, true]]);
+    assert.deepEqual([await sayBox(), await run(`return $$("#say-send")[0].disabled`)], [["", false, ask], true]);
     assert.deepEqual(await run(`const box = $$("#say-text")[0], grey = document.body.appendChild(document.createElement("p")); grey.className = "small";
       const same = getComputedStyle(box, "::placeholder").color === getComputedStyle(grey).color; grey.remove(); return [getComputedStyle(box).opacity, same]`), ["1", true], "what stands in the closed box can be read like all other small words");
     for (const other of [1, 2]) {
       await choose(other);
       assert.equal(await sayBox(), null, "it cannot be moved here");
     }
-    await choose(3);
+    await run(`push({ id: "A", terminal: 1 })`);
+    await choose(0);
     await terminalHasKeys();
     await run(`$$("#say-text")[0].focus()`);
     await press("half");
@@ -5533,6 +5535,110 @@ try {
     assert.deepEqual(await sayBox(), ["half!", true, hint], "the user goes on where the question came");
     await run(`on["terminal-ended"]({ payload: 1 }); push()`);
     assert.equal(await sayBox(), null, "nobody is there any more");
+  });
+
+  /** What the app was asked to open. */
+  const opened = async () => (await called("open_here")).map(({ what }) => what);
+  /** What the page says went wrong with the agent on the screen. */
+  const sideError = () => run(`return $$("#side-error")[0].textContent`);
+
+  await scene("a message to an agent in another terminal is typed like any other, and Send asks before it moves the agent here with it", async () => {
+    await run(`push({ id: "O", status: "busy" }, { id: "P" })`);
+    await choose(0);
+    assert.deepEqual([await sayBox(), await run(`return [$$("#say-send")[0].disabled, $$("#say-text")[0].placeholder]`)], [["", true, away], [true, "Message to O"]]);
+    await click("#say-text");
+    await press("go on");
+    assert.deepEqual([await sayBox(), await run(`return $$("#say-send")[0].disabled`)], [["go on", true, away], false]);
+    await choose(1);
+    assert.deepEqual(await sayBox(), ["", true, away], "each has its own draft");
+    await choose(0);
+    assert.equal((await sayBox())[0], "go on");
+    await click("#say-text");
+    await enter();
+    assert.deepEqual(await question("Move “O” here and send?"), ["It is ended in its own window first, and the same conversation goes on here with your message. A step in progress is cut off.", "Move and send"]);
+    await decide(false);
+    assert.deepEqual([await sayBox(), await opened(), await run(`return document.activeElement.id`)], [["go on", true, away], [], "say-text"], "after Cancel everything is as it was");
+    // With the button this time.
+    await run(`replies.open_here = () => new Promise((done) => { window.finish = () => done(++made); })`);
+    await click("#say-send");
+    await question("Move “O” here and send?");
+    await decide(true);
+    await shows(opened, [{ continue: { key: "claude:O", account: null, shown: "", first: "go on" } }]);
+    assert.deepEqual(await sayBox(), ["go on", false, "Reading…"], "it stays in sight until the agent is here");
+    await run(`finish()`);
+    await shows(sayBox, ["", false, "Reading…"], "the app has it now");
+    await run(`push({ id: "O", terminal: 1 }, { id: "P" })`);
+    await shows(sayBox, ["", true, hint]);
+    await shows(() => run(`return document.activeElement.id`), "say-text", "the user goes on in the box, and not on the line where the app types");
+    assert.deepEqual(await said(), [], "the app sends it itself, once the agent waits");
+    await strike("ArrowUp", 38);
+    assert.equal((await sayBox())[0], "go on", "like the last message of every other");
+    // It could not be typed after all.
+    await run(`const box = $$("#say-text")[0]; box.value = ""; box.dispatchEvent(new Event("input", { bubbles: true })); on["first-unsent"]({ payload: { key: "claude:O", id: 1, why: "asking", text: "go on" } })`);
+    await shows(async () => (await sayBox())[0], "go on", "it is not lost");
+  });
+
+  await scene("a message stays in the box when its agent cannot come here, and can be copied when that has ended", async () => {
+    await run(`push({ id: "O" })`);
+    await choose(0);
+    await click("#say-text");
+    await press("go on");
+    const sends = async () => { await click("#say-text"); await enter(); await question("Move “O” here and send?"); };
+    for (const [why, words] of [["stillRunning", /still running/], ["tooLong", /at most 20,000 characters/], ["failed", /did not work/]]) {
+      await run(`replies.open_here = () => Promise.reject("${why}")`);
+      await sends();
+      await decide(true);
+      await until(async () => assert.match(await sideError(), words));
+      assert.deepEqual(await sayBox(), ["go on", true, away], why);
+    }
+    // It begins to ask something while the user reads the question: that is theirs to answer first.
+    await run(`calls.length = 0`);
+    await sends();
+    await run(`push({ id: "O", ...asks("t", "Bash", "ls") })`);
+    await decide(true);
+    assert.deepEqual([await opened(), await sayBox()], [[], ["go on", true, ask]]);
+    // It ends meanwhile.
+    await run(`push({ id: "O" })`);
+    await sends();
+    await run(`push()`);
+    await decide(true);
+    assert.deepEqual([await opened(), await sayBox()], [[], null]);
+    assert.deepEqual(await run(`return [$$("#unsent")[0].checkVisibility(), $$("#unsent-text")[0].value]`), [true, "go on"]);
+  });
+
+  await scene("while an agent in another terminal asks something, a message to it can be typed and not sent", async () => {
+    await run(`push({ id: "O", ...asks("t", "Bash", "ls") })`);
+    await choose(0);
+    await click("#say-text");
+    await press("half");
+    await enter();
+    assert.deepEqual([await sayBox(), await run(`return [$$("#say-send")[0].disabled, $$("dialog[open]").length]`), await opened()], [["half", true, ask], [true, 0], []]);
+    await run(`push({ id: "O" })`);
+    assert.deepEqual([await sayBox(), await run(`return $$("#say-send")[0].disabled`)], [["half", true, away], false]);
+  });
+
+  await scene("what was typed to an agent in another terminal comes along when it is moved here without that", async () => {
+    await run(`push({ id: "O" })`);
+    await choose(0);
+    await click("#say-text");
+    await press("half");
+    await click("#side-here");
+    await question("Move “O” here?");
+    await decide(true);
+    await shows(opened, [{ continue: { key: "claude:O", account: null, shown: "" } }], "nobody has sent it");
+    await run(`push({ id: "O", terminal: 1 })`);
+    await shows(sayBox, ["half", true, hint]);
+  });
+
+  await scene("an agent in the background gets a message without a question, as nothing ends for it", async () => {
+    await run(`push({ id: "J", job: "j", kind: "background", status: "busy" })`);
+    await choose(0);
+    assert.deepEqual(await sayBox(), ["", true, "It runs in the background. Send opens it here with your message."]);
+    await click("#say-text");
+    await press("go on");
+    await enter();
+    await shows(opened, [{ continue: { key: "claude:J", account: null, shown: "", first: "go on" } }]);
+    assert.equal(await run(`return $$("dialog[open]").length`), 0);
   });
 
   await scene("a message that was not sent is in the terminal or in the box, and the box says which", async () => {
@@ -6176,12 +6282,40 @@ try {
     assert.equal((await marked())[0], false);
     await run(`drop("/w/shop/c.txt"); await wait(100); $$("#look")[0].close()`);
     assert.deepEqual([await called("attached"), (await cards()).length], [[], 2]);
-    // An agent that runs somewhere else has no box to type in, so nothing is attached for it.
-    await run(`push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }, { id: "O" }); await wait(50); calls.length = 0`);
+    // A conversation of the Codex app has no box to type in, so nothing is attached for it.
+    await run(`push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }, { id: "O", tool: "codex", key: "codex:desktop-O", kind: "desktop", pid: null }); await wait(50); calls.length = 0`);
     await choose(2);
-    await shows(async () => (await sayBox())?.[1], false);
+    await shows(() => run(`return $$("#say-text")[0].checkVisibility()`), false);
     await run(`on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/c.txt"], position: { x: 1, y: 1 } } }); drop("/w/shop/c.txt"); await wait(100)`);
     assert.deepEqual([(await marked())[0], await called("attached"), await cards()], [false, [], null]);
+  });
+
+  await scene("files are pasted and dropped for an agent in another terminal too, and go with the message that moves it here", async () => {
+    await run(`${attaching} push({ id: "O" })`);
+    await choose(0);
+    await click("#say-text");
+    await run(`paste("", new File([png], "", { type: "image/png" }))`);
+    await shows(cards, [["1-pasted.png", "picture", true]]);
+    await run(`on["tauri://drag-enter"]({ payload: { paths: ["/w/shop/b.txt"], position: { x: 10, y: 10 } } })`);
+    assert.equal(await run(`return $$("#say")[0].classList.contains("drop")`), true);
+    await run(`drop("/w/shop/b.txt")`);
+    const both = [["1-pasted.png", "picture", true], ["b.txt", "file", true]];
+    await shows(cards, both);
+    await press("look");
+    await enter();
+    await question("Move “O” here and send?");
+    await decide(false);
+    assert.deepEqual([await cards(), (await sayBox())[0]], [both, "look"]);
+    await run(`replies.open_here = () => new Promise((done) => { window.finish = () => done(++made); })`);
+    await enter();
+    await question("Move “O” here and send?");
+    await decide(true);
+    await shows(opened, [{ continue: { key: "claude:O", account: null, shown: "", first: "look [attached: /data/pasted/1-pasted.png, /w/shop/b.txt]" } }]);
+    assert.deepEqual((await cards()).map(([, , free]) => free), [false, false], "they are on their way");
+    await run(`drop("/w/shop/late.txt"); await wait(100); finish()`);
+    await shows(cards, [["late.txt", "file", true]], "what came after the message waits for the next one");
+    await run(`push({ id: "O", terminal: 1 })`);
+    await shows(async () => (await sayBox()).slice(0, 2), ["", true]);
   });
 
   await scene("a file that is dropped on a plain terminal, or pasted into any terminal, is typed there as where it is, and nobody presses Enter", async () => {
@@ -6346,6 +6480,14 @@ try {
       await run(`settings.lang = "${lang}"; push({ id: "A", terminal: 1 })`);
       await shows(() => run(`await framed(); const note = $$("#say-note")[0]; note.style.letterSpacing = "0.4px"; const cut = note.scrollHeight > note.clientHeight; note.style.letterSpacing = "";
         return [cut, note.textContent === (await import("/i18n.js")).TEXT.${lang}.say.hint]`), [false, true], `${width}, ${lang}`);
+      for (const [word, more] of [["away", ""], ["behind", `, job: "j", kind: "background"`]]) {
+        await run(`push({ id: "O"${more} })`);
+        await choose(0);
+        await shows(() => run(`await framed(); const note = $$("#say-note")[0]; note.style.letterSpacing = "0.4px"; const cut = note.scrollHeight > note.clientHeight; note.style.letterSpacing = "";
+          return [cut, note.textContent === (await import("/i18n.js")).TEXT.${lang}.say.${word}]`), [false, true], `${word}, ${width}, ${lang}`);
+      }
+      await run(`push({ id: "A", terminal: 1 })`);
+      await choose(0);
     }
     await resize(1280);
   });
