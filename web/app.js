@@ -98,7 +98,7 @@ $("clear").addEventListener("click", () => {
 let trouble = null; // { key, text }: shown in the open view, or at the top; "settings" above Settings, and only there. `boxed`: it is said below `terminal` too. `byMenu`: it is about the icon's menu. `seen`: it has stood in the open view
 let past = null; // conversations from before, once they have been asked for
 const find = (key) => sessions().find((s) => s.key === key) ?? past?.find((s) => s.key === key);
-/** What can be done with a tool: "full", "phone" or "accounts" (`ToolInfo` in core/src/types.rs). */
+/** What can be done with a tool: "full", "phone", "remote" or "accounts" (`ToolInfo` in core/src/types.rs). */
 const can = (id, what) => Boolean(state?.tools.find((tool) => tool.id === id)?.[what]);
 /** Something did not work with this one. Whoever looks at another one by now is told which it was. */
 function fail(s, error) {
@@ -227,9 +227,15 @@ $("side-phone").addEventListener("click", once(async () => {
   if (!s || !(await confirmed({ title: t("confirm.phoneH", nameOf(s)), text: t(`confirm.phone.${s.tool}`), yes: t("confirm.phoneYes"), calm: true }))) return;
   trouble = null;
   const step = (name) => invoke("to_phone", { key: s.key, step: name });
-  const alone = () => typedAlone(s.terminal, "/remote-control");
+  const command = state.tools.find((tool) => tool.id === s.tool)?.remote;
+  const alone = () => typedAlone(s.terminal, command);
   try {
     await step("type");
+    // Whether it asks something only the user can see, so only they press Enter.
+    if (!can(s.tool, "full")) {
+      if (side.current.terminal === s.terminal) showTerminal(s.terminal);
+      return;
+    }
     // Enter only when the command stands alone: something half typed must not be sent with it. One look
     // for all of it, as the user may have gone to another terminal by now.
     const sure = await look(s.terminal, async () => {
@@ -884,7 +890,7 @@ function render() {
   renderTabs();
   renderSubs(open);
   renderSideAccount(viewed);
-  $("side-phone").hidden = !open?.terminal || side.isPlain() || !can(open.tool, "phone") || lampOf(open) !== "idle";
+  $("side-phone").hidden = !open?.terminal || side.isPlain() || !can(open.tool, "remote") || !(lampOf(open) === "idle" || (!can(open.tool, "full") && lampOf(open) === "open"));
   put($("side-error"), trouble && trouble.key === side.current.key ? trouble.text : "");
   drawCompose(viewed, viewed ? nameOf(viewed) : $("side-name").textContent, t, reason, (warns) => {
     const [has, card] = [document.activeElement, cardOf];
@@ -1248,7 +1254,7 @@ function renderNew() {
   const outside = $("outside").checked;
   $("phone").disabled = outside;
   $("phone").checked = phone && !outside; // there it starts without that
-  const about = can(chosen, "phone") ? (outside ? "phoneHere" : phone ? `confirm.phone.${chosen}` : "") : chosen === "codex" ? "phoneCodex" : "";
+  const about = can(chosen, "phone") ? (outside ? "phoneHere" : phone ? `confirm.phone.${chosen}` : "") : { codex: "phoneCodex", copilot: outside ? "phoneHere" : "phoneCopilot" }[chosen] ?? "";
   put($("phone-hint"), about && t(about));
   put($("absent"), noTools() ? t("noTools") : ""); // which tools there are is in Settings, under Agents
   put($("new-start"), t("start", toolName(chosen))); // in a low window the tool itself can be out of sight

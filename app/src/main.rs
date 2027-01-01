@@ -24,7 +24,7 @@ use bellboard_core::status_line;
 use bellboard_core::subagents::record_of;
 use bellboard_core::talk::{read_sub_talk, read_talk, Turn};
 use bellboard_core::own::Owns;
-use bellboard_core::tools::{all, by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, HAS_PHONE, SHELL};
+use bellboard_core::tools::{all, by_id, remote, Programs, ANTIGRAVITY, CLAUDE, CODEX, HAS_PHONE, IS_READ, SHELL};
 use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo, DESKTOP};
 use bellboard_core::usage::Usage;
 use serde::{Deserialize, Serialize};
@@ -1132,29 +1132,33 @@ enum Step {
 
 /// Types the tool's own command for its phone app. Only when it waits for the user to type: in
 /// the middle of a question it would be an answer.
+///
+/// Of a tool that this app does not read nobody knows that. The command is typed there only because the user has looked and
+/// said so, and only they press Enter.
 #[tauri::command(async)]
 fn to_phone(hub: State<Hub>, key: &str, step: Step) -> Result<(), &'static str> {
-    const COMMAND: &str = "/remote-control";
-    let find = || hub.session(key).filter(|s| HAS_PHONE.contains(&s.tool)).ok_or("gone");
-    let id = find()?.terminal.ok_or("gone")?;
+    let find = || hub.session(key).and_then(|s| Some((remote(s.tool)?, s))).ok_or("gone");
+    let (command, s) = find()?;
+    let (id, is_read) = (s.terminal.ok_or("gone")?, IS_READ.contains(&s.tool));
     let saying = hub.saying(id)?;
     let mut stands = lock(&saying);
     // The board can be some seconds old; what the program reports itself is not.
-    let (s, says) = (find()?, hub.with_terminal(id, |open| lock(&open.terminal.listening).says())?);
-    let busy = s.lamp() != Lamp::Idle || says.is_some_and(|says| !matches!(says.state, Said::Idle | Said::Done)) || hub.with_terminal(id, hub.asks(id))?;
+    let ((_, s), says) = (find()?, hub.with_terminal(id, |open| lock(&open.terminal.listening).says())?);
+    let busy = !(s.lamp() == Lamp::Idle || (!is_read && s.lamp() == Lamp::Open)) || says.is_some_and(|says| !matches!(says.state, Said::Idle | Said::Done)) || hub.with_terminal(id, hub.asks(id))?;
     // The page took too long: a message may have been typed behind it since.
     let late = stands.is_none_or(|since| since.elapsed() >= PHONE_DECIDES);
     match step {
         Step::Enter | Step::Type if busy => return Err("notIdle"),
+        Step::Enter | Step::Undo if !is_read => return Err("notAlone"),
         Step::Enter | Step::Undo if late => return Err("notAlone"),
-        Step::Type => terminal_type(hub, id, COMMAND),
-        Step::Undo => terminal_type(hub, id, &"\x7f".repeat(COMMAND.len())),
+        Step::Type => terminal_type(hub, id, command),
+        Step::Undo => terminal_type(hub, id, &"\x7f".repeat(command.len())),
         Step::Enter => {
             terminal_type(hub.clone(), id, "\r");
-            until_taken(&hub, id, COMMAND);
+            until_taken(&hub, id, command);
         }
     }
-    *stands = matches!(step, Step::Type).then(Instant::now);
+    *stands = (is_read && matches!(step, Step::Type)).then(Instant::now);
     Ok(())
 }
 
