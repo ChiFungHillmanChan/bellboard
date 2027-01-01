@@ -3743,10 +3743,11 @@ try {
     await run(`${limits} madeAccounts[0].signedIn = false; madeAccounts[0].limits = []; isFull(1, at(0, 23, 59), null); Object.assign(madeAccounts[2], { plan: "plus", limits: [{ ...limit(10080, 14), resetsAt: at(1, 9) }, { ...limit(300, 62), resetsAt: at(-1, 9) }] }); push(); ${inAccounts}`);
     const seen = () => run(`return $$(".account").map((n) => [n.querySelector("b").textContent, n.querySelector(".tag").textContent, ...[...n.querySelectorAll(".account-limits .resets, :scope > .small")].filter((p) => p.checkVisibility()).map((p) => p.textContent.replace(/as of .+/, "as of then"))])`);
     await shows(seen, [
-      ["usual account", "max", "Not signed in. Open an agent with it, and the tool asks you to sign in."],
+      ["usual account", "max", "Not signed in."],
       ["work", "max", "<b>me@example.com</b>", "resets 23:59", "At its limit until 23:59.", "as of then"],
       ["usual account", "plus", "resets tomorrow 09:00", "", "as of then"],
     ], "a reset that is over is not one to come");
+    assert.deepEqual(await run(`return $$(".account").map((n) => [...n.querySelectorAll("button")].some((b) => b.checkVisibility() && b.textContent === "Sign in"))`), [true, false, false], "who is not signed in can do so there");
     // A Claude Code that is too old is never asked who is signed in. What its agents say of the limits is there all the same.
     await run(`Object.assign(madeAccounts[0], { signedIn: undefined, plan: "", tooOld: true }); isFull(1, null, null); push()`);
     const old = "Not asked who is signed in: that needs Claude Code 2.1.317 or newer.";
