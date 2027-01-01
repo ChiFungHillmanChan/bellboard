@@ -37,7 +37,7 @@ A schedule means that an agent works while nobody looks. What it may do without 
 ## What it types
 
 - **Your messages.** Bellboard types a message on the tool's own input line. It presses Enter only when two looks in a row show your text alone there, or the note that a tool puts in the place of a long text. It types nothing while the tool asks something, as far as Bellboard knows at that moment.
-- **First messages** of new agents, which it types by itself, follow the same rule. If Enter cannot follow, Bellboard takes its own text back and types it once more, at most three times in all, and never takes anything back once you have pressed a key in that terminal. After that the text waits for you, and the window and the log say why.
+- **First messages** of new agents, and the message that you move an agent here with, which it types by itself, follow the same rule. If Enter cannot follow, Bellboard takes its own text back and types it once more, at most three times in all, and never takes anything back once you have pressed a key in that terminal. After that the text waits for you, and the window and the log say why.
 - **Answers** that you click, and `/remote-control` when you ask for the phone. For GitHub Copilot that is `/remote on`, and Bellboard does not press Enter: it cannot see what Copilot shows at that moment, so look at its terminal first.
 - In a plain terminal, the one with your own shell, it types nothing of this.
 - What Bellboard knows of a terminal can be some seconds old while a program writes faster than the window can draw. If a menu has opened in that time, a message can reach the menu, and a digit in it can choose something there. Enter is still pressed only when your text was seen on the input line.

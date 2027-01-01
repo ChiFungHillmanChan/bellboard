@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.7
+
+- Write to an agent that runs in another terminal. Before, its message box looked open, and nobody could click it, type in it, or paste or drop a file there. Now all of that works, and each agent keeps its own draft. Send asks you first: then the agent is ended in its own window, the same conversation goes on in Bellboard, and your message is sent there once the agent is ready for it. A step in progress is cut off, as with "Move here". After Cancel, or when the agent cannot be moved, your words and files are still in the box. A message that is too long is refused before anything is ended.
+- While such an agent asks something, you can write the next message, and send it once the question is answered.
+- An agent of Claude Code in the background gets your message as it is opened here, without a question, as nothing ends for it. It need not be idle for that.
+- What you had typed to an agent comes along when you move it here with the button. If the agent ends before that, the words stay where you can copy them.
+- A conversation of the Codex app has no message box any more, only the words that say why: you answer it in that app.
+
 ## 0.4.6
 
 - On a Mac, the conversations that OpenAI's desktop app has open are on the board, with the label Codex app: while they work, and for an hour after their last word. You can read them here. You answer and stop them in that app. What the board says about them can be ten seconds old: that keeps Bellboard cheap to have open. On Windows nothing says which ones are open, so they are not shown there.
