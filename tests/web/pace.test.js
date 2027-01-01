@@ -37,8 +37,31 @@ test("too early, or with too little used, nobody can say how it runs", () => {
 });
 
 test("the pace is that of the reading, and the time that has passed is that of now", () => {
-  // Read at 11:00 with half used, looked at at 13:00: the mark has moved on, and the pace is still what was read.
-  assert.deepEqual(paceOf(limit(50), at(11), at(13)), { gone: 0.6, fullAt: at(12), lasts: false, reached: false });
+  // Read at 12:00 with half used, looked at at 13:00: the mark has moved on, and the pace is still what was read.
+  assert.deepEqual(paceOf(limit(50), at(12), at(13)), { gone: 0.6, fullAt: at(14), lasts: false, reached: false });
+  assert.deepEqual(paceOf(limit(20), at(12), at(13)), { gone: 0.6, fullAt: null, lasts: true, reached: false });
+});
+
+test("a reading says how the limit runs only while more of the time that has passed lies before it than after it", () => {
+  const unsaid = { fullAt: null, lasts: false, reached: false };
+  // Read after one hour, looked at two hours later: what happened in two of the three hours, nobody knows.
+  assert.deepEqual(paceOf(limit(30), at(11), at(13)), { gone: 0.6, ...unsaid });
+  assert.deepEqual(paceOf(limit(10), at(11), at(13)), { gone: 0.6, ...unsaid }, "nor that it lasts");
+  assert.deepEqual(paceOf(limit(30), at(11), at(12)), { gone: 0.4, ...unsaid }, "as much after it as before it is too much already");
+  assert.equal(paceOf(limit(30), at(11), at(11.9)).fullAt, at(10) + (HOUR * 100) / 30, "a little less is enough");
+  // A week that was read on its first day says nothing on its fourth. This stood in the real window.
+  const week = { percent: 12, minutes: 10080, resetsAt: at(15 + 24 * 4) / 1000 };
+  assert.deepEqual(paceOf(week, at(15 - 24 * 3 + 18), at(15 + 5)), { gone: (24 * 3 + 5) / (24 * 7), ...unsaid });
+  // What is reached stays reached until the limit starts again, however old the reading is.
+  assert.equal(paceOf(limit(100), at(11), at(14)).reached, true);
+});
+
+test("a time that has come already is no time at which the limit will be reached", () => {
+  // Four fifths after two hours: all of it after two and a half. Looked at later, that time has passed, and the
+  // reading does not say that the limit is reached.
+  assert.equal(paceOf(limit(80), at(12), at(12.25)).fullAt, at(12.5));
+  assert.deepEqual(paceOf(limit(80), at(12), at(12.5)), { gone: 0.5, fullAt: null, lasts: false, reached: false });
+  assert.deepEqual(paceOf(limit(80), at(12), at(13)), { gone: 0.6, fullAt: null, lasts: false, reached: false });
 });
 
 test("where the limit's time is not known, nothing is said", () => {

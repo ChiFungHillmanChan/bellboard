@@ -875,6 +875,16 @@ try {
     // It follows the board while it is open.
     await run(`madeAccounts[0].limits[0].percent = 55; push()`);
     await shows(async () => (await use())[0][3][0].slice(1, 3), ["55%", "55%"]);
+    // What was read three days ago says what was used then, and nothing about how a limit runs now: of the four days
+    // of the week that have passed, three came after it, and the five hours had not begun. A fifth of the week in
+    // its first day would be all of it in five, if anybody knew that it went on like that.
+    await run(`madeAccounts[0].at = Date.now() - 3 * 86400000; madeAccounts[0].limits[1].percent = 20; push()`);
+    await shows(async () => (await use())[0].slice(3), [[
+      ["5-hour limit", "55%", "55%", null, "fine", "Resets …, in 1 h 30 min.", null, false],
+      ["7-day limit", "20%", "20%", 57, "fine", "Resets …, in 3 d. 57% of its time has passed.", null, false],
+    ], ["as of 3 d ago"]]);
+    await run(`madeAccounts[0].at = Date.now(); madeAccounts[0].limits[1].percent = 91; push()`);
+    await shows(async () => (await use())[0][3][1][6], "At this pace it is used up by …, before it resets.");
     // Asked again from here, and then nobody is asked twice at once.
     await run(`replies.ask_accounts = () => new Promise((done) => { window.answered = done; }); calls.length = 0`);
     await click("#use-again");
