@@ -1015,6 +1015,10 @@ try {
       ["work", true, "<b>me@example.com</b>", [], ""],
       ["cswap-1", false, "me_work.example", ["2% used", "77% used"], "Kept by cswap and opened with cswap run. Its use is asked for only while it is open."],
     ]);
+    // Only cswap renews the sign-in of its account: two programs that do so can sign each other out.
+    await run(`madeAccounts.forEach((a) => { if (a.tool === "claude" && a.name) a.signedIn = false; }); push({ id: "A", account: "cswap-1" })`);
+    await shows(() => run(`return [...$$("#settings-body .rows")[0].children].map((n) => [n.querySelector("b").textContent, ...[...n.querySelectorAll("button")].filter((b) => b.checkVisibility()).map((b) => b.textContent)])`),
+      [["usual account"], ["work", "Sign in"], ["cswap-1"]]);
     const offered = (what) => run(`return [...$$(what)[0].options].map((o) => o.value)`.replace("what", JSON.stringify(what)));
     await run(`$$("#rule-add")[0].scrollIntoView({ block: "nearest" })`);
     await click("#rule-add");

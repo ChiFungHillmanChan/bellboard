@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 
 /// How often the folder is searched for new records.
 const LIST_MS: i64 = 2_000;
+/// The same while only the desktop app is open. It stays open all day, each search goes through the folders of every day,
+/// and nobody answers such a conversation here: a new one may come some seconds later.
+const DESKTOP_LIST_MS: i64 = 10_000;
 /// The desktop app keeps conversations open for days. One that has nothing to do is on the board for so long after its
 /// last word.
 const DESKTOP_MS: i64 = 3_600_000;
@@ -109,7 +112,8 @@ impl CodexReader {
         }
         self.owners.retain(|pid, _| agents.iter().any(|(p, _)| p.pid == *pid));
         self.owners.extend(known.iter().map(|(pid, name)| (*pid, name.clone())));
-        if self.listed_at.is_none_or(|at| (now - at).abs() >= LIST_MS) {
+        let pause = if agents.is_empty() { DESKTOP_LIST_MS } else { LIST_MS };
+        if self.listed_at.is_none_or(|at| (now - at).abs() >= pause) {
             self.listed_at = Some(now);
             let oldest = agents.iter().map(|(p, _)| p.started_at).chain(servers.iter().map(|p| p.started_at.min(now - DESKTOP_MS))).min().unwrap_or(now) - START_SLACK_MS;
             self.list(oldest);
@@ -531,6 +535,17 @@ mod tests {
         // The app is closed, or the system does not say what it has open.
         assert_eq!(codex.in_app(&[], now() + 2 * DESKTOP_MS).len(), 0);
         assert_eq!(codex.see(&[process(7, 0, "/w/shop")], now() + 3 * DESKTOP_MS)[0].session_id, None, "nor does an agent in a terminal get one of them");
+    }
+
+    #[test]
+    fn for_the_desktop_app_alone_the_records_are_searched_less_often() {
+        let (mut codex, at) = (Codex::new(), now());
+        let run = item(json!({ "type": "CommandExecution", "command": ["/bin/zsh", "-lc", "cargo test"] }));
+        let works = |codex: &mut Codex, id: &str| codex.record(id, 1, "/w/shop", json!({ "source": "vscode", "originator": "Codex Desktop" }), &[event("task_started"), run.clone()]);
+        let one = works(&mut codex, "one");
+        assert_eq!(codex.in_app(&[&one], at).len(), 1);
+        let two = works(&mut codex, "two");
+        assert_eq!([LIST_MS, DESKTOP_LIST_MS].map(|later| codex.in_app(&[&one, &two], at + later).len()), [1, 2]);
     }
 
     #[test]
