@@ -43,18 +43,28 @@ fn pause(seen: bool, worked: bool) -> Duration {
 pub struct Again(Mutex<(u64, u64)>, Condvar);
 
 impl Again {
-    /// Waits until they were asked, or until it takes too long.
-    fn ask(&self) {
+    /// Has them asked soon, and says which wish that was.
+    pub fn want(&self) -> u64 {
         let mut state = lock(&self.0);
         state.0 += 1;
-        let mine = state.0;
         self.1.notify_all();
-        drop(self.1.wait_timeout_while(state, ANSWERS_WITHIN, |(_, done)| *done < mine));
+        state.0
+    }
+
+    /// Waits until they were asked, or until it takes too long.
+    fn ask(&self) {
+        let mine = self.want();
+        drop(self.1.wait_timeout_while(lock(&self.0), ANSWERS_WITHIN, |(_, done)| *done < mine));
     }
 
     /// Until the user wants that, or until it is time to look.
     fn wait(&self) {
         drop(self.1.wait_timeout_while(lock(&self.0), LOOK_AGAIN, |(wanted, done)| wanted == done));
+    }
+
+    /// How often that was wanted, and up to which of these it is done.
+    pub fn now(&self) -> (u64, u64) {
+        *lock(&self.0)
     }
 
     fn done(&self, up_to: u64) {
@@ -398,7 +408,7 @@ pub fn watch<R: Runtime>(app: AppHandle<R>) {
     let hub = app.state::<Hub>();
     let mut asked = Asked::default();
     loop {
-        let (wanted, done) = *lock(&hub.again.0);
+        let (wanted, done) = hub.again.now();
         if lock(&hub.settings).get().usage {
             hub.ask_usage(&mut asked, wanted > done);
         } else {

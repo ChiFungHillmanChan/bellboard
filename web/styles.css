@@ -308,7 +308,7 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 .plan { display: grid; justify-items: end; gap: 10px; }
 .plan .line { align-items: center; }
 .section .wrong, #queue .wrong { color: var(--orange-text); }
-:is(#schedules, #account-rules) > .add { margin: 10px 0 0; }
+:is(#schedules, #account-rules) > .add, .add:has(> #own-add) { margin: 10px 0 0; }
 #schedules > .small:last-child { margin-top: 10px; }
 :is(#idle-list, #queue) .pref .small, #schedules .pref p { word-break: keep-all; } /* also "分鐘" is on one line: Chinese has no spaces to hold together */
 /* What the app did by itself: when, and in words. */
@@ -586,7 +586,7 @@ legend, dialog label[for], .label { font-size: 12.5px; font-weight: 500; color: 
 .tool.focus { outline: 3px solid var(--accent); outline-offset: 2px; }
 input:is([type="text"], [type="time"]) { font: 13px/1.3 var(--code); padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--control); color: var(--text); }
 input[type="text"] { width: 100%; }
-#plan [aria-invalid="true"] { border-color: var(--red-text); }
+:is(#plan, #own) [aria-invalid="true"] { border-color: var(--red-text); }
 #first-row { display: grid; gap: 8px; margin-top: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chips button { font: 12px/1 var(--ui); padding: 6px 10px; border: 0; border-radius: 999px; background: var(--well); color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

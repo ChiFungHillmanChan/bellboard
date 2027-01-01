@@ -214,6 +214,39 @@
   </form>
 </dialog>
 
+<dialog id="own" class="tall" aria-labelledby="own-h">
+  <form id="own-form" novalidate>
+    <div>
+      <h2 id="own-h" data-t="own.h"></h2>
+      <p class="small" data-t="own.about"></p>
+      <div class="field">
+        <label for="own-name" data-t="own.name"></label>
+        <input id="own-name" type="text" maxlength="40" spellcheck="false" autocomplete="off" placeholder="My Agent" aria-describedby="own-name-error">
+        <p class="error" id="own-name-error"></p>
+      </div>
+      <div class="field">
+        <label for="own-program" data-t="own.program"></label>
+        <input id="own-program" type="text" maxlength="60" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="my-agent" aria-describedby="own-program-hint own-program-error">
+        <p class="small" id="own-program-hint" data-t="own.programHint"></p>
+        <p class="error" id="own-program-error"></p>
+      </div>
+      <div class="field">
+        <label for="own-login" data-t="own.login"></label>
+        <input id="own-login" type="text" maxlength="60" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="login" aria-describedby="own-login-hint own-login-error">
+        <p class="small" id="own-login-hint" data-t="own.loginHint"></p>
+        <p class="error" id="own-login-error"></p>
+      </div>
+    </div>
+    <div>
+      <p class="error" id="own-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="btn" id="own-cancel" data-t="cancel"></button>
+        <button type="submit" class="btn go" id="own-save" data-t="own.save"></button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="closing" class="narrow" aria-labelledby="closing-h">
   <form method="dialog">
     <h2 id="closing-h" data-t="closing.h"></h2>

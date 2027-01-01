@@ -5,7 +5,7 @@ use crate::procs::{ancestors, Vitals};
 use crate::project::{find_project_root, project_name};
 use crate::signals::{Listener, Says};
 use crate::status::State;
-use crate::tools::{CLAUDE, SHELL};
+use crate::tools::{by_id, CLAUDE, SHELL};
 use crate::attention::{Attention, Event, SETTLE_MS};
 use crate::usage::Limit;
 use crate::types::{AccountInfo, Beat, Counts, Lamp, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
@@ -48,20 +48,35 @@ pub struct Terminal {
     pub key: Option<String>,
     /// Hears what its program says about itself.
     pub listening: Arc<Mutex<Listener>>,
-    /// The folder of a plain terminal, which was opened for the user's shell and not for an agent.
-    pub plain: Option<PathBuf>,
+    /// What it is for, when that is the user's own business and no agent.
+    pub plain: Option<Plain>,
+    /// The agent that the user has added and opened here, by its id, and its folder.
+    pub own: Option<(String, PathBuf)>,
 }
 
-/// The row of a plain terminal. A shell says nothing about itself, so all that is known is that it is open.
-fn plain_row(terminal: &Terminal, folder: &Path, opened: i64) -> Session {
+/// A plain terminal: the user's own shell, or a tool to which they sign in. This app types nothing there by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plain {
+    pub folder: PathBuf,
+    /// The command that runs there in place of the shell.
+    pub runs: Option<String>,
+}
+
+/// So long after its terminal was opened, an agent that the user has added is on the board also when no process has its
+/// name. Until then the search for processes finds most of them, and one agent is not shown as two, one after the other.
+const NAMELESS_MS: i64 = 7_000;
+
+/// The row of a terminal as such. It says nothing about itself, so all that is known is that it is open.
+fn open_row(tool: &'static str, terminal: &Terminal, folder: &Path, runs: Option<&str>, opened: i64) -> Session {
     let cwd = folder.to_string_lossy().into_owned();
+    let place = || folder.file_name().map_or_else(|| cwd.clone(), |name| name.to_string_lossy().into_owned());
     Session {
-        tool: SHELL,
+        tool,
         account: String::new(),
-        key: format!("{SHELL}:{}", terminal.id),
+        key: format!("{tool}:{}", terminal.id),
         pid: Some(terminal.pid),
         session_id: None,
-        name: folder.file_name().map_or_else(|| cwd.clone(), |name| name.to_string_lossy().into_owned()),
+        name: runs.map_or_else(place, String::from),
         cwd,
         kind: "interactive".into(),
         status: Status::Open,
@@ -169,6 +184,10 @@ impl Monitor {
     }
 
     fn find_terminals(&mut self, now: i64, sessions: &mut [Session], terminals: &[Terminal]) {
+        self.opened.retain(|id, _| terminals.iter().any(|t| t.id == *id));
+        for t in terminals.iter().filter(|t| t.plain.is_some() || t.own.is_some()) {
+            self.opened.entry(t.id).or_insert(now);
+        }
         let place = |t: &Terminal| (t.id, t.pid);
         if !self.terminals.iter().map(place).eq(terminals.iter().map(place)) {
             self.terminals = terminals.to_vec();
@@ -214,13 +233,27 @@ impl Monitor {
     }
 
     /// One terminal is one row: while an agent runs in a plain one, the row of the agent stands for it.
-    fn add_plain(&mut self, now: i64, sessions: &mut Vec<Session>, terminals: &[Terminal]) {
-        self.opened.retain(|id, _| terminals.iter().any(|t| t.id == *id));
+    fn add_plain(&self, now: i64, sessions: &mut Vec<Session>, terminals: &[Terminal]) {
         for t in terminals {
-            let Some(folder) = &t.plain else { continue };
-            let opened = *self.opened.entry(t.id).or_insert(now);
+            let Some(plain) = &t.plain else { continue };
             if sessions.iter().all(|s| s.terminal != Some(t.id)) {
-                sessions.push(plain_row(t, folder, opened));
+                sessions.push(open_row(SHELL, t, &plain.folder, plain.runs.as_deref(), self.opened.get(&t.id).copied().unwrap_or(now)));
+            }
+        }
+    }
+
+    /// Nobody knows how a tool that the user has added is made: its command can start a program with another name. In a
+    /// terminal of this app it is on the board all the same, and its own word counts.
+    fn add_own(&self, now: i64, sessions: &mut Vec<Session>, terminals: &[Terminal]) {
+        for t in terminals {
+            let Some((tool, folder)) = t.own.as_ref().and_then(|(id, folder)| Some((by_id(id)?.id, folder))) else { continue };
+            let opened = self.opened.get(&t.id).copied().unwrap_or(now);
+            if now - opened >= NAMELESS_MS && sessions.iter().all(|s| s.terminal != Some(t.id)) {
+                let mut row = open_row(tool, t, folder, None, opened);
+                if let Some(says) = t.listening.lock().unwrap_or_else(|e| e.into_inner()).says() {
+                    believe(&mut row, &says);
+                }
+                sessions.push(row);
             }
         }
     }
@@ -231,6 +264,7 @@ impl Monitor {
         let mut sessions: Vec<Session> = self.adapters.iter_mut().flat_map(|a| a.list_sessions(now)).collect();
         make_keys_unique(&mut sessions);
         self.find_terminals(now, &mut sessions, terminals);
+        self.add_own(now, &mut sessions, terminals);
         self.news = self.attention.observe(now, &mut sessions);
         // Only now: nobody waits in a plain terminal, and that one was closed is no news either.
         self.add_plain(now, &mut sessions, terminals);
@@ -408,7 +442,7 @@ mod tests {
         job.job = Some("ab12".into());
         let list = vec![s("inner", "/a", "busy", Some(inner), Some(1)), s("outer", "/a", "busy", Some(outer.id()), Some(2)), s("moved", "/a", "idle", Some(1), Some(3)), job];
         let terminals = [(1, outer.id(), "claude:x"), (2, 99_999_998, "claude:moved"), (3, 99_999_999, "claude:job")];
-        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, account: None, key: Some(key.into()), listening: Arc::default(), plain: None });
+        let terminals = terminals.map(|(id, pid, key)| Terminal { id, pid, account: None, key: Some(key.into()), listening: Arc::default(), plain: None, own: None });
         let mut m = Monitor::new(vec![Box::new(Fake(Arc::new(Mutex::new(list)), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
         let seen = m.refresh(1, Settings::default(), &[], vec![], &terminals).unwrap();
         crate::control::end(inner, None, true);
@@ -419,7 +453,35 @@ mod tests {
 
     /// The number, the pid and the folder of a plain terminal, or one that was opened for an agent.
     fn terminal(id: u32, pid: u32, plain: Option<&str>) -> Terminal {
-        Terminal { id, pid, account: None, key: None, listening: Arc::default(), plain: plain.map(PathBuf::from) }
+        Terminal { id, pid, account: None, key: None, listening: Arc::default(), plain: plain.map(|folder| Plain { folder: folder.into(), runs: None }), own: None }
+    }
+
+    #[test]
+    fn a_terminal_in_which_somebody_signs_in_is_named_after_its_command() {
+        let mut m = Monitor::new(vec![], "/h".into(), Path::new("/h/.claude"));
+        let signs_in = Terminal { plain: Some(Plain { folder: "/h".into(), runs: Some("codex login".into()) }), ..terminal(4, 99_999_998, None) };
+        let seen = m.refresh(1_000, Settings::default(), &[], vec![], &[signs_in]).unwrap();
+        let row = &seen.groups[0].sessions[0];
+        assert_eq!((row.tool, row.name.as_str(), row.cwd.as_str(), row.status), (SHELL, "codex login", "/h", Status::Open));
+    }
+
+    /// Its process has another name than its command. The id is one that this app knows, as the list of the tools is one for
+    /// the whole program and other tests look at it.
+    #[test]
+    fn an_added_agent_that_no_process_shows_is_on_the_board_and_believed() {
+        let mut m = Monitor::new(vec![], "/h".into(), Path::new("/h/.claude"));
+        let mine = Terminal { own: Some(("goose".into(), "/w/shop".into())), ..terminal(4, 99_999_998, None) };
+        let mut look = |now, terminals: &[Terminal]| {
+            m.refresh(now, Settings::default(), &[], vec![], terminals);
+            let rows: Vec<_> = m.snapshot.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).map(|s| (s.tool, s.key.clone(), s.status, s.terminal)).collect();
+            (rows, m.news.iter().map(|event| event.kind).collect::<Vec<_>>())
+        };
+        let mine = [mine];
+        assert_eq!(look(1_000, &mine), (vec![], vec![]), "the search for processes comes first");
+        assert_eq!(look(14_000, &mine), (vec![("goose", "goose:4".to_string(), Status::Open, Some(4))], vec![]));
+        mine[0].listening.lock().unwrap().hear(b"\x07", 15_000);
+        assert_eq!(look(16_000, &mine).0[0].2, Status::Waiting);
+        assert!(look(30_000, &mine).0.len() == 1 && look(60_000, &[]).0.is_empty());
     }
 
     #[test]

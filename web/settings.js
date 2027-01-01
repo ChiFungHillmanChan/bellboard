@@ -204,37 +204,6 @@ addSection({
   },
 });
 
-/** Which tools this computer has, and what can be done with each. Of those that it does not have, only the ones that
- *  Bellboard reads in full have a row of their own. The app looks for them by itself now and then, and tells the page
- *  only of what has changed: drawing this looks for nothing. */
-addSection({
-  id: "agents",
-  title: "sections.agents",
-  draw(root, { state, tools, t }) {
-    const [rows, elsewhere] = parts(root, () => [el("div", "rows"), el("p", "small")]);
-    const missing = tools.filter((tool) => !tool.installed);
-    const others = missing.filter((tool) => !tool.full).map((tool) => tool.name);
-    const list = [...tools.filter((tool) => tool.installed), ...missing.filter((tool) => tool.full)];
-    if (others.length) list.push({ id: "others", name: t("agents.others"), others });
-    sync(rows, list, (one) => one.id, ({ others }) => {
-      const node = row({});
-      node.found = [el("span"), el("span", "path")];
-      node.firstChild.append(el("p", "small", ...node.found));
-      if (others) node.querySelector("b").after(node.others = el("p", "small"));
-      return node;
-    }, (node, { name, installed, path, full, others }) => {
-      node.update({ label: name, hint: t(full ? "agents.full" : "agents.basic") });
-      if (others) put(node.others, t("agents.names", ...others));
-      node.classList.toggle("absent", !installed);
-      const [found, place] = node.found;
-      put(found, installed ? `${t("agents.found")} ` : t(others ? "agents.missingOne" : "agents.missing"));
-      put(place, shortPath(path ?? "", state.home));
-      if (place.title !== (path ?? "")) place.title = path ?? "";
-    });
-    put(elsewhere, t("agents.elsewhere"));
-  },
-});
-
 /** The makers' own remote control. What leaves the computer while it is on stands above the switch. */
 addSection({
   id: "phone",
