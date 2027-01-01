@@ -8,6 +8,9 @@ export function lampOf({ status, pid }) {
   return status === "idle" || status === "open" ? status : "unknown";
 }
 
+/** A conversation of the maker's own desktop app (`DESKTOP` in core/src/types.rs). It can be read here, and that is all. */
+export const isInApp = (session) => session?.kind === "desktop";
+
 export function duration(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   if (s < 60) return { unit: "s", a: s };

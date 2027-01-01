@@ -3,12 +3,12 @@
 //! folder and time.
 
 use crate::accounts::{real, Account};
-use crate::others::{link, stamp, status_of, Stamp, START_SLACK_MS};
+use crate::others::{link, row, stamp, status_of, Stamp, START_SLACK_MS};
 use crate::procs::{open_files, AgentProcess};
 use crate::subagents::{QUIET_MS, SHOW_MAX};
 use crate::transcript::{last_entries, one_line, scan_tail, time_ms, Tail};
 use crate::usage::Limit;
-use crate::types::{Doing, Meter, Session, Subagent, SubagentState};
+use crate::types::{Doing, Meter, Session, Status, Subagent, SubagentState, DESKTOP};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -17,6 +17,9 @@ use std::path::{Path, PathBuf};
 
 /// How often the folder is searched for new records.
 const LIST_MS: i64 = 2_000;
+/// The desktop app keeps conversations open for days. One that has nothing to do is on the board for so long after its
+/// last word.
+const DESKTOP_MS: i64 = 3_600_000;
 
 /// The first line of a record. It never changes.
 #[derive(Clone, Debug)]
@@ -30,6 +33,8 @@ struct Head {
     subagent: Option<String>,
     /// Started by a person in a terminal, not by an editor or another program.
     terminal: bool,
+    /// Started in Codex's own desktop app.
+    desktop: bool,
 }
 
 struct Record {
@@ -52,6 +57,8 @@ pub struct CodexReader {
     listed_at: Option<i64>,
     /// Which session each process is on, by its id.
     linked: HashMap<u32, String>,
+    /// The conversations that the desktop app has open now, by their ids.
+    desktop: Vec<String>,
     tails: HashMap<PathBuf, (Stamp, Tail)>,
     meters: HashMap<PathBuf, (Stamp, Option<Meter>)>,
     /// How much of the plan of each account is used, from its newest record that says so.
@@ -68,6 +75,7 @@ impl Default for CodexReader {
             records: vec![],
             listed_at: None,
             linked: HashMap::new(),
+            desktop: vec![],
             tails: HashMap::new(),
             meters: HashMap::new(),
             limits: HashMap::new(),
@@ -92,19 +100,21 @@ impl CodexReader {
     }
 
     /// Fills in what each Codex process is doing. `agents` pairs a process with its row. `known`:
-    /// the accounts of processes that this app has started itself.
-    pub fn describe(&mut self, agents: &mut [(&AgentProcess, &mut Session)], known: &HashMap<u32, String>, now: i64) {
-        if agents.is_empty() {
+    /// the accounts of processes that this app has started itself. Answers the rows of the desktop app, whose helpers are
+    /// the `servers`: only what that has open itself, as the system says.
+    pub fn describe(&mut self, agents: &mut [(&AgentProcess, &mut Session)], servers: &[&AgentProcess], known: &HashMap<u32, String>, now: i64) -> Vec<Session> {
+        if agents.is_empty() && servers.is_empty() {
             *self = CodexReader { places: std::mem::take(&mut self.places), open_files: std::mem::replace(&mut self.open_files, Box::new(open_files)), ..CodexReader::default() };
-            return;
+            return vec![];
         }
         self.owners.retain(|pid, _| agents.iter().any(|(p, _)| p.pid == *pid));
         self.owners.extend(known.iter().map(|(pid, name)| (*pid, name.clone())));
         if self.listed_at.is_none_or(|at| (now - at).abs() >= LIST_MS) {
             self.listed_at = Some(now);
-            let oldest = agents.iter().map(|(p, _)| p.started_at).min().unwrap_or(now) - START_SLACK_MS;
+            let oldest = agents.iter().map(|(p, _)| p.started_at).chain(servers.iter().map(|p| p.started_at)).min().unwrap_or(now) - START_SLACK_MS;
             self.list(oldest);
             self.link(agents);
+            self.desktop = self.open_in_app(servers);
         }
         for (process, session) in agents.iter_mut() {
             let owner = self.owners.get(&process.pid);
@@ -116,19 +126,51 @@ impl CodexReader {
                 session.account = self.places[record.place].0.first().cloned().unwrap_or_default();
             }
             let (path, head) = (record.path.clone(), record.head.clone());
-            let tail = self.tail(&path);
-            session.status = status_of(&tail);
-            session.meter = self.meter(&path, &session.account);
-            session.record = Some(path);
-            session.doing = tail.doing;
-            session.cwd = head.cwd;
-            let mut subagents = self.subagents(&head.id, now);
-            session.subagent_total = subagents.len();
-            session.subagent_running = subagents.iter().filter(|s| s.state == SubagentState::Running).count();
-            subagents.truncate(SHOW_MAX);
-            session.subagents = subagents;
-            session.session_id = Some(head.id);
+            self.fill(session, path, head, now);
         }
+        self.in_app(servers, now)
+    }
+
+    /// What the record of a session says of it.
+    fn fill(&mut self, session: &mut Session, path: PathBuf, head: Head, now: i64) {
+        let tail = self.tail(&path);
+        session.status = status_of(&tail);
+        session.meter = self.meter(&path, &session.account);
+        session.record = Some(path);
+        session.doing = tail.doing;
+        session.cwd = head.cwd;
+        let mut subagents = self.subagents(&head.id, now);
+        session.subagent_total = subagents.len();
+        session.subagent_running = subagents.iter().filter(|s| s.state == SubagentState::Running).count();
+        subagents.truncate(SHOW_MAX);
+        session.subagents = subagents;
+        session.session_id = Some(head.id);
+    }
+
+    /// The conversations of the desktop app that its helpers have open. One that was only looked at has no word since then,
+    /// and is not among the records.
+    fn open_in_app(&self, servers: &[&AgentProcess]) -> Vec<String> {
+        let pids: Vec<u32> = servers.iter().flat_map(|p| p.pids.clone()).collect();
+        let open: HashSet<PathBuf> = if pids.is_empty() { HashSet::new() } else { (self.open_files)(&pids).into_iter().collect() };
+        let of_app = self.records.iter().filter(|r| r.head.desktop && r.head.subagent.is_none());
+        of_app.filter(|r| !open.is_empty() && fs::canonicalize(&r.path).is_ok_and(|real| open.contains(&real))).map(|r| r.head.id.clone()).collect()
+    }
+
+    /// A row for each of them that works, or did a while ago. Many share one program, so a row has no number of a process:
+    /// nothing here can stop it, type to it, or take it over.
+    fn in_app(&mut self, servers: &[&AgentProcess], now: i64) -> Vec<Session> {
+        let Some(server) = servers.first() else { return vec![] };
+        let open = |r: &&Record| self.desktop.contains(&r.head.id);
+        let found: Vec<_> = self.records.iter().filter(open).map(|r| (r.path.clone(), r.head.clone(), r.written, self.places[r.place].0.first().cloned())).collect();
+        let mut rows = vec![];
+        for (path, head, written, account) in found {
+            let mut session = Session { key: format!("{}:{DESKTOP}-{}", server.tool.id, head.id), kind: DESKTOP.into(), pid: None, account: account.unwrap_or_default(), started_at: Some(head.created), ..row(server) };
+            self.fill(&mut session, path, head, now);
+            if session.status == Status::Busy || (session.status == Status::Idle && now - written < DESKTOP_MS) {
+                rows.push(session);
+            }
+        }
+        rows
     }
 
     /// Whether this process can have a record in this place.
@@ -278,6 +320,7 @@ fn read_head(path: &Path) -> Option<Head> {
         cwd: meta["cwd"].as_str().unwrap_or("").to_string(),
         created: time_ms(&meta["timestamp"]).or(time_ms(&entry["timestamp"]))?,
         terminal: !matches!(meta["source"].as_str(), Some("vscode" | "mcp" | "app-server" | "app_server")),
+        desktop: meta["originator"] == "Codex Desktop",
         id,
         subagent,
     })
@@ -365,10 +408,8 @@ fn tool_script(name: &str, input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::others::row;
     use crate::testkit::usual;
     use crate::tools::{by_id, CODEX};
-    use crate::types::Status;
     use serde_json::json;
 
     const T0: i64 = 1_798_192_800_000; // 2026-12-25T10:00:00Z
@@ -409,14 +450,20 @@ mod tests {
         fn see(&mut self, processes: &[AgentProcess], now: i64) -> Vec<Session> {
             let mut rows: Vec<Session> = processes.iter().map(row).collect();
             let mut pairs: Vec<_> = processes.iter().zip(rows.iter_mut()).collect();
-            self.1.describe(&mut pairs, &HashMap::new(), now);
+            self.1.describe(&mut pairs, &[], &HashMap::new(), now);
             rows
+        }
+        /// The rows of the desktop app, whose helper has these files open.
+        fn in_app(&mut self, open: &[&PathBuf], now: i64) -> Vec<Session> {
+            let open: Vec<PathBuf> = open.iter().map(|path| path.canonicalize().unwrap()).collect();
+            self.1.open_files = Box::new(move |pids| if pids == [90] { open.clone() } else { vec![] });
+            self.1.describe(&mut [], &[&AgentProcess { serves: true, ..process(90, 0, "") }], &HashMap::new(), now)
         }
         /// The accounts and the conversations. `known`: what this app has started itself.
         fn whose(&mut self, processes: &[AgentProcess], known: &[(u32, &str)], now: i64) -> Vec<(String, String)> {
             let mut rows: Vec<Session> = processes.iter().map(row).collect();
             let known = known.iter().map(|(pid, name)| (*pid, name.to_string())).collect();
-            self.1.describe(&mut processes.iter().zip(rows.iter_mut()).collect::<Vec<_>>(), &known, now);
+            self.1.describe(&mut processes.iter().zip(rows.iter_mut()).collect::<Vec<_>>(), &[], &known, now);
             rows.into_iter().map(|s| (s.account, s.session_id.unwrap_or_default())).collect()
         }
     }
@@ -450,6 +497,32 @@ mod tests {
         codex.record("a", 1, "/w/shop", json!({}), &[event("task_started"), run, event("task_complete"), event("token_count")]);
         let s = &codex.see(&[process(7, 0, "/w/shop")], now() + 5_000)[0];
         assert_eq!((s.status, s.doing.as_ref().unwrap().text.as_str()), (Status::Idle, "Bash  cargo test"));
+    }
+
+    #[test]
+    fn what_the_desktop_app_has_open_is_on_the_board_and_can_only_be_looked_at() {
+        let mut codex = Codex::new();
+        let app = json!({ "source": "vscode", "originator": "Codex Desktop" });
+        let run = item(json!({ "type": "CommandExecution", "command": ["/bin/zsh", "-lc", "cargo test"] }));
+        let works = codex.record("works", 1, "/w/shop", app.clone(), &[event("task_started"), run.clone()]);
+        let rests = codex.record("rests", 2, "/w/notes", app.clone(), &[event("task_started"), run.clone(), event("task_complete")]);
+        let silent = codex.record("silent", 3, "/w/notes", app.clone(), &[]);
+        codex.record("closed", 4, "/w/shop", app.clone(), &[event("task_started"), run.clone()]);
+        let editor = codex.record("editor", 5, "/w/shop", json!({ "source": "vscode", "originator": "codex_vscode" }), &[event("task_started"), run.clone()]);
+        let helper = codex.record("helper", 6, "/w/shop", json!({ "source": { "subagent": {} }, "originator": "Codex Desktop", "session_id": "works" }), &[event("task_started"), run]);
+        let open = [&works, &rests, &silent, &editor, &helper];
+        let mut rows = codex.in_app(&open, now());
+        rows.sort_by_key(|s| s.started_at);
+        assert_eq!(rows.iter().map(|s| (s.key.as_str(), s.status, s.cwd.as_str(), s.subagent_total)).collect::<Vec<_>>(), [("codex:desktop-works", Status::Busy, "/w/shop", 1), ("codex:desktop-rests", Status::Idle, "/w/notes", 0)]);
+        assert!(rows.iter().all(|s| s.kind == DESKTOP && s.pid.is_none() && s.terminal.is_none() && s.record.is_some()), "there is nothing to stop or to type to");
+        assert_eq!(rows[0].doing.as_ref().unwrap().text, "Bash  cargo test");
+
+        // An hour later the one that has nothing to do is gone, and the other one works on.
+        let later = codex.in_app(&open, now() + DESKTOP_MS + 60_000);
+        assert_eq!(later.iter().map(|s| s.session_id.as_deref().unwrap()).collect::<Vec<_>>(), ["works"]);
+        // The app is closed, or the system does not say what it has open.
+        assert_eq!(codex.in_app(&[], now() + 2 * DESKTOP_MS).len(), 0);
+        assert_eq!(codex.see(&[process(7, 0, "/w/shop")], now() + 3 * DESKTOP_MS)[0].session_id, None, "nor does an agent in a terminal get one of them");
     }
 
     #[test]

@@ -25,7 +25,7 @@ use bellboard_core::subagents::record_of;
 use bellboard_core::talk::{read_sub_talk, read_talk, Turn};
 use bellboard_core::own::Owns;
 use bellboard_core::tools::{all, by_id, Programs, ANTIGRAVITY, CLAUDE, CODEX, HAS_PHONE, SHELL};
-use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo};
+use bellboard_core::types::{AskKind, Beat, Lamp, Notify, OnClose, Session, Settings, Snapshot, ToolInfo, DESKTOP};
 use bellboard_core::usage::Usage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1034,6 +1034,9 @@ fn stop(hub: State<Hub>, key: &str, remove: bool, force: bool, window: bool, sin
     }
     if remove && (s.job.is_none() || s.pid.is_some()) {
         return Err("changed".into());
+    }
+    if s.kind == DESKTOP {
+        return Err("inApp".into());
     }
     if let Some(job) = &s.job {
         let claude = hub.program(CLAUDE).ok_or("notInstalled")?;

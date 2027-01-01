@@ -4,7 +4,7 @@
 import { attachMore, pastedName, typedPaths, withAttached } from "./attach.js";
 import { $, put, putCut } from "./dom.js";
 import { drawFiles } from "./files.js";
-import { lampOf } from "./format.js";
+import { isInApp, lampOf } from "./format.js";
 import { canMove, current, isOpen, isPlain } from "./side.js";
 import { paste, terminals } from "./term.js";
 
@@ -55,13 +55,13 @@ export function drawCompose(session, name, t, reason, drawCard) {
   $("unsent").hidden = !left;
   if ($("unsent-text").value !== left) $("unsent-text").value = left;
   // A shell is typed to in its terminal. The app types only on the input line of an agent that it has opened.
-  $("say").hidden = !isOpen() || isPlain() || Boolean(current.sub || terminals.get(id)?.ended) || (id === null && !current.starting && (!canMove(session) || session.past));
+  $("say").hidden = !isOpen() || isPlain() || Boolean(current.sub || terminals.get(id)?.ended) || (id === null && !current.starting && !isInApp(session) && (!canMove(session) || session.past));
   if (shown !== id) {
     shown = id;
     fill(id === null ? "" : of(id).draft);
   }
   // It has its room from the start, so that a new terminal gets the size that it keeps.
-  const closed = isPlain() ? reason("inShell") : id === null && !current.starting ? reason("notHere") : !session || id === null ? t("starting") : lamp === "waiting" ? reason("asking") : null;
+  const closed = isPlain() ? reason("inShell") : id === null && !current.starting ? reason(isInApp(session) ? "inApp" : "notHere") : !session || id === null ? t("starting") : lamp === "waiting" ? reason("asking") : null;
   key = closed === null ? session.key : null;
   if (box.disabled !== Boolean(closed)) {
     if (closed) held = document.activeElement === box ? id : null;

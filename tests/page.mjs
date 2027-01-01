@@ -789,6 +789,20 @@ try {
     await until(async () => assert.deepEqual(await run(`return [$$("#settings")[0].hidden, $$("#notice")[0].textContent]`), [false, "Claude Code: This tool was not found on this computer."]));
   });
 
+  await scene("a conversation of the Codex app can be read, and nothing else", async () => {
+    await run(`replies.talk = async ({ key }) => [[1, 1], [{ who: "you", text: "of " + key, at: 1 }]];
+      push({ id: "A", tool: "codex", key: "codex:desktop-A", kind: "desktop", pid: null, status: "busy" }, { id: "B", tool: "codex", key: "codex:9-1" }); await wait(50)`);
+    const rows = () => run(`return $$(".row").map((r) => [...r.querySelectorAll(".tag, button")].filter((n) => n.checkVisibility()).map((n) => n.textContent))`);
+    const [inApp, own] = await rows();
+    assert.deepEqual([inApp.includes("Codex app"), inApp.includes("Stop"), own.includes("Codex app"), own.includes("Stop")], [true, false, false, true]);
+    await run(`$$(".row .name")[0].click()`);
+    await until(async () => assert.match(await run(`return $$("#talk")[0].textContent`), /of codex:desktop-A/));
+    const side = () => run(`return [...["side-stop", "side-here", "side-show", "side-phone"].map((id) => $$("#" + id)[0].checkVisibility()), $$("#say-text")[0].disabled, $$("#say-note")[0].textContent]`);
+    assert.deepEqual(await side(), [false, false, false, false, true, "This conversation is in the Codex app. It can only be read here: answer or stop it in the Codex app."]);
+    await run(`$$(".row .name")[1].click(); await wait(50)`);
+    assert.deepEqual((await side()).slice(0, 3), [true, true, true], "one in a terminal is as before");
+  });
+
   await scene("the user adds an agent of their own, and takes it away again", async () => {
     await run(`push(); on["settings-asked"]({ payload: "agents" }); await wait(50); calls.length = 0; replies.own_add = () => Promise.reject(window.why); $$("#own-add")[0].click(); await wait(50)`);
     assert.deepEqual(await run(`return [$$("#own")[0].open, document.activeElement.id]`), [true, "own-name"]);

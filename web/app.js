@@ -4,7 +4,7 @@ import { drawQueue, few, goesBy, idleWords, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, drawCompose, firstUnsent } from "./compose.js";
 import { $, askWith, button, confirmed, createMeter, el, levelOf, put, putCut, putMeter, settleLast } from "./dom.js";
-import { beginning, daysAgo, duration, lampOf, matches, recapOf, shortPath, untilOf, withoutFolder } from "./format.js";
+import { beginning, daysAgo, duration, isInApp, lampOf, matches, recapOf, shortPath, untilOf, withoutFolder } from "./format.js";
 import { accountIn, createRuleOf, drawCards, drawFolders, drawOptions, slides } from "./form.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { keysOf, shortcut } from "./keys.js";
@@ -497,13 +497,14 @@ function updateRow(row, s) {
   const { showStep, showTimes, showMeter } = state.settings; // what the user wants to see of each (Settings, Board)
   row.dataset.state = lamp;
   row.classList.toggle("chosen", side.current.key === s.key);
+  p.end.hidden = isInApp(s);
   put(p.end, t(lamp === "stalled" ? "remove" : s.tool === SHELL ? "shut" : "stop"));
   side.drawMeter(p.meter, showMeter ? s.meter : null, t);
   put(p.name, nameOf(s));
   p.name.title = s.cwd;
   putTool(p.tool, s);
-  p.kind.hidden = s.kind !== "background";
-  put(p.kind, t("background"));
+  p.kind.hidden = s.kind !== "background" && !isInApp(s);
+  put(p.kind, t(isInApp(s) ? "inApp" : "background"));
   const said = t(`state.${s.status === "shell" ? "shell" : lamp}`);
   put(p.status, s.since && ["waiting", "working", "idle"].includes(lamp) ? `${said} · ${span(now - s.since)}` : said);
   // Since when one has stalled says whether it can go, so that is no time to leave out.

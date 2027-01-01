@@ -1,6 +1,6 @@
 // The right half: one session, as its own terminal or as a conversation to read, or one of its subagents.
 import { $, button, el, put, putCut } from "./dom.js";
-import { lampOf, shortPath } from "./format.js";
+import { isInApp, lampOf, shortPath } from "./format.js";
 import { draw, parse } from "./markdown.js";
 import { subName } from "./subs.js";
 import { sync } from "./sync.js";
@@ -32,7 +32,7 @@ export const isOpen = () => current.key !== null || current.terminal !== null ||
 export const isPlain = () => Boolean(terminals.get(current.terminal)?.plain) || current.starting?.tool === SHELL;
 
 /** Whether a session that runs somewhere else, or ended before, can go on in a terminal here. */
-export const canMove = (session) => Boolean(session?.sessionId) && ["claude", "codex", "antigravity"].includes(session.tool) && lampOf(session) !== "stalled";
+export const canMove = (session) => Boolean(session?.sessionId) && !isInApp(session) && ["claude", "codex", "antigravity"].includes(session.tool) && lampOf(session) !== "stalled";
 
 let before = null; // what was shown when `prepare` was called
 /** Makes room for a terminal that is about to start, once the page is drawn: its size has to be known first.
@@ -262,7 +262,7 @@ export function render(state, sessions, t, toolOf) {
   $("side-here").hidden = current.terminal !== null || current.starting !== null || !canMove(session);
   put($("side-here"), t(session?.past ? "goOn" : session?.job ? "openHere" : "continueHere"));
   $("side-here").classList.toggle("go", Boolean(session?.past));
-  $("side-stop").hidden = over || Boolean(session?.past) || (current.starting && !session);
+  $("side-stop").hidden = over || Boolean(session?.past) || isInApp(session) || (current.starting && !session);
   put($("side-stop"), t(lamp === "stalled" ? "remove" : (session ?? terminal)?.tool === SHELL ? "shut" : "stop"));
   put($("side-wide").lastElementChild, isWide() ? t("showBoard") : "");
   drawSubHead(session, t);
