@@ -71,6 +71,14 @@ mod system {
 
 /// `claude agents`, which tools are installed, and which agents here have been idle for long.
 const SLOW_REFRESH: Duration = Duration::from_secs(30);
+/// `claude agents` while the window is closed. Each time a whole program starts, for every account, and that was the most
+/// that this app cost by the day. An agent in the background that begins to wait is heard of so much later then.
+const UNSEEN_REFRESH: Duration = Duration::from_secs(120);
+
+/// Whether the agents of Claude Code are to be listed again so long after the last time.
+fn lists_again(seen: bool, since: Duration) -> bool {
+    since >= if seen { SLOW_REFRESH } else { UNSEEN_REFRESH }
+}
 /// For the tools to be found before the first look at the board. That takes some milliseconds, but a folder in PATH
 /// can be on a disk that never answers.
 const SEARCH_LONGEST: Duration = Duration::from_secs(2);
@@ -444,8 +452,9 @@ struct Hub {
     answered: Mutex<HashMap<String, Instant>>,
     /// Ends the wait between two refreshes early.
     wake: Mutex<Sender<()>>,
-    /// The window was open at the last refresh.
+    /// The window was open at the last refresh, and who hears that it has been opened.
     seen: AtomicBool,
+    opened: Mutex<Sender<()>>,
     /// Something has happened, so new agents are looked for at the usual pace again.
     stirred: Arc<AtomicBool>,
     /// What the app did by itself. Its file is written while this is held, so nobody waits for it who holds
@@ -1615,20 +1624,25 @@ fn open_asked<R: Runtime>(app: &AppHandle<R>, file: &Path) {
 }
 
 /// The slow, supported sources, away from the once-a-second refresh. `searched` hears each time that the tools are
-/// known; the board waits for the first time only.
-fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolInfo>, searched: Sender<()>) {
+/// known; the board waits for the first time only. `opened` hears that the window was opened: whoever looks at it must not
+/// wait for the next time.
+fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolInfo>, searched: Sender<()>, opened: Receiver<()>) {
     let hub = app.state::<Hub>();
-    let look = || {
+    let look = |listed: &mut Option<Instant>| {
         let tools = search(&hub);
         *lock(&hub.tools) = tools;
         let _ = searched.send(());
         hub.find_accounts();
-        let accounts = lock(&hub.shared).clone();
-        accounts.iter().filter(|a| a.tool == CLAUDE && !a.of_cswap()).for_each(|a| hub.clis.of(a).refresh());
+        if listed.is_none_or(|at| lists_again(hub.seen.load(Ordering::SeqCst), at.elapsed())) {
+            *listed = Some(Instant::now());
+            let accounts = lock(&hub.shared).clone();
+            accounts.iter().filter(|a| a.tool == CLAUDE && !a.of_cswap()).for_each(|a| hub.clis.of(a).refresh());
+        }
         // Not `refresh_now`: that this was done again does not mean that anything has happened.
         let _ = lock(&hub.wake).send(());
     };
-    look();
+    let mut listed = None;
+    look(&mut listed);
     let mut tries = 0;
     let mut ask_shell = || {
         tries += 1;
@@ -1641,7 +1655,8 @@ fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolI
         true
     };
     if ask_shell() {
-        look();
+        // Claude Code can be found only now, or in another folder.
+        look(&mut None);
     }
     if let Some(file) = env_path("BELLBOARD_OPEN") {
         open_asked(&app, &file);
@@ -1650,9 +1665,12 @@ fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolI
     let handle = app.clone();
     std::thread::spawn(move || accounts::watch(handle));
     loop {
-        std::thread::sleep(SLOW_REFRESH);
-        ask_shell();
-        look();
+        let _ = opened.recv_timeout(SLOW_REFRESH);
+        while opened.try_recv().is_ok() {}
+        if ask_shell() {
+            listed = None;
+        }
+        look(&mut listed);
         auto::look(&app);
     }
 }
@@ -1690,7 +1708,10 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
         };
         let window = app.get_webview_window("main");
         let visible = window.as_ref().is_some_and(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
-        hub.seen.store(visible, Ordering::SeqCst);
+        let before = hub.seen.swap(visible, Ordering::SeqCst);
+        if visible && !before {
+            let _ = lock(&hub.opened).send(());
+        }
         let front = visible && window.is_some_and(|w| w.is_focused().unwrap_or(false));
         let beat = monitor.beat(now_ms(), started, visible, front, settings);
         {
@@ -1833,6 +1854,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
     // What was pasted into a message long ago goes now, also when nothing is ever pasted again.
     bellboard_core::attach::forget_old(&data_dir.join("pasted"), std::time::SystemTime::now());
     let (wake, woken) = channel();
+    let (open, opened) = channel();
     app.manage(Hub {
         settings: Mutex::new(SettingsStore::open(data_dir.join("settings.json"))),
         latest: Mutex::default(),
@@ -1851,6 +1873,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         past: Mutex::default(),
         wake: Mutex::new(wake),
         seen: AtomicBool::new(true),
+        opened: Mutex::new(open),
         stirred,
         terminals: Mutex::default(),
         page: Mutex::default(),
@@ -1870,7 +1893,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
     });
     let (searched, first) = channel();
     let handle = app.handle().clone();
-    std::thread::spawn(move || look_around(handle, search, searched));
+    std::thread::spawn(move || look_around(handle, search, searched, opened));
     let handle = app.handle().clone();
     std::thread::spawn(move || watch(handle, Monitor::new(vec![Box::new(claude), Box::new(others)], home, &claude_dir), woken, first));
     Ok(())

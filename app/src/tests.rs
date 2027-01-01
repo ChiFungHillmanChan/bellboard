@@ -4168,6 +4168,12 @@ fn claude_code_is_asked_who_is_signed_in_once_in_a_pause_and_an_old_one_never() 
     assert!(asked().len() > before, "at once when the user wants it");
 }
 
+#[test]
+fn the_agents_of_claude_code_are_listed_less_often_while_nobody_looks() {
+    let after = |seen: bool, seconds: u64| lists_again(seen, Duration::from_secs(seconds));
+    assert_eq!([after(true, 29), after(true, 30), after(false, 30), after(false, 119), after(false, 120)], [false, true, false, false, true]);
+}
+
 /// Each question starts a whole program, and most accounts do nothing most of the time.
 #[test]
 fn an_account_is_asked_often_only_while_an_agent_works_with_it() {

@@ -14,8 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// Three missed refreshes: from then on the last answer is too old to show.
-const TRUST: Duration = Duration::from_secs(90);
+/// So many refreshes in a row without an answer, and the last one is too old to show. So is one from so long ago, however
+/// that came: while the window is closed nobody asks for two minutes.
+const MISSES: u32 = 3;
+const TRUST: Duration = Duration::from_secs(6 * 60);
 
 pub fn parse_agents_json(text: &str) -> Result<Vec<Session>, String> {
     let rows: Vec<Value> = serde_json::from_str(text)
@@ -219,7 +221,8 @@ impl Clis {
 /// Keeps the last good answer for a while. `refresh` can take a second, so it runs on its own thread.
 pub struct CliSource {
     run: RunCli,
-    state: Mutex<(CliState, Option<Instant>)>,
+    /// With when it has last answered, and how often it has not since.
+    state: Mutex<(CliState, Option<Instant>, u32)>,
 }
 
 impl CliSource {
@@ -231,8 +234,8 @@ impl CliSource {
         let answer = (self.run)().and_then(|text| parse_agents_json(&text));
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match answer {
-            Ok(list) => *state = (CliState { list, worked: true, last_error: None }, Some(Instant::now())),
-            Err(reason) => state.0.last_error = Some(reason),
+            Ok(list) => *state = (CliState { list, worked: true, last_error: None }, Some(Instant::now()), 0),
+            Err(reason) => (state.0.last_error, state.2) = (Some(reason), state.2.saturating_add(1)),
         }
     }
 
@@ -241,8 +244,8 @@ impl CliSource {
     }
 
     pub fn state_at(&self, now: Instant) -> CliState {
-        let (state, answered) = &*self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if answered.is_some_and(|at| now.saturating_duration_since(at) <= TRUST) {
+        let (state, answered, misses) = &*self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if *misses < MISSES && answered.is_some_and(|at| now.saturating_duration_since(at) <= TRUST) {
             return state.clone();
         }
         CliState { last_error: state.last_error.clone(), ..CliState::default() }

@@ -156,7 +156,7 @@ impl AgentAdapter for ClaudeAdapter {
         let mut sessions = files.unwrap_or_default();
         if sessions.is_empty() {
             sessions = cli.list;
-            // This list can be 30 s old: drop what has ended since.
+            // This list can be two minutes old: drop what has ended since.
             let pids: Vec<u32> = sessions.iter().filter_map(|s| s.pid).collect();
             if !pids.is_empty() {
                 let alive = (self.running)(&pids);
@@ -444,14 +444,18 @@ mod tests {
     fn an_old_cli_answer_is_dropped_when_the_cli_stops_working() {
         let home = FakeHome::new();
         fs::remove_dir_all(&home.sessions_dir).unwrap();
-        let answers = std::sync::Mutex::new(vec![Err("broken".to_string()), Ok(r#"[{"sessionId":"bg","status":"blocked"}]"#.to_string())]);
-        let cli = Arc::new(CliSource::new(Box::new(move || answers.lock().unwrap().pop().unwrap())));
+        let answers = std::sync::Mutex::new(vec![Ok(r#"[{"sessionId":"bg","status":"blocked"}]"#.to_string())]);
+        let cli = Arc::new(CliSource::new(Box::new(move || answers.lock().unwrap().pop().unwrap_or(Err("broken".to_string())))));
         cli.refresh();
         cli.refresh();
         let later = |s: u64| std::time::Instant::now() + std::time::Duration::from_secs(s);
-        let state = cli.state_at(later(60));
-        assert_eq!((state.list.len(), state.worked), (1, true));
-        let state = cli.state_at(later(120));
-        assert_eq!((state.list.len(), state.worked, state.last_error.as_deref()), (0, false, Some("broken")));
+        let state = cli.state_at(later(150));
+        assert_eq!((state.list.len(), state.worked), (1, true), "while the window is closed the next answer takes two minutes");
+        let gone = (0, false, Some("broken".to_string()));
+        let now = |s: u64| { let state = cli.state_at(later(s)); (state.list.len(), state.worked, state.last_error) };
+        assert_eq!(now(600), gone, "it is too old, whoever has not asked");
+        cli.refresh();
+        cli.refresh();
+        assert_eq!(now(0), gone, "three times in a row it has not answered");
     }
 }

@@ -401,7 +401,7 @@ export const TEXT = {
     },
     phoneAbout: "Claude Code 和 Antigravity 各有官方的 Remote Control，可以用手機繼續操作 agent。這是 Anthropic 和 Google 自己的服務，Bellboard 只負責把它開啟：Bellboard 沒有伺服器，也不會開放任何連接埠。",
     needed: {
-      agents: { name: "列出 Claude Code 的 agent", hint: "如已安裝 Claude Code，Bellboard 每 30 秒會在這部電腦為它的每個帳戶執行一次「claude agents --json」；看板要靠它找到在背景執行的 agent，所以沒有開關。" },
+      agents: { name: "列出 Claude Code 的 agent", hint: "如已安裝 Claude Code，Bellboard 每 30 秒（視窗關上時每 2 分鐘）會在這部電腦為它的每個帳戶執行一次「claude agents --json」，由 cswap 管理的除外；看板要靠它找到在背景執行的 agent，所以沒有開關。" },
       shell: { name: "尋找你的工具", hint: "開啟時，Bellboard 會像新開的 Terminal 視窗一樣執行你的 shell，只讀取程式的位置，以及 Claude Code 和 Codex 使用哪個資料夾；沒有這些，看板便可能找不到你的工具，所以沒有開關。" },
       line: { name: "開啟輪候中的 agent", hint: "你讓新 agent 輪候後，一有空位，Bellboard 便會按你當時的選擇自行開啟它。每次讀取看板時都會看看有沒有空位；只有在開啟了相關提醒時，才會讀取記憶體和處理器的用量。每個輪候中的 agent 都是你自己決定的，也可以隨時移走，所以沒有開關。" },
       schedules: { name: "執行你的排程", hint: "排程開啟後，時間一到，Bellboard 便會按你的設定自行開啟它的 agent，即使當時沒有人在看。為此，Bellboard 開啟期間每 20 秒會看一次時鐘。每個排程都有自己的開關，就在自動化一頁。" },
@@ -875,7 +875,7 @@ export const TEXT = {
     },
     phoneAbout: "Claude Code and Antigravity each have a remote control of their own, to go on with an agent from a phone. It is a service of their makers, Anthropic and Google. Bellboard only turns it on: it has no server and opens no port.",
     needed: {
-      agents: { name: "List the agents of Claude Code", hint: "Every 30 seconds, if Claude Code is installed, Bellboard runs “claude agents --json” on this computer, once for each of its accounts; the board needs it to find agents that run in the background, so it has no switch." },
+      agents: { name: "List the agents of Claude Code", hint: "Every 30 seconds, and every 2 minutes while the window is closed, Bellboard runs “claude agents --json” on this computer if Claude Code is installed, once for each of its accounts but those that cswap keeps; the board needs it to find agents that run in the background, so it has no switch." },
       shell: { name: "Find your tools", hint: "When it starts, Bellboard runs your shell the way a new terminal window does, and reads only where programs are and which folders Claude Code and Codex use; without that the board may not find your tools, so it has no switch." },
       line: { name: "Start agents that wait in line", hint: "When you let a new agent wait in line, Bellboard starts it by itself once there is room, just as you asked for it. It looks for room each time it reads the board, and reads how full memory and processor are only while the warning for that is on. Each of these agents is your own choice, and you can remove it from the line, so this has no switch." },
       schedules: { name: "Start your schedules", hint: "A schedule that is on starts its agent at its time, just as you set it up, also when nobody is looking. For this Bellboard looks at the clock every 20 seconds while it is open. Each schedule has its own switch under Automation." },
