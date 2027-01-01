@@ -111,7 +111,7 @@ impl CodexReader {
         self.owners.extend(known.iter().map(|(pid, name)| (*pid, name.clone())));
         if self.listed_at.is_none_or(|at| (now - at).abs() >= LIST_MS) {
             self.listed_at = Some(now);
-            let oldest = agents.iter().map(|(p, _)| p.started_at).chain(servers.iter().map(|p| p.started_at)).min().unwrap_or(now) - START_SLACK_MS;
+            let oldest = agents.iter().map(|(p, _)| p.started_at).chain(servers.iter().map(|p| p.started_at.min(now - DESKTOP_MS))).min().unwrap_or(now) - START_SLACK_MS;
             self.list(oldest);
             self.link(agents);
             self.desktop = self.open_in_app(servers);
@@ -159,14 +159,16 @@ impl CodexReader {
     /// A row for each of them that works, or did a while ago. Many share one program, so a row has no number of a process:
     /// nothing here can stop it, type to it, or take it over.
     fn in_app(&mut self, servers: &[&AgentProcess], now: i64) -> Vec<Session> {
-        let Some(server) = servers.first() else { return vec![] };
+        let Some(server) = servers.iter().min_by_key(|p| p.started_at) else { return vec![] };
         let open = |r: &&Record| self.desktop.contains(&r.head.id);
         let found: Vec<_> = self.records.iter().filter(open).map(|r| (r.path.clone(), r.head.clone(), r.written, self.places[r.place].0.first().cloned())).collect();
         let mut rows = vec![];
         for (path, head, written, account) in found {
             let mut session = Session { key: format!("{}:{DESKTOP}-{}", server.tool.id, head.id), kind: DESKTOP.into(), pid: None, account: account.unwrap_or_default(), started_at: Some(head.created), ..row(server) };
             self.fill(&mut session, path, head, now);
-            if session.status == Status::Busy || (session.status == Status::Idle && now - written < DESKTOP_MS) {
+            // The app was closed in the middle of this one, and has only opened it again.
+            let cut_off = session.status == Status::Busy && written < server.started_at;
+            if !cut_off && (session.status == Status::Busy || (session.status == Status::Idle && now - written < DESKTOP_MS)) {
                 rows.push(session);
             }
         }
@@ -455,9 +457,12 @@ mod tests {
         }
         /// The rows of the desktop app, whose helper has these files open.
         fn in_app(&mut self, open: &[&PathBuf], now: i64) -> Vec<Session> {
+            self.in_app_since(0, open, now)
+        }
+        fn in_app_since(&mut self, started: i64, open: &[&PathBuf], now: i64) -> Vec<Session> {
             let open: Vec<PathBuf> = open.iter().map(|path| path.canonicalize().unwrap()).collect();
             self.1.open_files = Box::new(move |pids| if pids == [90] { open.clone() } else { vec![] });
-            self.1.describe(&mut [], &[&AgentProcess { serves: true, ..process(90, 0, "") }], &HashMap::new(), now)
+            self.1.describe(&mut [], &[&AgentProcess { serves: true, started_at: started, ..process(90, 0, "") }], &HashMap::new(), now)
         }
         /// The accounts and the conversations. `known`: what this app has started itself.
         fn whose(&mut self, processes: &[AgentProcess], known: &[(u32, &str)], now: i64) -> Vec<(String, String)> {
@@ -520,6 +525,9 @@ mod tests {
         // An hour later the one that has nothing to do is gone, and the other one works on.
         let later = codex.in_app(&open, now() + DESKTOP_MS + 60_000);
         assert_eq!(later.iter().map(|s| s.session_id.as_deref().unwrap()).collect::<Vec<_>>(), ["works"]);
+        // The app was closed while that one worked. It is open again, and nobody works on it now.
+        let again = codex.in_app_since(now() + 60_000, &open, now() + 70_000);
+        assert_eq!(again.iter().map(|s| s.session_id.as_deref().unwrap()).collect::<Vec<_>>(), ["rests"]);
         // The app is closed, or the system does not say what it has open.
         assert_eq!(codex.in_app(&[], now() + 2 * DESKTOP_MS).len(), 0);
         assert_eq!(codex.see(&[process(7, 0, "/w/shop")], now() + 3 * DESKTOP_MS)[0].session_id, None, "nor does an agent in a terminal get one of them");
