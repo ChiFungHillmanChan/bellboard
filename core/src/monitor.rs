@@ -8,7 +8,7 @@ use crate::status::State;
 use crate::tools::{by_id, CLAUDE, SHELL};
 use crate::attention::{Attention, Event, SETTLE_MS};
 use crate::usage::Limit;
-use crate::types::{AccountInfo, Beat, Counts, Lamp, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo};
+use crate::types::{AccountInfo, Beat, Counts, Lamp, ProjectGroup, Session, Settings, Snapshot, Source, Status, ToolInfo, DESKTOP};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -325,6 +325,15 @@ impl Monitor {
     }
 }
 
+/// Whether the board says that programs may have come or gone, so that the next look at all of them should not wait. The
+/// conversations of a desktop app say nothing of that: all of them run in the one program that is open all day.
+pub fn stirs(before: Option<&Snapshot>, next: &Snapshot) -> bool {
+    fn rows(board: &Snapshot) -> HashMap<&str, &Session> {
+        board.groups.iter().flat_map(|g| &g.sessions).filter(|s| s.kind != DESKTOP).map(|s| (s.key.as_str(), s)).collect()
+    }
+    before.is_none_or(|before| rows(before) != rows(next))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +343,28 @@ mod tests {
 
     fn s(id: &str, cwd: &str, status: &str, pid: Option<u32>, started: Option<i64>) -> Session {
         session_from(&json!({ "sessionId": id, "cwd": cwd, "pid": pid, "startedAt": started }), status, Source::Files)
+    }
+
+    /// Else a conversation that works there for hours has every process on the computer looked at three times as often.
+    #[test]
+    fn what_goes_on_in_a_desktop_app_is_no_sign_of_a_new_program() {
+        let in_app = |name: &str| Session { key: "codex:desktop-1".into(), kind: DESKTOP.into(), name: name.into(), ..s("app", "/w/shop", "busy", None, Some(1)) };
+        let agent = |status: &str| s("own", "/w/blog", status, Some(7), Some(2));
+        let list = Arc::new(Mutex::new(vec![in_app("one"), agent("busy")]));
+        let mut m = Monitor::new(vec![Box::new(Fake(list.clone(), Health { source: Source::Files, last_error: None }))], "/h".into(), Path::new("/h/.claude"));
+        let mut before: Option<Snapshot> = None;
+        let mut see = |rows: Vec<Session>, now: i64| {
+            *list.lock().unwrap() = rows;
+            let next = m.refresh(now, Settings::default(), &[], vec![], &[]).expect("the board is another one");
+            let says = stirs(before.as_ref(), &next);
+            before = Some(next);
+            says
+        };
+        assert!(see(vec![in_app("one"), agent("busy")], 1_000), "the first look");
+        assert!(!see(vec![in_app("two"), agent("busy")], 2_000));
+        assert!(!see(vec![agent("busy")], 3_000), "the conversation has ended, and its program has not");
+        assert!(see(vec![agent("idle")], 4_000));
+        assert!(see(vec![], 5_000));
     }
 
     struct Fake(Arc<Mutex<Vec<Session>>>, Health);

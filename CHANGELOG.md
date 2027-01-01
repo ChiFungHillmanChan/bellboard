@@ -2,7 +2,7 @@
 
 ## 0.4.6
 
-- On a Mac, the conversations that OpenAI's desktop app has open are on the board, with the label Codex app: while they work, and for an hour after their last word. You can read them here. You answer and stop them in that app. On Windows nothing says which ones are open, so they are not shown there.
+- On a Mac, the conversations that OpenAI's desktop app has open are on the board, with the label Codex app: while they work, and for an hour after their last word. You can read them here. You answer and stop them in that app. What the board says about them can be ten seconds old: that keeps Bellboard cheap to have open. On Windows nothing says which ones are open, so they are not shown there.
 - Add an agent of your own in Settings, under Agents: a name and the command that you type for it. It needs no code. It is found, opened and stopped like every other tool that Bellboard does not read, and it shows as waiting for you when it rings the terminal bell or reports its state in a terminal of Bellboard.
 - Sign in to a tool from Settings. The button runs the tool's own command for that, such as `codex login`, in a terminal in the window. What you type there goes to that tool only. There is a button only for a tool whose maker, or whose own help, says what the command is, and none for an account of `cswap run`.
 - "Continue on phone" for GitHub Copilot types `/remote on`, and you press Enter: Bellboard cannot see whether Copilot is asking something at that moment.

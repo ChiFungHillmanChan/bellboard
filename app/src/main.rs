@@ -8,7 +8,7 @@ use bellboard_core::cli::{login_shell, run_claude_agents, Clis, NOT_INSTALLED};
 use bellboard_core::control::{background, end, place_of, Background};
 use bellboard_core::history::{History, Past};
 use bellboard_core::launch::open_in_terminal;
-use bellboard_core::monitor::{Monitor, Plain, Terminal};
+use bellboard_core::monitor::{stirs, Monitor, Plain, Terminal};
 use bellboard_core::others::{stamp, OtherTools, Stamp};
 use bellboard_core::procs::{as_reported, running, AgentScanner};
 use bellboard_core::project::typed_folder;
@@ -1759,7 +1759,9 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
         *lock(&hub.looked.0) = Some(started);
         hub.looked.1.notify_all();
         if let Some(snapshot) = changed {
-            hub.stirred.store(true, Ordering::SeqCst);
+            if stirs(board.as_ref(), &snapshot) {
+                hub.stirred.store(true, Ordering::SeqCst);
+            }
             let now = snapshot.counts.waiting;
             if let Some(window) = app.get_webview_window("main").filter(|_| now != waiting) {
                 let _ = window.set_badge_count((now > 0).then_some(now as i64));

@@ -17,9 +17,12 @@ use std::path::{Path, PathBuf};
 
 /// How often the folder is searched for new records.
 const LIST_MS: i64 = 2_000;
-/// The same while only the desktop app is open. It stays open all day, each search goes through the folders of every day,
-/// and nobody answers such a conversation here: a new one may come some seconds later.
+/// How often the conversations of the desktop app are read. It stays open all day, and nobody answers them here, so what
+/// stands on the board may be some seconds old.
 const DESKTOP_LIST_MS: i64 = 10_000;
+/// For them alone the folders are searched when the app has opened something new, and else only so often, for the records of
+/// its helpers: each search goes through the folders of every day.
+const DESKTOP_SEARCH_MS: i64 = 60_000;
 /// The desktop app keeps conversations open for days. One that has nothing to do is on the board for so long after its
 /// last word.
 const DESKTOP_MS: i64 = 3_600_000;
@@ -60,8 +63,9 @@ pub struct CodexReader {
     listed_at: Option<i64>,
     /// Which session each process is on, by its id.
     linked: HashMap<u32, String>,
-    /// The conversations that the desktop app has open now, by their ids.
-    desktop: Vec<String>,
+    /// The rows of the desktop app, and when they were read.
+    desktop: Vec<Session>,
+    desktop_at: Option<i64>,
     tails: HashMap<PathBuf, (Stamp, Tail)>,
     meters: HashMap<PathBuf, (Stamp, Option<Meter>)>,
     /// How much of the plan of each account is used, from its newest record that says so.
@@ -79,6 +83,7 @@ impl Default for CodexReader {
             listed_at: None,
             linked: HashMap::new(),
             desktop: vec![],
+            desktop_at: None,
             tails: HashMap::new(),
             meters: HashMap::new(),
             limits: HashMap::new(),
@@ -112,13 +117,15 @@ impl CodexReader {
         }
         self.owners.retain(|pid, _| agents.iter().any(|(p, _)| p.pid == *pid));
         self.owners.extend(known.iter().map(|(pid, name)| (*pid, name.clone())));
-        let pause = if agents.is_empty() { DESKTOP_LIST_MS } else { LIST_MS };
-        if self.listed_at.is_none_or(|at| (now - at).abs() >= pause) {
+        let due = |last: Option<i64>, pause: i64| last.is_none_or(|at| (now - at).abs() >= pause);
+        let oldest = agents.iter().map(|(p, _)| p.started_at).chain(servers.iter().map(|p| p.started_at.min(now - DESKTOP_MS))).min().unwrap_or(now) - START_SLACK_MS;
+        let looks_at_app = !servers.is_empty() && due(self.desktop_at, DESKTOP_LIST_MS);
+        let open = if looks_at_app { self.open_by(servers) } else { HashSet::new() };
+        let for_app = looks_at_app && (due(self.listed_at, DESKTOP_SEARCH_MS) || open.iter().any(|file| self.is_new(file, oldest)));
+        if for_app || (!agents.is_empty() && due(self.listed_at, LIST_MS)) {
             self.listed_at = Some(now);
-            let oldest = agents.iter().map(|(p, _)| p.started_at).chain(servers.iter().map(|p| p.started_at.min(now - DESKTOP_MS))).min().unwrap_or(now) - START_SLACK_MS;
             self.list(oldest);
             self.link(agents);
-            self.desktop = self.open_in_app(servers);
         }
         for (process, session) in agents.iter_mut() {
             let owner = self.owners.get(&process.pid);
@@ -132,7 +139,12 @@ impl CodexReader {
             let (path, head) = (record.path.clone(), record.head.clone());
             self.fill(session, path, head, now);
         }
-        self.in_app(servers, now)
+        if looks_at_app {
+            (self.desktop, self.desktop_at) = (self.in_app(servers, &open, now), Some(now));
+        } else if servers.is_empty() {
+            (self.desktop, self.desktop_at) = (vec![], None);
+        }
+        self.desktop.clone()
     }
 
     /// What the record of a session says of it.
@@ -151,24 +163,34 @@ impl CodexReader {
         session.session_id = Some(head.id);
     }
 
-    /// The conversations of the desktop app that its helpers have open. One that was only looked at has no word since then,
-    /// and is not among the records.
-    fn open_in_app(&self, servers: &[&AgentProcess]) -> Vec<String> {
+    /// The records that the helpers of the desktop app have open.
+    fn open_by(&self, servers: &[&AgentProcess]) -> HashSet<PathBuf> {
         let pids: Vec<u32> = servers.iter().flat_map(|p| p.pids.clone()).collect();
-        let open: HashSet<PathBuf> = if pids.is_empty() { HashSet::new() } else { (self.open_files)(&pids).into_iter().collect() };
-        let of_app = self.records.iter().filter(|r| r.head.desktop && r.head.subagent.is_none());
-        of_app.filter(|r| !open.is_empty() && fs::canonicalize(&r.path).is_ok_and(|real| open.contains(&real))).map(|r| r.head.id.clone()).collect()
+        if pids.is_empty() {
+            return HashSet::new();
+        }
+        let places: Vec<PathBuf> = self.places.iter().map(|(_, dir)| real(dir)).collect();
+        let is_record = |file: &PathBuf| file.extension().is_some_and(|e| e == "jsonl") && places.iter().any(|dir| file.starts_with(dir));
+        (self.open_files)(&pids).into_iter().filter(is_record).collect()
     }
 
-    /// A row for each of them that works, or did a while ago. Many share one program, so a row has no number of a process:
-    /// nothing here can stop it, type to it, or take it over.
-    fn in_app(&mut self, servers: &[&AgentProcess], now: i64) -> Vec<Session> {
+    /// Whether somebody has worked on this record, and the last search has not found it. The name of a record has its id.
+    fn is_new(&self, file: &Path, oldest: i64) -> bool {
+        self.records.iter().all(|r| r.path.file_name() != file.file_name()) && stamp(file).is_some_and(|(_, written)| written >= oldest)
+    }
+
+    /// A row for each conversation of the desktop app that works, or did a while ago, among the records that it has `open`.
+    /// One that was only looked at has no word since then, and is not among ours. Many share one program, so a row has no
+    /// number of a process: nothing here can stop it, type to it, or take it over.
+    fn in_app(&mut self, servers: &[&AgentProcess], open: &HashSet<PathBuf>, now: i64) -> Vec<Session> {
         let Some(server) = servers.iter().min_by_key(|p| p.started_at) else { return vec![] };
-        let open = |r: &&Record| self.desktop.contains(&r.head.id);
-        let found: Vec<_> = self.records.iter().filter(open).map(|r| (r.path.clone(), r.head.clone(), r.written, self.places[r.place].0.first().cloned())).collect();
+        let is_open = |r: &&Record| r.head.desktop && r.head.subagent.is_none() && !open.is_empty() && fs::canonicalize(&r.path).is_ok_and(|real| open.contains(&real));
+        let found: Vec<_> = self.records.iter().filter(is_open).map(|r| (r.path.clone(), r.head.clone(), r.written, self.places[r.place].0.first().cloned())).collect();
         let mut rows = vec![];
         for (path, head, written, account) in found {
             let mut session = Session { key: format!("{}:{DESKTOP}-{}", server.tool.id, head.id), kind: DESKTOP.into(), pid: None, account: account.unwrap_or_default(), started_at: Some(head.created), ..row(server) };
+            // The search that has found it can be a minute old.
+            let written = stamp(&path).map_or(written, |(_, at)| at);
             self.fill(&mut session, path, head, now);
             // The app was closed in the middle of this one, and has only opened it again.
             let cut_off = session.status == Status::Busy && written < server.started_at;
@@ -538,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn for_the_desktop_app_alone_the_records_are_searched_less_often() {
+    fn the_conversations_of_the_desktop_app_are_read_every_ten_seconds() {
         let (mut codex, at) = (Codex::new(), now());
         let run = item(json!({ "type": "CommandExecution", "command": ["/bin/zsh", "-lc", "cargo test"] }));
         let works = |codex: &mut Codex, id: &str| codex.record(id, 1, "/w/shop", json!({ "source": "vscode", "originator": "Codex Desktop" }), &[event("task_started"), run.clone()]);
@@ -546,6 +568,33 @@ mod tests {
         assert_eq!(codex.in_app(&[&one], at).len(), 1);
         let two = works(&mut codex, "two");
         assert_eq!([LIST_MS, DESKTOP_LIST_MS].map(|later| codex.in_app(&[&one, &two], at + later).len()), [1, 2]);
+    }
+
+    /// The folders of every day are gone through once in a minute, as long as what the app has open says nothing new.
+    #[test]
+    fn what_the_desktop_app_has_open_says_when_to_search_its_folders() {
+        let (mut codex, at) = (Codex::new(), now());
+        let run = item(json!({ "type": "CommandExecution", "command": ["/bin/zsh", "-lc", "cargo test"] }));
+        let works = |codex: &mut Codex, id: &str, more: Value| codex.record(id, 1, "/w/shop", more, &[event("task_started"), run.clone()]);
+        let app = json!({ "source": "vscode", "originator": "Codex Desktop" });
+        let old = works(&mut codex, "old", app.clone());
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 3_600);
+        File::options().write(true).open(&old).unwrap().set_modified(long_ago).unwrap();
+        let one = works(&mut codex, "one", app.clone());
+        let open = [&old, &one];
+        let started = at - 60_000;
+        let see = |codex: &mut Codex, later: i64| codex.in_app_since(started, &open, at + later).iter().map(|s| (s.session_id.clone().unwrap(), s.subagent_total)).collect::<Vec<_>>();
+        assert_eq!(see(&mut codex, 0), [("one".to_string(), 0)], "nobody has worked on the old one for long");
+
+        // Its helper writes a record that the app does not keep open.
+        works(&mut codex, "helper", json!({ "source": { "subagent": {} }, "originator": "Codex Desktop", "session_id": "one" }));
+        assert_eq!([10_000, 20_000, 50_000].map(|later| see(&mut codex, later)[0].1), [0, 0, 0]);
+        assert_eq!(see(&mut codex, 60_000), [("one".to_string(), 1)]);
+        // The app had the old one open all the time, and now somebody goes on with it: that is seen at once.
+        works(&mut codex, "old", app);
+        let mut both = see(&mut codex, 70_000);
+        both.sort();
+        assert_eq!(both, [("old".to_string(), 0), ("one".to_string(), 1)]);
     }
 
     #[test]
