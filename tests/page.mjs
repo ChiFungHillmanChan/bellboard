@@ -3657,7 +3657,7 @@ try {
     // A Claude Code that is too old is never asked who is signed in. What its agents say of the limits is there all the same.
     await run(`Object.assign(madeAccounts[0], { signedIn: undefined, plan: "", tooOld: true }); isFull(1, null, null); push()`);
     const old = "Not asked who is signed in: that needs Claude Code 2.1.317 or newer.";
-    await shows(async () => (await seen()).slice(0, 2), [["usual account", "", "Not known yet. It shows after the first answer of a Claude Code that is opened here.", old], ["work", "max", "<b>me@example.com</b>", "", "At its limit.", "as of then"]]);
+    await shows(async () => (await seen()).slice(0, 2), [["usual account", "", "This tool has not said how much is used.", old], ["work", "max", "<b>me@example.com</b>", "", "At its limit.", "as of then"]]);
     await run(`madeAccounts[0].limits = [limit(300, 10)]; settings.lang = "zh"; push()`);
     await shows(async () => (await seen())[0].at(-1), "未有查詢誰已登入：這需要 Claude Code 2.1.317 或更新的版本。");
     // One that has been asked, and takes its time.
