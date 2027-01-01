@@ -29,10 +29,11 @@ export function button(cls, onClick) {
 export const createMeter = (...name) => el("span", "meter", ...name, el("i", "", el("b")), el("span"));
 /** From where a limit is near, and from where it is as good as reached. */
 export const levelOf = (percent) => (percent > 90 ? "full" : percent > 70 ? "high" : "fine");
-export function putMeter(node, percent) {
+/** `says`: the number in words, where nobody could know otherwise whether it is what is used or what is left. */
+export function putMeter(node, percent, says = `${Math.round(percent)}%`) {
   node.dataset.level = levelOf(percent);
   node.querySelector("b").style.width = `${Math.min(100, percent)}%`;
-  put(node.lastElementChild, `${Math.round(percent)}%`);
+  put(node.lastElementChild, says);
 }
 
 const asking = new Map(); // a dialog, and what gives its last question the answer

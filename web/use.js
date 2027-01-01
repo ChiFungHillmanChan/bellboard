@@ -22,19 +22,20 @@ function updateLimit(node, l, a) {
   const length = l.minutes % 1440 ? t("use.hours", l.minutes / 60) : t("use.days", l.minutes / 1440);
   node.dataset.level = levelOf(l.percent);
   put(name, [l.models, length].filter(Boolean).join(" · "));
-  put(percent, `${Math.round(l.percent)}%`);
+  const used = Math.round(l.percent);
+  put(percent, t("use.used", used));
   bar.firstChild.style.width = `${Math.min(100, Math.max(0, l.percent))}%`;
   bar.lastChild.hidden = !pace;
   if (pace) bar.lastChild.style.left = `${(pace.gone * 100).toFixed(1)}%`;
   const [at, full] = [untilOf(l.resetsAt * 1000, t), pace?.fullAt ? untilOf(pace.fullAt, t) : ""];
-  put(again, [at && t("use.again", at, span(l.resetsAt * 1000 - Date.now())), pace && t("use.gone", Math.round(pace.gone * 100))].filter(Boolean).join(" "));
-  again.hidden = !again.textContent;
+  // Some tools say on their own screen what is left, and not what is used.
+  put(again, [t("use.left", Math.max(0, 100 - used)), at && t("use.again", at, span(l.resetsAt * 1000 - Date.now())), pace && t("use.gone", Math.round(pace.gone * 100))].filter(Boolean).join(" "));
   put(runs, pace?.reached ? t("use.reached") : full ? t("use.over", full) : pace?.lasts ? t("use.lasts") : "");
   runs.hidden = !runs.textContent;
   runs.classList.toggle("ahead", Boolean(pace?.reached || full));
   // In words for who does not see the bar.
   bar.setAttribute("role", "img");
-  bar.setAttribute("aria-label", t("use.used", Math.round(l.percent)));
+  bar.setAttribute("aria-label", t("use.used", used));
 }
 
 function createAccount() {
@@ -47,10 +48,10 @@ function updateAccount(node, a) {
   const p = node.parts;
   put(p.name, `${toolName(a.tool)} · ${accountName(a)}`);
   put(p.plan, a.plan);
-  put(p.chosen, a.chosen && state.accounts.filter((one) => one.tool === a.tool).length > 1 ? t("accounts.used") : "");
+  put(p.chosen, a.chosen && state.accounts.filter((one) => one.tool === a.tool && !one.watched).length > 1 ? t("accounts.used") : "");
   sync(p.limits, a.limits, (l) => `${l.models ?? ""}:${l.minutes}`, createLimit, (line, l) => updateLimit(line, l, a));
   put(p.full, a.full ? t("accounts.isFull", untilOf(a.until * 1000, t)) : "");
-  const unknown = a.tool === "claude" ? "accounts.noneClaude" : state.settings.usage ? "accounts.none" : "accounts.off";
+  const unknown = !state.settings.usage ? "accounts.off" : a.watched ? "accounts.watched" : "accounts.none";
   put(p.at, a.signedIn === false ? t("accounts.signedOut") : a.limits.length ? t("accounts.at", span(Date.now() - a.at)) : t(unknown));
   put(p.old, a.tooOld ? t("accounts.tooOld") : a.unanswered ? t("accounts.unanswered") : "");
   for (const part of [p.plan, p.chosen, p.full, p.old]) part.hidden = !part.textContent;

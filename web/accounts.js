@@ -11,7 +11,9 @@ import { sync } from "./sync.js";
 let ctx = null; // as the page was last drawn
 
 const of = (tool) => ctx.state.accounts.filter((a) => a.tool === tool);
-const several = (tool) => of(tool).length > 1;
+/** Those that this app opens. The others belong to another program, and are only shown. */
+const toOpen = (tool) => of(tool).filter((a) => !a.watched);
+const several = (tool) => toOpen(tool).length > 1;
 const whole = ({ tool, name }) => `${ctx.toolName(tool)} · ${ctx.accountName({ name })}`;
 
 addSection({
@@ -62,7 +64,7 @@ function createAccount({ tool, name }) {
 function updateAccount(node, a) {
   const { state, t, span, accountName } = ctx;
   const p = node.parts;
-  const choice = several(a.tool);
+  const choice = several(a.tool) && !a.watched;
   p.pick.hidden = !choice;
   p.pick.checked = a.chosen;
   node.classList.toggle("chosen", choice && a.chosen);
@@ -75,14 +77,14 @@ function updateAccount(node, a) {
     const [name, meter, resets] = line.children;
     const length = l.minutes % 1440 ? t("accounts.hours", l.minutes / 60) : t("dur.d", l.minutes / 1440);
     put(name, [l.models, length].filter(Boolean).join(" · "));
-    putMeter(meter, l.percent);
+    putMeter(meter, l.percent, t("use.used", Math.round(l.percent)));
     const again = until(l.resetsAt);
     put(resets, again && t("accounts.resets", again));
   });
   put(p.full, a.full ? t("accounts.isFull", until(a.until)) : "");
-  const unknown = a.tool === "claude" ? "accounts.noneClaude" : state.settings.usage ? "accounts.none" : "accounts.off";
+  const unknown = state.settings.usage ? "accounts.none" : "accounts.off";
   put(p.at, a.signedIn === false ? t("accounts.signedOut") : a.limits.length ? t("accounts.at", span(Date.now() - a.at)) : t(unknown));
-  put(p.old, a.tooOld ? t("accounts.tooOld") : a.unanswered ? t("accounts.unanswered") : "");
+  put(p.old, a.tooOld ? t("accounts.tooOld") : a.unanswered ? t("accounts.unanswered") : a.watched ? t("accounts.watched") : "");
   for (const part of [p.plan, p.email, p.full, p.old]) part.hidden = !part.textContent;
 }
 
@@ -117,14 +119,14 @@ function drawRules(node, used) {
 let saving = false; // the app has not answered yet
 
 /** The accounts that a rule can name. */
-const choices = () => ctx.state.accounts.filter(({ tool }) => several(tool)).map((a) => [a.id, whole(a)]);
+const choices = () => ctx.state.accounts.filter(({ tool, watched }) => several(tool) && !watched).map((a) => [a.id, whole(a)]);
 
 function openRule() {
   if ($("rule").open || saving) return;
   $("rule-folder").value = "";
   put($("rule-error"), "");
   // One for the account that is used anyway changes little.
-  const other = ctx.state.accounts.find(({ tool, chosen }) => several(tool) && !chosen);
+  const other = ctx.state.accounts.find(({ tool, chosen, watched }) => several(tool) && !chosen && !watched);
   drawOptions($("rule-account"), choices(), other?.id);
   $("rule").showModal();
   drawRule(ctx);

@@ -890,7 +890,7 @@ function render() {
   });
   $("say-text").title = withKeys($("say-text").getAttribute("aria-label"), "say");
   renderNew();
-  if (state) drawEditor({ state, tools: state.tools, t, accountsOf, accountWords, chosenName, foldersBefore, inFull, scheduleReason, scheduleFailed, keepSchedule });
+  if (state) drawEditor({ state, tools: state.tools, t, accountsOf: toOpen, accountWords, chosenName, foldersBefore, inFull, scheduleReason, scheduleFailed, keepSchedule });
   if (state) drawRule(forAccounts());
   renderSettings();
   renderUse();
@@ -953,9 +953,15 @@ function onState(next) {
 
 // ---- the accounts of the tools
 const accountsOf = (tool) => (state?.accounts ?? []).filter((a) => a.tool === tool);
+/** Those that an agent can be opened with here: see `watched` in core/src/types.rs. */
+const toOpen = (tool) => accountsOf(tool).filter((a) => !a.watched);
 const accountName = (a) => a.name || t("accounts.usual");
 /** The one that new agents of this tool use. */
 const chosenName = (tool) => accountsOf(tool).find((a) => a.chosen)?.name ?? "";
+
+/** So long after it was read a number is an old one, in milliseconds: while the window is open every account is asked more
+ *  often than that. */
+const READ_LATELY = 45 * 60_000;
 
 /** In the bar: an account by its fullest limit, and the fullest first, as many as there is room for. Which of them, the
  *  user says in Settings: all, those that are near a limit, or none. A click shows every limit of each of them, so
@@ -968,11 +974,14 @@ function renderUsage() {
   // There is little room here, so the usual one has no name.
   const name = (a) => [shortTool(a.tool), a.name].filter(Boolean).join(" · ");
   $("usage").hidden = !all.length;
-  $("usage").title = [t("use.open"), ...used.map((a) => `${name(a)} ${Math.round(a.most)}%`)].join("\n");
+  // A number that nobody has read for a while does not look like one of now.
+  const old = (a) => Date.now() - a.at > READ_LATELY;
+  $("usage").title = [t("use.open"), ...used.map((a) => `${name(a)} ${t("use.used", Math.round(a.most))}${old(a) ? `, ${t("accounts.at", span(Date.now() - a.at))}` : ""}`)].join("\n");
   sync($("usage"), used.length ? used : [{ door: true }], (a) => (a.door ? " door" : a.id), (a) => (a.door ? el("em", "door") : createMeter(el("em"))), (node, a) => {
     if (a.door) return put(node, t("use.door"));
-    putMeter(node, a.most);
+    putMeter(node, a.most, t("use.used", Math.round(a.most)));
     put(node.firstElementChild, name(a));
+    node.classList.toggle("old", old(a));
   });
 }
 
@@ -1040,7 +1049,10 @@ function leaveButton() {
 
 /** Claude Code can go on with a conversation with another account. The others have no way to. */
 function renderSideAccount(s) {
-  const list = accountsOf("claude");
+  // The one that it has is there in any case, also where that is listed under another name or not opened from here.
+  const own = s?.account ?? "";
+  const list = accountsOf("claude").filter((a) => !a.watched || a.name === own);
+  if (own && !list.some((a) => a.name === own)) list.push({ id: `claude@${own}`, name: own });
   const select = $("side-account");
   select.hidden = list.length < 2 || !canChange(s) || side.current.starting !== null;
   if (select.hidden || document.activeElement === select) return;
@@ -1181,7 +1193,7 @@ function renderNew() {
   if (!$("new").open || !state) return;
   put($("new-h"), t(chosen === SHELL ? "newTerminal" : "newAgent"));
   drawCards($("tools"), "tool", state.tools.filter((tool) => tool.installed).map(({ id }) => [id, toolName(id)]), chosen, (id) => { chosen = id; byHand = false; put($("new-error"), ""); renderNew(); });
-  const accounts = accountsOf(chosen);
+  const accounts = toOpen(chosen);
   const rule = byHand ? null : ruleOf(chosen, $("folder").value.trim(), state.rules);
   if (!byHand) account = rule?.name ?? chosenName(chosen);
   // The app has told of no rule then, and perhaps not of every account. The one that stands there is what the agent gets.

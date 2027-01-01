@@ -88,6 +88,7 @@ select {
 .usage .meter span { color: var(--text); font-weight: 500; }
 .usage .meter[data-level="high"] span { color: var(--orange-text); }
 .usage .meter[data-level="full"] span { color: var(--red-text); }
+.usage .meter.old span { color: var(--second); font-weight: 400; }
 /* Where no account is shown, a word leads to all of them. */
 .usage .door { display: grid; align-content: center; height: 34px; font: 500 13px/1.2 var(--ui); color: var(--second); font-style: normal; }
 .usage:hover .door { color: var(--text); }

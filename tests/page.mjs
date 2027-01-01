@@ -827,20 +827,26 @@ try {
     assert.equal(await run(`return $$("#in-line")[0].hidden`), true, "nobody waits");
     assert.equal(await run(`return $$("#usage")[0].hidden`), true, "nothing is known");
     await run(`${accounts} push()`);
-    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Codex14%", "fine"]], "every account that has a limit, the fullest first: one without limits has nothing to show");
+    assert.deepEqual(await usage(), [["Claude91% used", "full"], ["Codex14% used", "fine"]], "every account that has a limit, the fullest first: one without limits has nothing to show");
     await run(`settings.showUse = "limit"; push()`);
-    assert.deepEqual(await usage(), [["Claude91%", "full"]], "where the user wants only those near a limit, one with room to spare is not there");
+    assert.deepEqual(await usage(), [["Claude91% used", "full"]], "where the user wants only those near a limit, one with room to spare is not there");
     await run(`madeAccounts[1].limits = [limit(300, 75), limit(10080, 20)]; push()`);
-    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Claude · work75%", "high"]], "also one that new agents do not use, by its fullest limit");
+    assert.deepEqual(await usage(), [["Claude91% used", "full"], ["Claude · work75% used", "high"]], "also one that new agents do not use, by its fullest limit");
     await run(`settings.showUse = "all"; push()`);
-    assert.deepEqual(await usage(), [["Claude91%", "full"], ["Claude · work75%", "high"], ["Codex14%", "fine"]]);
+    assert.deepEqual(await usage(), [["Claude91% used", "full"], ["Claude · work75% used", "high"], ["Codex14% used", "fine"]]);
     await run(`settings.showUse = "off"; push()`);
     assert.deepEqual([await usage(), await door()], [[], [true, "Use"]], "and none: a word alone leads to all of them");
     await run(`settings.showUse = "limit"; madeAccounts[0].limits = [limit(300, 70)]; madeAccounts[1].limits = [limit(300, 20)]; push()`);
     assert.deepEqual([await usage(), await door()], [[], [true, "Use"]], "while no account is near a limit the bar says nothing of them");
     await run(`madeAccounts[0].limits = [limit(300, 70.5)]; push()`);
-    assert.deepEqual([await usage(), await door()], [[["Claude71%", "high"]], [true, ""]], "it is there from where its bar changes colour");
-    assert.deepEqual(await run(`const use = $$("#usage")[0]; return [use.title.split("\\n"), use.getAttribute("aria-haspopup")]`), [["Show how much of each plan is used", "Claude 71%"], "dialog"]);
+    assert.deepEqual([await usage(), await door()], [[["Claude71% used", "high"]], [true, ""]], "it is there from where its bar changes colour");
+    assert.deepEqual(await run(`const use = $$("#usage")[0]; return [use.title.split("\\n"), use.getAttribute("aria-haspopup")]`), [["Show how much of each plan is used", "Claude 71% used"], "dialog"]);
+    // One that nobody could read since this morning is not shown like one of now.
+    const old = () => run(`await wait(50); return [$$("#usage .meter")[0].classList.contains("old"), $$("#usage")[0].title.split("\\n")[1]]`);
+    await run(`madeAccounts[0].at = Date.now() - 3 * 3600_000; push()`);
+    assert.deepEqual(await old(), [true, "Claude 71% used, as of 3 h 0 min ago"]);
+    await run(`madeAccounts[0].at = Date.now(); push()`);
+    assert.deepEqual(await old(), [false, "Claude 71% used"]);
     await click("#usage");
     await shows(() => run(`return [$$("#use")[0].open, $$("#use-h")[0].textContent, $$("#settings")[0].hidden]`), [true, "Plan use", true], "a click shows the use, and Settings stays closed");
     await strike("Escape", 27);
@@ -864,24 +870,24 @@ try {
       [...one.querySelectorAll(":scope > p")].filter((n) => !n.hidden && n.textContent).map((n) => n.textContent.replace(/of \\d+ s ago/, "of … s ago"))]) : null`);
     await shows(use, [
       ["Claude Code · usual account", "max", "New agents use this", [
-        ["5-hour limit", "43%", "42.6%", 70, "fine", "Resets …, in 1 h 30 min. 70% of its time has passed.", "At this pace it lasts until it resets.", false],
-        ["7-day limit", "91%", "91%", 57, "full", "Resets …, in 3 d. 57% of its time has passed.", "At this pace it is used up by …, before it resets.", true],
+        ["5-hour limit", "43% used", "42.6%", 70, "fine", "57% left. Resets …, in 1 h 30 min. 70% of its time has passed.", "At this pace it lasts until it resets.", false],
+        ["7-day limit", "91% used", "91%", 57, "full", "9% left. Resets …, in 3 d. 57% of its time has passed.", "At this pace it is used up by …, before it resets.", true],
       ], ["as of … s ago"]],
-      ["Claude Code · work", "<img src=x onerror=window.hacked=1>", null, [["5-hour limit", "100%", "100%", 80, "full", "Resets …, in 1 h 0 min. 80% of its time has passed.", "This limit is used up.", true]], ["as of … s ago"]],
-      ["Codex · usual account", "max", null, [["GPT · 7-day limit", "14%", "14%", null, "fine", null, null, false]], ["as of 2 min ago"]],
+      ["Claude Code · work", "<img src=x onerror=window.hacked=1>", null, [["5-hour limit", "100% used", "100%", 80, "full", "0% left. Resets …, in 1 h 0 min. 80% of its time has passed.", "This limit is used up.", true]], ["as of … s ago"]],
+      ["Codex · usual account", "max", null, [["GPT · 7-day limit", "14% used", "14%", null, "fine", "86% left.", null, false]], ["as of 2 min ago"]],
     ]);
     assert.deepEqual(await run(`return [$$("#use img").length, window.hacked ?? 0, $$("#use-about")[0].textContent, $$("#use-mark")[0].checkVisibility(), $$("#use-body .use-bar").map((bar) => bar.getAttribute("aria-label"))]`),
       [0, 0, "How much of each plan is used, as its tool last said.", true, ["43% used", "91% used", "100% used", "14% used"]], "a plan is text, and each bar has words for who cannot see it");
     // It follows the board while it is open.
     await run(`madeAccounts[0].limits[0].percent = 55; push()`);
-    await shows(async () => (await use())[0][3][0].slice(1, 3), ["55%", "55%"]);
+    await shows(async () => (await use())[0][3][0].slice(1, 3), ["55% used", "55%"]);
     // What was read three days ago says what was used then, and nothing about how a limit runs now: of the four days
     // of the week that have passed, three came after it, and the five hours had not begun. A fifth of the week in
     // its first day would be all of it in five, if anybody knew that it went on like that.
     await run(`madeAccounts[0].at = Date.now() - 3 * 86400000; madeAccounts[0].limits[1].percent = 20; push()`);
     await shows(async () => (await use())[0].slice(3), [[
-      ["5-hour limit", "55%", "55%", null, "fine", "Resets …, in 1 h 30 min.", null, false],
-      ["7-day limit", "20%", "20%", 57, "fine", "Resets …, in 3 d. 57% of its time has passed.", null, false],
+      ["5-hour limit", "55% used", "55%", null, "fine", "45% left. Resets …, in 1 h 30 min.", null, false],
+      ["7-day limit", "20% used", "20%", 57, "fine", "80% left. Resets …, in 3 d. 57% of its time has passed.", null, false],
     ], ["as of 3 d ago"]]);
     await run(`madeAccounts[0].at = Date.now(); madeAccounts[0].limits[1].percent = 91; push()`);
     await shows(async () => (await use())[0][3][1][6], "At this pace it is used up by …, before it resets.");
@@ -905,10 +911,35 @@ try {
     await run(`$$("#settings-done")[0].click()`);
   });
 
+  await scene("an account of cswap is shown with its use, and is not offered for an agent that opens here", async () => {
+    await run(`${accounts} madeAccounts.splice(2, 0, A("claude@cswap-1", false, { watched: true, email: "me_work.example", limits: [limit(10080, 2), { ...limit(10080, 77), models: "Fable" }] }));
+      push({ id: "A", account: "cswap-1" }); on["settings-asked"]({ payload: "accounts" })`);
+    /** Each account of Claude Code in Settings: its name, whether it can be chosen, its e-mail, its limits, and what is said below. */
+    const all = () => run(`return $$("#settings-body .rows")[0].children.length ? [...$$("#settings-body .rows")[0].children].map((n) => [n.querySelector("b").textContent, n.querySelector("input").checkVisibility(),
+      n.children[1].textContent, [...n.querySelectorAll(".meter span")].map((m) => m.textContent), n.lastChild.textContent]) : null`);
+    await shows(all, [
+      ["usual account", true, "", ["43% used", "91% used"], ""],
+      ["work", true, "<b>me@example.com</b>", [], ""],
+      ["cswap-1", false, "me_work.example", ["2% used", "77% used"], "Kept by cswap and opened with cswap run. Its use is asked for only while it is open."],
+    ]);
+    const offered = (what) => run(`return [...$$(what)[0].options].map((o) => o.value)`.replace("what", JSON.stringify(what)));
+    await run(`$$("#rule-add")[0].scrollIntoView({ block: "nearest" })`);
+    await click("#rule-add");
+    await shows(() => offered("#rule-account"), ["claude", "claude@work"]);
+    await strike("Escape", 27);
+    await run(`$$("#settings-done")[0].click(); $$("[data-new]")[0].click()`);
+    await shows(async () => (await offered("#account")).slice(0, 2), ["", "work"]);
+    assert.equal((await offered("#account")).includes("cswap-1"), false);
+    await strike("Escape", 27);
+    // Its agent says whose it is, and can go on with one of the others.
+    await run(`$$(".row .name")[0].click()`);
+    await shows(async () => [await run(`return $$("#side-account")[0].value`), await offered("#side-account")], ["cswap-1", ["", "work", "cswap-1"]]);
+  });
+
   await scene("an account that the page cannot read costs only itself, and never the rest", async () => {
     await run(`${accounts} const [first] = madeAccounts, without = (what) => ({ ...first, id: "claude@" + what, name: what, [what]: undefined });
       madeAccounts = [null, "claude", {}, without("tool"), without("limits"), without("name"), { ...first, id: undefined, name: "id" }, ...madeAccounts]; settings.showUse = "all"; push({ id: "A" }, { id: "B", account: "work" })`);
-    await shows(() => run(`return [$$(".row .name").map((n) => n.textContent), $$("#usage .meter").map((m) => m.textContent)]`), [["A", "B"], ["Claude91%", "Codex14%"]], "the board and the bar");
+    await shows(() => run(`return [$$(".row .name").map((n) => n.textContent), $$("#usage .meter").map((m) => m.textContent)]`), [["A", "B"], ["Claude91% used", "Codex14% used"]], "the board and the bar");
     await run(`$$(".row .name")[1].click()`);
     await shows(() => run(`return [$$("#side-name")[0].textContent, $$("#side-account option").map((o) => o.textContent)]`), ["B", ["Account: usual account", "Account: work"]], "the panel");
     await run(`on["settings-asked"]({ payload: "accounts" })`);
@@ -1174,7 +1205,7 @@ try {
     assert.deepEqual(rows.map(([, on]) => on ?? "always"), ["true", "true", ...(mac ? ["false"] : []), "always", ...(mac ? ["always"] : []), "always", "always"]);
     for (const [label, on, name] of rows) assert.equal(label, on ? name : null, "a switch has the name of its row");
     assert.match(rows[0][3], /github\.com/);
-    for (const word of ["“claude auth status”", "“claude --version”", "“codex app-server”", "“agy usage”", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][3].includes(word), word);
+    for (const word of ["“claude auth status”", "“/usage”", "“claude --version”", "“codex app-server”", "“agy usage”", "Anthropic", "OpenAI", "Google"]) assert.ok(rows[1][3].includes(word), word);
     assert.match(rows.at(mac ? -4 : -3)[3], /30 seconds.*“claude agents --json”.*no switch/);
     if (mac) assert.match(rows.at(-3)[3], /shell.*no switch/);
     assert.deepEqual([rows.at(-2)[2], /starts it by itself.*your own choice.*no switch/.test(rows.at(-2)[3])], ["Start agents that wait in line", true]);
@@ -1186,7 +1217,7 @@ try {
     for (const lang of ["zh", "en"]) for (let width = 560; width < 1300; width += 45) {
       await resize(width);
       const lines = await run(`settings.lang = "${lang}"; push(); await wait(20); return $$("#settings-body .command").map((n) => n.getClientRects().length)`);
-      assert.deepEqual(lines, Array(lang === "zh" ? 6 : 5).fill(1), `${lang}, ${width}`);
+      assert.deepEqual(lines, Array(lang === "zh" ? 7 : 6).fill(1), `${lang}, ${width}`);
     }
     await send("Emulation.clearDeviceMetricsOverride");
   });
