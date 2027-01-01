@@ -2,19 +2,20 @@
 //!
 //! - Codex: its own app server, `account/read` and `account/rateLimits/read`.
 //! - Antigravity: `agy usage --json`.
-//! - Claude Code: `claude auth status` says who is signed in. The limits it gives only to a status
-//!   line, inside a session that has had an answer: see `status_line`.
+//! - Claude Code: `claude auth status` says who is signed in, and the report of its `/usage` how much is used. That
+//!   asks no model and costs nothing of the plan. A session that this app opens says it in between too: see
+//!   `status_line`.
 //!
 //! No sign-in is ever read here. What a program does not say is not known, and shown as such.
 
 use crate::accounts::Account;
-use crate::cli::{answer_within, behind, stop_all};
+use crate::cli::{answer_within, behind_all_else, stop_all};
 use crate::tools::Programs;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::channel;
@@ -25,11 +26,11 @@ const HOUR: u64 = 60;
 const DAY: u64 = 24 * HOUR;
 
 /// One limit of a plan.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limit {
     /// The models it counts for, when a plan has several limits of one length.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub models: String,
     pub minutes: u64,
     /// Used, from 0 to 100.
@@ -45,6 +46,9 @@ pub struct Usage {
     pub signed_in: Option<bool>,
     pub plan: String,
     pub email: String,
+    /// One person can have a plan of their own and one of a company with the same e-mail. Only to tell those apart.
+    #[serde(skip)]
+    pub org: String,
     pub limits: Vec<Limit>,
     /// When the limits were read, in milliseconds.
     pub at: Option<i64>,
@@ -62,6 +66,22 @@ impl Usage {
         self.limits.retain(|l| l.resets_at.is_none_or(|at| at * 1000 > now));
         self
     }
+
+    /// With what was read elsewhere at this time, where that is newer. It need not have every limit, and then the time
+    /// stays that of the others: no number is ever said to be newer than it is.
+    pub fn with_newer(mut self, at: i64, limits: Vec<Limit>) -> Self {
+        if limits.is_empty() || self.at.is_some_and(|before| before >= at) {
+            return self;
+        }
+        let same = |a: &Limit, b: &Limit| a.models == b.models && a.minutes == b.minutes;
+        if self.at.is_none() || self.limits.iter().all(|old| limits.iter().any(|new| same(old, new))) {
+            self.at = Some(at);
+        }
+        self.limits.retain(|old| !limits.iter().any(|new| same(old, new)));
+        self.limits.extend(limits);
+        self.limits.sort_by_key(|l| (!l.models.is_empty(), l.minutes));
+        self
+    }
 }
 
 fn text(v: &Value) -> String {
@@ -72,7 +92,33 @@ fn text(v: &Value) -> String {
 fn claude_account(answer: &str) -> Option<Usage> {
     let v: Value = serde_json::from_str(answer).ok()?;
     let signed_in = Some(v["loggedIn"].as_bool()?);
-    Some(Usage { signed_in, plan: text(&v["subscriptionType"]), email: text(&v["email"]), ..Usage::default() })
+    Some(Usage { signed_in, plan: text(&v["subscriptionType"]), email: text(&v["email"]), org: text(&v["orgId"]), ..Usage::default() })
+}
+
+/// While it is answered Claude Code lists this question among its sessions, as one that works. By this id the board knows
+/// that it is no agent. It is always the same one, so that is also so for a question that an app before this one asked.
+pub(crate) const QUESTION_ID: &str = "be11b0a2-d000-4000-8000-000000000001";
+
+/// The documented way to the report of `/usage`, as a message of its own: see `SDKUsageReport` in the reference of the
+/// Agent SDK. Nothing is kept of it, and none of the user's hooks or servers is started for it.
+const REPORT: [&str; 10] = ["-p", "/usage", "--output-format=stream-json", "--verbose", "--no-session-persistence", "--session-id", QUESTION_ID, "--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#];
+
+/// What that prints: JSON on each line, and the report beside one of the messages. Nothing when there is none, as while
+/// the maker does not answer. A limit of a kind that is not known here has a length that is not known either.
+fn claude_report(said: &str) -> Option<Vec<Limit>> {
+    let report = said.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|v| v.get("usage_report").filter(|report| report.is_object()).cloned())?;
+    let one = |row: &Value| {
+        let label = || ["model", "surface"].iter().find_map(|of| row["scope"][*of]["display_name"].as_str());
+        let (minutes, models) = match row["kind"].as_str()? {
+            "session" => (5 * HOUR, ""),
+            "weekly_all" => (7 * DAY, ""),
+            "weekly_scoped" => (7 * DAY, label()?),
+            _ => return None,
+        };
+        let resets_at = crate::transcript::time_ms(&row["resets_at"]).map(|ms| ms / 1000);
+        Some(Limit { models: models.into(), minutes, percent: row["percent"].as_f64()?, resets_at })
+    };
+    Some(report["rate_limits"]["limits"].as_array()?.iter().filter_map(one).collect())
 }
 
 /// The `rate_limits` that Claude Code gives to a status line.
@@ -122,7 +168,7 @@ fn command(program: &Path, programs: &Programs, home: &Path, account: Option<&Ac
     if let Some(account) = account {
         account.tell(&mut command);
     }
-    behind(&mut command);
+    behind_all_else(&mut command);
     command
 }
 
@@ -137,40 +183,60 @@ fn is_new_enough(said: &str) -> bool {
     numbers.collect::<Option<Vec<u64>>>().is_some_and(|version| version.len() == 3 && version[..] >= ASKED_SAFELY[..])
 }
 
-/// `claude auth status`, from its start until it has ended. It can be renewing the sign-in of the user, and one that is
-/// ended before it has saved that can cost them the sign-in. So this app never ends it. Nobody has to wait for it either:
-/// whoever has this looks now and then. When this is dropped, or the app ends, it goes on and ends by itself.
+/// `claude auth status`, and then its `/usage`, each from its start until it has ended. Both can be renewing the sign-in
+/// of the user, and one that is ended before it has saved that can cost them the sign-in. So this app never ends them.
+/// Nobody has to wait for them either: whoever has this looks now and then. When this is dropped, or the app ends, the
+/// one that runs goes on and ends by itself.
 pub struct Question {
     asks: Child,
     /// It writes into a file that has no name any more. Into a pipe it could not write once the app has ended, and that
     /// could end it too.
     said: File,
+    /// How much is used, for when it is known who it is.
+    then: Option<Command>,
+    drafts: PathBuf,
+    /// What the first one has said, while the second one runs.
+    who: Option<Usage>,
 }
 
 /// What came of asking Claude Code who is signed in.
 pub enum Said {
     Known(Usage),
     /// It has not ended yet.
-    NotYet(Question),
+    NotYet(Box<Question>),
     /// Nothing that anybody understands, or it did not start. What was known stands.
     Nothing,
 }
 
+fn start(mut command: Command, drafts: &Path) -> io::Result<(Child, File)> {
+    let said = nameless(drafts)?;
+    Ok((command.stdout(said.try_clone()?).spawn()?, said))
+}
+
 impl Question {
-    fn new(mut command: Command, drafts: &Path) -> io::Result<Self> {
-        let said = nameless(drafts)?;
-        let asks = command.stdout(said.try_clone()?).spawn()?;
-        Ok(Question { asks, said })
+    fn new(who: Command, used: Command, drafts: &Path) -> io::Result<Self> {
+        let (asks, said) = start(who, drafts)?;
+        Ok(Question { asks, said, then: Some(used), drafts: drafts.into(), who: None })
     }
 
-    /// Nothing while it goes on. It waits for nothing, and once it has ended the system can forget it.
+    /// Nothing while it goes on. It waits for nothing, and once it has ended the system can forget it. Without an answer
+    /// to the second question the limits are empty, and who it is stands all the same.
     pub fn ended(&mut self) -> Option<Said> {
         if matches!(self.asks.try_wait(), Ok(None)) {
             return None;
         }
         let mut said = String::new();
-        let read = self.said.rewind().and_then(|()| self.said.read_to_string(&mut said));
-        Some(read.ok().and_then(|_| claude_account(&said)).map_or(Said::Nothing, Said::Known))
+        if self.said.rewind().and_then(|()| self.said.read_to_string(&mut said)).is_err() {
+            said.clear();
+        }
+        if let Some(who) = self.who.take() {
+            return Some(Said::Known(Usage { limits: claude_report(&said).unwrap_or_default(), ..who }));
+        }
+        let Some(who) = claude_account(&said) else { return Some(Said::Nothing) };
+        let used = self.then.take().filter(|_| who.signed_in == Some(true)).and_then(|used| start(used, &self.drafts).ok());
+        let Some((asks, said)) = used else { return Some(Said::Known(who)) };
+        (self.asks, self.said, self.who) = (asks, said, Some(who));
+        None
     }
 
     fn within(mut self, longest: Duration) -> Said {
@@ -178,7 +244,7 @@ impl Question {
         loop {
             match self.ended() {
                 Some(said) => return said,
-                None if Instant::now() >= deadline => return Said::NotYet(self),
+                None if Instant::now() >= deadline => return Said::NotYet(Box::new(self)),
                 None => std::thread::sleep(Duration::from_millis(10)),
             }
         }
@@ -209,14 +275,14 @@ fn nameless(folder: &Path) -> io::Result<File> {
     }
 }
 
-/// Who is signed in. The limits come from the status line. It says its version first, each time: it can have been put
-/// back to an older one since. That question can be ended when it takes too long, and the one about the sign-in never:
+/// Who is signed in, and how much is used; when that was, the caller knows. It says its version first, each time: it can
+/// have been put back to an older one since. That question can be ended when it takes too long, and the other two never:
 /// after `longest` whoever asks goes on without the answer. `drafts`: where the app may write.
 pub fn ask_claude(claude: &Path, programs: &Programs, home: &Path, account: &Account, drafts: &Path, longest: Duration) -> Said {
     let command = |words: &[&str]| command(claude, programs, home, Some(account), words);
     match answer_within(command(&["--version"]), TIMEOUT) {
         Ok((good, said)) if !good || !is_new_enough(&said) => Said::Known(Usage { too_old: true, ..Usage::default() }),
-        Ok(_) => Question::new(command(&["auth", "status"]), drafts).map_or(Said::Nothing, |question| question.within(longest)),
+        Ok(_) => Question::new(command(&["auth", "status"]), command(&REPORT), drafts).map_or(Said::Nothing, |question| question.within(longest)),
         Err(_) => Said::Nothing,
     }
 }
@@ -328,9 +394,22 @@ mod tests {
             assert_eq!(ask(version), (Some(old.clone()), "--version, .claude-work\n".into()), "{version}");
         }
         let (usage, asked) = ask("echo '2.1.317 (Claude Code)'");
-        assert_eq!((usage.unwrap().signed_in, asked.as_str()), (Some(true), "--version, .claude-work\nauth status, .claude-work\n"));
+        let report = format!("{}, .claude-work\n", REPORT.join(" "));
+        assert_eq!((usage.unwrap().signed_in, asked), (Some(true), format!("--version, .claude-work\nauth status, .claude-work\n{report}")));
         assert_eq!(fs::read_dir(dir.path().join("data/usage")).unwrap().count(), 0, "nothing of the answer is left on the disk");
         assert!(matches!(ask_stand_in(dir.path(), "#!/nowhere\n", TIMEOUT), Said::Nothing), "it said nothing, so what is known stands");
+    }
+
+    /// Nobody waits for these numbers, and the agents of the user may need the processor.
+    #[cfg(unix)]
+    #[test]
+    fn whoever_is_asked_lets_the_agents_go_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "#!/bin/sh\nps -o nice= -p $$ >> \"$0-nice\"\necho '2.1.317 (Claude Code)'\n";
+        ask_stand_in(dir.path(), script, TIMEOUT);
+        let nice = fs::read_dir(dir.path()).unwrap().flatten().find(|one| one.file_name().to_string_lossy().ends_with("-nice")).map(|one| fs::read_to_string(one.path()).unwrap());
+        let own = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        assert!(nice.as_ref().is_some_and(|nice| nice.lines().count() > 1 && nice.lines().all(|line| line.trim().parse::<i32>().is_ok_and(|nice| nice > own))), "{nice:?}");
     }
 
     /// The real one can be renewing a sign-in meanwhile, and saves that before it ends.
@@ -348,6 +427,7 @@ mod tests {
         };
         let script = r#"#!/bin/sh
 [ "$1" = --version ] && { echo '2.1.400 (Claude Code)'; exit; }
+[ "$1" = -p ] && exit
 tries=0; while [ ! -e go ] && [ $tries -lt 600 ]; do tries=$((tries + 1)); sleep 0.05; done
 echo '{"loggedIn":true,"email":"me@example.com"}' && echo saved >> saved
 "#;
@@ -371,6 +451,59 @@ echo '{"loggedIn":true,"email":"me@example.com"}' && echo saved >> saved
         drop(ask());
         fs::write(dir.path().join("go"), "").unwrap();
         until("it has saved all the same", &mut || there("saved") == "saved\nsaved\n");
+    }
+
+    /// The report of a plan as Claude Code 2.1.358 gives it, between the other lines that it prints.
+    fn report(limits: &str) -> String {
+        let lines = [r#"{"type":"system","subtype":"init"}"#, &format!(r#"{{"type":"assistant","message":{{"content":[]}},"usage_report":{{"session":{{}},"rate_limits":{{"limits":{limits}}}}}}}"#), r#"{"type":"result","num_turns":0}"#];
+        lines.join("\n")
+    }
+
+    /// The limit for one model can be the one that is nearly used up, while the one for all of them has room.
+    #[test]
+    fn the_report_of_claude_has_the_limit_of_a_single_model_too() {
+        let said = report(
+            r#"[{"kind":"session","percent":12.5,"resets_at":null,"scope":null},
+            {"kind":"weekly_all","percent":56,"resets_at":"2027-01-04T20:00:00+00:00","scope":null},
+            {"kind":"weekly_scoped","percent":77,"resets_at":"2027-01-04T20:00:00+00:00","scope":{"model":{"display_name":"Fable"},"surface":null}},
+            {"kind":"weekly_scoped","percent":3,"resets_at":null,"scope":{"model":null,"surface":{"display_name":"Design"}}},
+            {"kind":"weekly_scoped","percent":4,"resets_at":null,"scope":null},
+            {"kind":"monthly_new","percent":5,"resets_at":null,"scope":null},
+            {"kind":"weekly_all","resets_at":null}]"#
+                .replace('\n', "")
+                .as_str(),
+        );
+        let again = Some(1_799_092_800);
+        let expected = [limit("", 300, 12.5, None), limit("", 10_080, 56.0, again), limit("Fable", 10_080, 77.0, again), limit("Design", 10_080, 3.0, None)];
+        assert_eq!(claude_report(&said).unwrap(), expected, "what it does not know is left out, never guessed");
+        assert_eq!(claude_report(&report("[]")), Some(vec![]), "a plan without limits");
+        for nothing in [report("null"), String::new(), "[1]\n7\nnot json".into(), r#"{"type":"assistant","message":{}}"#.into()] {
+            assert_eq!(claude_report(&nothing), None, "{nothing}");
+        }
+    }
+
+    /// Both questions can take their time, and neither is ended. Nobody who is signed out is asked for a plan.
+    #[cfg(unix)]
+    #[test]
+    fn how_much_is_used_is_asked_once_it_is_known_who_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = |signed_in: bool| {
+            let said = report(r#"[{"kind":"weekly_all","percent":56,"resets_at":null}]"#);
+            format!("#!/bin/sh\ncase \"$1\" in --version) echo 2.1.400 ;; auth) echo '{{\"loggedIn\":{signed_in},\"email\":\"me@example.com\"}}' ;; -p) echo >> plans; sleep 0.6; cat <<'END'\n{said}\nEND\n;; esac\n")
+        };
+        let Said::NotYet(mut question) = ask_stand_in(dir.path(), &script(true), Duration::from_millis(300)) else { panic!("it has not said how much is used") };
+        let began = Instant::now();
+        let usage = loop {
+            assert!(began.elapsed() < Duration::from_secs(20), "it never answered");
+            match question.ended() {
+                Some(said) => break known(said).unwrap(),
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        assert_eq!((usage.signed_in, usage.email.as_str(), usage.limits), (Some(true), "me@example.com", vec![limit("", 10_080, 56.0, None)]));
+        let out = known(ask_stand_in(dir.path(), &script(false), TIMEOUT)).unwrap();
+        assert_eq!((out.signed_in, out.limits), (Some(false), vec![]));
+        assert_eq!(fs::read_to_string(dir.path().join("plans")).unwrap().len(), 1);
     }
 
     #[test]
@@ -413,6 +546,21 @@ echo '{"loggedIn":true,"email":"me@example.com"}' && echo saved >> saved
         let expected = [limit("Claude and GPT", 10_080, 100.0, None), limit("Gemini", 300, 0.0, None), limit("Gemini", 10_080, 20.0, Some(1_798_761_600))];
         assert_eq!(antigravity_limits(&answer).unwrap(), expected, "what it does not know is left out, never guessed");
         assert_eq!(antigravity_limits("Sign in required"), None);
+    }
+
+    /// A status line can have written its numbers down days ago, or a moment ago, and it never has those of one model.
+    #[test]
+    fn the_newest_number_of_each_limit_counts() {
+        let (week, fable) = (|percent| limit("", 10_080, percent, None), limit("Fable", 10_080, 77.0, None));
+        let report = Usage { limits: vec![week(56.0), fable.clone()], at: Some(1_000), ..Usage::default() };
+        assert_eq!(report.clone().with_newer(900, vec![week(12.0)]), report, "an old one never takes the place of a newer one");
+        assert_eq!(report.clone().with_newer(2_000, vec![]), report);
+        let mixed = report.clone().with_newer(2_000, vec![limit("", 300, 5.0, None), week(57.0)]);
+        assert_eq!((mixed.limits, mixed.at), (vec![limit("", 300, 5.0, None), week(57.0), fable], Some(1_000)), "the time is that of the oldest one");
+        let all = Usage { limits: vec![week(56.0)], at: Some(1_000), ..Usage::default() }.with_newer(2_000, vec![week(57.0)]);
+        assert_eq!((all.limits, all.at), (vec![week(57.0)], Some(2_000)));
+        let alone = Usage::default().with_newer(900, vec![week(12.0)]);
+        assert_eq!((alone.limits, alone.at), (vec![week(12.0)], Some(900)), "without a report it is all that is known");
     }
 
     #[test]

@@ -52,13 +52,13 @@ impl Words {
         self.pick(format!("更新到 {version}…"), format!("Update to {version}…"))
     }
 
-    /// "Claude Code · work   5 h 43%, 7 d 20%"
+    /// "Claude Code · work   5 h 43%, 7 d 20% used"
     pub fn account(self, a: &AccountInfo) -> String {
         let limits: Vec<String> = a.usage.limits.iter().map(|l| self.limit(l)).collect();
         let says = match a.usage.signed_in {
             Some(false) => self.pick("未登入", "not signed in"),
             _ if limits.is_empty() => self.pick("未有用量", "use not known yet"),
-            _ => limits.join(&self.pick("，", ", ")),
+            _ => self.pick(format!("已用 {}", limits.join("，")), format!("{} used", limits.join(", "))),
         };
         format!("{}   {says}", account_name(a))
     }
@@ -109,8 +109,8 @@ mod tests {
         let limit = |minutes, percent| Limit { models: String::new(), minutes, percent, resets_at: None };
         let mut a = AccountInfo { id: "claude@work".into(), tool: "claude", name: "work".into(), chosen: true, ..Default::default() };
         (a.usage.email, a.usage.limits) = ("me@example.com".into(), vec![limit(300, 42.6), limit(10_080, 20.0)]);
-        assert_eq!(Words { zh: false }.account(&a), "Claude Code · work   5 h 43%, 7 d 20%");
-        assert_eq!(Words { zh: true }.account(&a), "Claude Code · work   5 小時 43%，7 日 20%");
+        assert_eq!(Words { zh: false }.account(&a), "Claude Code · work   5 h 43%, 7 d 20% used");
+        assert_eq!(Words { zh: true }.account(&a), "Claude Code · work   已用 5 小時 43%，7 日 20%");
         (a.name, a.usage.signed_in) = (String::new(), Some(false));
         assert_eq!(Words { zh: false }.account(&a), "Claude Code   not signed in");
     }

@@ -26,6 +26,16 @@ use std::sync::{Arc, Mutex};
 pub type Shared = Arc<Mutex<Vec<Account>>>;
 
 const LONGEST_NAME: usize = 24;
+
+/// Where `cswap run` keeps a folder for each account, such as `2-me_example.com`: the number that the user types, and
+/// the e-mail with "_" for what a file name should not have.
+const CSWAP: &str = ".claude-swap-backup/sessions";
+/// In the name of a file beside such a folder, or in an older version inside it: cswap has a newer sign-in for it.
+const CSWAP_OLD: &str = ".cswap-stale-credentials";
+
+fn cswap_email(email: &str) -> String {
+    email.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect()
+}
 /// As many as the list of past conversations can show.
 const MOST_MOVED: usize = crate::history::MOST;
 
@@ -75,6 +85,25 @@ impl Account {
     /// when it names the usual folder.
     pub fn variable(&self) -> Option<(&'static str, Option<&Path>)> {
         way(self.tool).map(|w| (w.variable, (self.told || !self.name.is_empty()).then_some(self.folder.as_path())))
+    }
+
+    /// One of those that the user opens with `cswap run`. Before it opens one, cswap sees to it that the sign-in in there
+    /// is the newest one. One that is not open can have an old copy, and who uses that can cost the user the sign-in. So
+    /// this app opens none of them, and asks one only while the user has it open.
+    pub fn of_cswap(&self) -> bool {
+        self.folder.parent().is_some_and(|folder| folder.ends_with(CSWAP))
+    }
+
+    /// cswap has said itself that the sign-in in this folder is an old one.
+    pub fn is_outdated(&self) -> bool {
+        let beside = || Some(self.folder.with_file_name(format!(".{}{CSWAP_OLD}", self.folder.file_name()?.to_str()?)));
+        self.of_cswap() && (self.folder.join(CSWAP_OLD).exists() || beside().is_none_or(|file| file.exists()))
+    }
+
+    /// What the name of such a folder says of the e-mail.
+    fn cswap_says(&self) -> &str {
+        let name = self.folder.file_name().and_then(|name| name.to_str()).filter(|_| self.of_cswap());
+        name.and_then(|name| name.split_once('-')).map_or("", |(_, email)| email)
     }
 
     /// The same for a program that is started without a shell in between.
@@ -301,19 +330,26 @@ impl Accounts {
     /// For the window and the icon's menu. `usages` are by the id of the account. `asks`: one that
     /// is not among them yet will be asked in a moment.
     pub fn info(&self, list: &[Account], usages: &HashMap<String, Usage>, asks: bool) -> Vec<AccountInfo> {
-        let info = list.iter().map(|a| {
-            let usage = usages.get(&a.id()).cloned().unwrap_or_default();
-            AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: self.chosen(list, a.tool) == Some(a), usage, ..AccountInfo::default() }
-        });
-        // A folder that something else has left behind, without anyone signed in, is no account.
-        let used = |i: &AccountInfo| i.usage.signed_in != Some(false) && (usages.contains_key(&i.id) || !asks);
+        let info = |a: &Account| {
+            let mut usage = usages.get(&a.id()).cloned().unwrap_or_default();
+            if usage.email.is_empty() {
+                usage.email = a.cswap_says().into();
+            }
+            AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: self.chosen(list, a.tool) == Some(a), watched: a.of_cswap(), usage, ..AccountInfo::default() }
+        };
+        // One of cswap may not be asked now, and is there all the same. Who the others are has to be known first.
+        let known = |a: &Account| usages.contains_key(&a.id()) || !asks || a.of_cswap() && usages.contains_key(a.tool);
+        // A folder that something else has left behind, without anyone signed in, is no account; cswap has none of those.
+        // Nor is a second one of somebody who is there already.
+        let used = |i: &AccountInfo, a: &Account, before: &[Account]| (i.watched || i.usage.signed_in != Some(false)) && known(a) && !before.iter().any(|b| is_same(usages, b, a));
         let ruled = |i: &AccountInfo| self.saved.rules.iter().any(|rule| rule.is_for(i.tool, &i.name));
-        info.filter(|i| i.name.is_empty() || i.chosen || self.saved.added.contains(&i.id) || ruled(i) || used(i)).collect()
+        let all = list.iter().enumerate().map(|(place, a)| (info(a), a, &list[..place]));
+        all.filter(|(i, a, before)| i.name.is_empty() || i.chosen || self.saved.added.contains(&i.id) || ruled(i) || used(i, a, before)).map(|(i, ..)| i).collect()
     }
 
     /// `list`: the accounts that there are.
     pub fn choose(&mut self, list: &[Account], tool: &str, name: &str) -> Result<(), &'static str> {
-        let account = list.iter().find(|a| a.tool == tool && a.name == name).ok_or("noAccount")?;
+        let account = list.iter().find(|a| a.tool == tool && a.name == name && !a.of_cswap()).ok_or("noAccount")?;
         self.change(|saved| drop(saved.chosen.insert(account.tool.into(), account.name.clone())))
     }
 
@@ -414,8 +450,23 @@ impl Folders {
                     list.push(Account { tool, name: name.into(), folder, told: false });
                 }
             }
+            for (name, folder) in self.of_cswap().into_iter().filter(|_| tool == CLAUDE) {
+                if !there.contains(&real(&folder)) && !list.iter().any(|a| a.tool == tool && a.name == name) {
+                    there.push(real(&folder));
+                    list.push(Account { tool, name, folder, told: false });
+                }
+            }
         }
         list
+    }
+
+    /// The folders of `cswap run`, by their number. An account there is called as its number is typed.
+    fn of_cswap(&self) -> Vec<(String, PathBuf)> {
+        let folders = fs::read_dir(self.home.join(CSWAP)).into_iter().flatten().flatten().map(|e| e.path());
+        let number = |folder: &Path| folder.file_name()?.to_str()?.split_once('-')?.0.parse::<u32>().ok();
+        let mut found: Vec<(u32, PathBuf)> = folders.filter_map(|folder| Some((number(&folder)?, folder))).filter(|(_, folder)| folder.join(".claude.json").exists()).collect();
+        found.sort();
+        found.into_iter().map(|(number, folder)| (format!("cswap-{number}"), folder)).collect()
     }
 
     fn folder(&self, way: &Way, name: &str) -> PathBuf {
@@ -439,6 +490,17 @@ impl Folders {
         fs::create_dir(&folder).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { "accountThere" } else { "failed" })?;
         Ok(Account { tool: way.tool, name: name.into(), folder, told: false })
     }
+}
+
+/// Whether the second of these is signed in as the first one is. Of an account of cswap that was not asked only the name
+/// of its folder is known. Codex can have several plans for one e-mail and does not say which one it is.
+fn is_same(usages: &HashMap<String, Usage>, first: &Account, second: &Account) -> bool {
+    let Some(one) = usages.get(&first.id()).filter(|one| one.signed_in == Some(true) && !one.email.is_empty()) else { return false };
+    let same = match usages.get(&second.id()).filter(|other| !other.email.is_empty()) {
+        Some(other) => one.email == other.email && one.org == other.org,
+        None => cswap_email(&one.email) == second.cswap_says(),
+    };
+    first.tool == CLAUDE && second.tool == CLAUDE && same
 }
 
 /// From so much of a limit on there is nothing left to work with, in percent.
@@ -471,7 +533,7 @@ pub fn full_until(usage: &Usage, now: i64) -> Option<Option<i64>> {
 /// nothing. The first one of the list when several are the same.
 pub fn roomiest<'a>(infos: &'a [AccountInfo], tool: &str, not: &str, now: i64) -> Option<&'a AccountInfo> {
     let fullest = |i: &AccountInfo| i.usage.limits.iter().filter(|l| is_ahead(l, now) == Some(true)).map(|l| l.percent).fold(0.0, f64::max);
-    let others = infos.iter().filter(|i| i.tool == tool && i.name != not && i.usage.signed_in != Some(false) && full_until(&i.usage, now).is_none());
+    let others = infos.iter().filter(|i| i.tool == tool && i.name != not && !i.watched && i.usage.signed_in != Some(false) && full_until(&i.usage, now).is_none());
     others.min_by(|a, b| fullest(a).total_cmp(&fullest(b)))
 }
 
@@ -613,6 +675,76 @@ mod tests {
         accounts.rule(CLAUDE, "~/w", None).unwrap();
         accounts.choose(&accounts.list(), CLAUDE, "old").unwrap();
         assert!(shown(&accounts).contains(&row("claude@old", true)), "unless the user has chosen it");
+    }
+
+    /// The folders that `cswap run` has made for these, as 1, 2 and so on.
+    fn cswap_has(dir: &tempfile::TempDir, emails: &[&str]) {
+        for (i, email) in emails.iter().enumerate() {
+            let folder = dir.path().join(CSWAP).join(format!("{}-{email}", i + 1));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(".claude.json"), "{}").unwrap();
+        }
+    }
+
+    fn signed_in(email: &str, org: &str) -> Usage {
+        Usage { signed_in: Some(true), email: email.into(), org: org.into(), ..Usage::default() }
+    }
+
+    #[test]
+    fn the_accounts_of_cswap_are_there_and_cannot_be_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        cswap_has(&dir, &["me_example.com", "me_work.example"]);
+        for other in ["x-none/.claude.json", "3-empty/settings.json"] {
+            let file = dir.path().join(CSWAP).join(other);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "{}").unwrap();
+        }
+        let mut accounts = there(&dir);
+        let list = accounts.list();
+        assert_eq!(ids(&accounts), ["claude", "claude@cswap-1", "claude@cswap-2", "codex"]);
+        assert_eq!(list.iter().map(Account::of_cswap).collect::<Vec<_>>(), [false, true, true, false]);
+        assert_eq!(list[2].variable(), Some(("CLAUDE_CONFIG_DIR", Some(dir.path().join(CSWAP).join("2-me_work.example").as_path()))));
+        assert_eq!(accounts.choose(&list, CLAUDE, "cswap-2"), Err("noAccount"));
+
+        // Only the usual one was asked: nobody has the others open. The first one is that same account.
+        let usages = HashMap::from([("claude".to_string(), signed_in("me@example.com", "a"))]);
+        let shown = |usages: &HashMap<String, Usage>, asks: bool| accounts.info(&list, usages, asks).into_iter().filter(|i| i.tool == CLAUDE).map(|i| (i.id, i.usage.email, i.watched)).collect::<Vec<_>>();
+        let usual = ("claude".to_string(), "me@example.com".to_string(), false);
+        assert_eq!(shown(&usages, true), [usual, ("claude@cswap-2".into(), "me_work.example".into(), true)]);
+        assert_eq!(shown(&HashMap::new(), true).len(), 1, "not before it is known who the usual one is");
+
+        let mut infos = accounts.info(&list, &usages, true);
+        see_limits(&mut infos, 0);
+        assert_eq!(infos[0].next, None, "nobody is sent to an account that this app does not open");
+    }
+
+    #[test]
+    fn cswap_says_when_a_sign_in_is_old() {
+        for marker in [".1-me_example.com.cswap-stale-credentials", "1-me_example.com/.cswap-stale-credentials"] {
+            let dir = tempfile::tempdir().unwrap();
+            cswap_has(&dir, &["me_example.com"]);
+            let account = there(&dir).list()[1].clone();
+            assert!(!account.is_outdated());
+            fs::write(dir.path().join(CSWAP).join(marker), "").unwrap();
+            assert!(account.is_outdated(), "{marker}");
+        }
+    }
+
+    #[test]
+    fn somebody_who_is_signed_in_twice_is_one_account() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["again", "company"] {
+            let folder = dir.path().join(format!(".claude-{name}"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join(".claude.json"), "{}").unwrap();
+        }
+        let mut accounts = there(&dir);
+        let me = |org: &str| signed_in("me@example.com", org);
+        let usages = HashMap::from([("claude", me("a")), ("claude@again", me("a")), ("claude@company", me("b"))].map(|(id, usage)| (id.to_string(), usage)));
+        let shown = |accounts: &Accounts| accounts.info(&accounts.list(), &usages, true).into_iter().filter(|i| i.tool == CLAUDE).map(|i| i.name).collect::<Vec<_>>();
+        assert_eq!(shown(&accounts), ["", "company"], "one e-mail can have two plans");
+        accounts.rule(CLAUDE, "~/w", Some("again")).unwrap();
+        assert_eq!(shown(&accounts), ["", "again", "company"], "what the user has said something about stays in sight");
     }
 
     /// "work" and "home", and the usual one, of both tools. The folders of the rules are made up.

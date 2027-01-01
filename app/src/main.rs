@@ -444,6 +444,8 @@ struct Hub {
     answered: Mutex<HashMap<String, Instant>>,
     /// Ends the wait between two refreshes early.
     wake: Mutex<Sender<()>>,
+    /// The window was open at the last refresh.
+    seen: AtomicBool,
     /// Something has happened, so new agents are looked for at the usual pace again.
     stirred: Arc<AtomicBool>,
     /// What the app did by itself. Its file is written while this is held, so nobody waits for it who holds
@@ -703,7 +705,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             if other.is_some() && (s.tool != CLAUDE || s.job.is_some()) {
                 return Err("cannotContinue");
             }
-            let account = hub.account(s.tool, other.as_ref().unwrap_or(&s.account))?;
+            let account = other.as_ref().map_or_else(|| hub.account(s.tool, &s.account), |name| hub.account_to_open(s.tool, name))?;
             if s.pid.is_none() && s.job.is_none() && s.session_id.as_deref().is_some_and(|id| hub.is_open(s.tool, id)) {
                 return Err("isOpen");
             }
@@ -1622,7 +1624,7 @@ fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolI
         let _ = searched.send(());
         hub.find_accounts();
         let accounts = lock(&hub.shared).clone();
-        accounts.iter().filter(|a| a.tool == CLAUDE).for_each(|a| hub.clis.of(a).refresh());
+        accounts.iter().filter(|a| a.tool == CLAUDE && !a.of_cswap()).for_each(|a| hub.clis.of(a).refresh());
         // Not `refresh_now`: that this was done again does not mean that anything has happened.
         let _ = lock(&hub.wake).send(());
     };
@@ -1688,6 +1690,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
         };
         let window = app.get_webview_window("main");
         let visible = window.as_ref().is_some_and(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
+        hub.seen.store(visible, Ordering::SeqCst);
         let front = visible && window.is_some_and(|w| w.is_focused().unwrap_or(false));
         let beat = monitor.beat(now_ms(), started, visible, front, settings);
         {
@@ -1847,6 +1850,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
         clis,
         past: Mutex::default(),
         wake: Mutex::new(wake),
+        seen: AtomicBool::new(true),
         stirred,
         terminals: Mutex::default(),
         page: Mutex::default(),

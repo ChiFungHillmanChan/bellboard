@@ -140,6 +140,9 @@ pub struct AccountInfo {
     pub name: String,
     /// New agents of this tool use it, where no rule says something else.
     pub chosen: bool,
+    /// Another program keeps its folder and opens it: see `Account::of_cswap`. It is shown, and not offered for new agents.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub watched: bool,
     #[serde(flatten)]
     pub usage: Usage,
     /// It is at one of its limits. One whose limits are each for some kinds of models only is full when no kind has room.

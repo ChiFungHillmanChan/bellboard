@@ -99,8 +99,29 @@ pub fn login_shell() -> Option<Shell> {
 #[cfg(windows)]
 pub(crate) fn behind(command: &mut Command) {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
+}
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The same, for what nobody waits for: when the processor has much to do, the agents of the user come first.
+#[cfg(windows)]
+pub(crate) fn behind_all_else(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+}
+#[cfg(not(windows))]
+pub(crate) fn behind_all_else(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    behind(command);
+    // SAFETY: allowed between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+            Ok(())
+        });
+    }
 }
 #[cfg(not(windows))]
 pub(crate) fn behind(command: &mut Command) {

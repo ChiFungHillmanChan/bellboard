@@ -4166,6 +4166,91 @@ fn claude_code_is_asked_who_is_signed_in_once_in_a_pause_and_an_old_one_never() 
     assert!(asked().len() > before, "at once when the user wants it");
 }
 
+/// Each question starts a whole program, and most accounts do nothing most of the time.
+#[test]
+fn an_account_is_asked_often_only_while_an_agent_works_with_it() {
+    // Each question leaves a file of its own, with the folder of its account in the name. An app of a test before this one
+    // can ask the same stand-in, and does not count.
+    let place = place("#!/bin/sh\ncase \"$CLAUDE_CONFIG_DIR\" in \"${0%/*}\"/*) ;; *) exit 1 ;; esac\ncase \"$1\" in\nagents) echo '[]' ;;\n--version) echo '2.1.317 (Claude Code)' ;;\nauth) : > \"${0%/*}/asked/${CLAUDE_CONFIG_DIR##*/} $$\"; echo \"{\\\"loggedIn\\\":true,\\\"email\\\":\\\"${CLAUDE_CONFIG_DIR##*/}@example.com\\\"}\" ;;\nesac\n");
+    let asked = place.base.join("asked");
+    for folder in [&asked, &place.base.join("home/.claude-work")] {
+        fs::create_dir(folder).unwrap();
+    }
+    fs::write(place.base.join("home/.claude-work/.claude.json"), "{}").unwrap();
+    let busy = json!({ "pid": std::process::id(), "sessionId": "s-1", "cwd": place.base, "status": "busy" });
+    fs::write(place.base.join(format!("config/sessions/{}.json", std::process::id())), busy.to_string()).unwrap();
+    let (_app, _window) = started();
+    let pauses = |account: &str| {
+        let of_it = fs::read_dir(&asked).unwrap().flatten().filter(|one| one.file_name().to_string_lossy().starts_with(account));
+        let mut times: Vec<_> = of_it.map(|one| one.metadata().unwrap().modified().unwrap()).collect();
+        times.sort();
+        times.windows(2).map(|two| two[1].duration_since(two[0]).unwrap()).collect::<Vec<_>>()
+    };
+    // However slow this computer is, the one that does nothing has its whole pause.
+    let long = Duration::from_secs(3);
+    until("the one that works is asked again soon", || pauses("config").iter().any(|pause| *pause < long).then_some(()));
+    let idle = until("the other one is asked again too", || Some(pauses(".claude-work")).filter(|pauses| !pauses.is_empty()));
+    assert!(idle.iter().all(|pause| *pause >= long), "{idle:?}");
+}
+
+/// It says how much is used when it is asked, and never that it was opened by this app.
+const REPORTING_STAND_IN: &str = r#"#!/bin/sh
+case "$CLAUDE_CONFIG_DIR" in */1-*) who=work used=2 ;; */2-*) who=me used=99 ;; *) who=me used=56 ;; esac
+case "$1" in
+agents) echo '[]' ;;
+--version) echo '2.1.317 (Claude Code)' ;;
+auth) echo "{\"loggedIn\":true,\"email\":\"$who@example.com\",\"orgId\":\"$who\"}"; echo "$CLAUDE_CONFIG_DIR" >> "$0-asked" ;;
+-p) [ "$2" = /usage ] && echo "{\"type\":\"assistant\",\"usage_report\":{\"rate_limits\":{\"limits\":[{\"kind\":\"weekly_all\",\"percent\":$used,\"resets_at\":null},{\"kind\":\"weekly_scoped\",\"percent\":77,\"resets_at\":null,\"scope\":{\"model\":{\"display_name\":\"Fable\"}}}]}}}" ;;
+esac
+"#;
+
+/// The user opens Claude Code in their own terminal, and a second account with `cswap run`. Nothing was opened here, and
+/// what was written down here is days old.
+#[test]
+fn every_account_has_the_numbers_of_now_wherever_it_was_opened() {
+    let place = place(REPORTING_STAND_IN);
+    let cswap = place.base.join("home/.claude-swap-backup/sessions");
+    for folder in ["1-work_example.com", "2-me_example.com"] {
+        fs::create_dir_all(cswap.join(folder).join("sessions")).unwrap();
+        fs::write(cswap.join(folder).join(".claude.json"), "{}").unwrap();
+    }
+    fs::create_dir_all(place.base.join("data/usage")).unwrap();
+    fs::write(place.base.join("data/usage/claude.json"), r#"{"at":5,"limits":{"seven_day":{"used_percentage":12,"resets_at":null}}}"#).unwrap();
+    let (_app, window) = started();
+    let state = || call(&window, "get_state", json!({})).unwrap()[0].clone();
+    let accounts = || state()["accounts"].as_array().cloned().unwrap_or_default().into_iter().filter(|a| a["tool"] == "claude").collect::<Vec<_>>();
+    let used = |a: &Value| a["limits"].as_array().unwrap().iter().map(|l| (l["models"].as_str().unwrap_or("").to_string(), l["percent"].as_f64().unwrap())).collect::<Vec<_>>();
+    let week = |percent: f64| vec![(String::new(), percent), ("Fable".to_string(), 77.0)];
+    until("the usual one has the numbers of now", || accounts().first().filter(|a| used(a) == week(56.0)).cloned());
+
+    // Nobody has the second one open. It is there, and it is not asked. The third is the usual one once more.
+    let two = until("the one of cswap is there", || Some(accounts()).filter(|all| all.len() == 2));
+    assert_eq!((&two[1]["id"], &two[1]["email"], &two[1]["watched"], used(&two[1])), (&json!("claude@cswap-1"), &json!("work_example.com"), &json!(true), vec![]));
+    assert_eq!(call(&window, "ask_accounts", json!({})), Ok(Value::Null));
+    let asked = || fs::read_to_string(place.base.join("claude-asked")).unwrap();
+    assert!(!asked().contains("claude-swap-backup"), "its sign-in can be an old copy");
+
+    // Now it is. Its agent is on the board, and its numbers are those of its own plan.
+    let mut agent = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let status = json!({ "pid": agent.id(), "sessionId": "s-1", "cwd": place.base, "status": "idle" });
+    fs::write(cswap.join(format!("1-work_example.com/sessions/{}.json", agent.id())), status.to_string()).unwrap();
+    let board = || state()["groups"].as_array().into_iter().flatten().flat_map(|g| g["sessions"].as_array().cloned().unwrap_or_default()).find(|s| s["account"] == "cswap-1");
+    until("its agent is on the board", board);
+    let work = until("it is asked", || accounts().into_iter().find(|a| a["email"] == "work@example.com" && used(a) == week(2.0)));
+    assert_eq!(work["id"], "claude@cswap-1");
+    assert!(!asked().contains("/2-me"), "nobody has that one open");
+    let folder = place.base.to_str().unwrap();
+    assert_eq!(call(&window, "rule_put", json!({ "tool": "claude", "folder": folder, "name": "cswap-1" })), Err(json!("noAccount")), "cswap opens it, and not this app");
+    let _ = agent.kill();
+    let _ = agent.wait();
+
+    // What was said last is still known when nobody has it open any more.
+    until("its agent is gone", || board().is_none().then_some(()));
+    assert_eq!(accounts().iter().find(|a| a["id"] == "claude@cswap-1").map(used), Some(week(2.0)));
+    let kept = fs::read_to_string(place.base.join("data/usage/claude-cswap-1.json")).unwrap();
+    assert!(kept.contains("Fable") && !kept.contains("example.com"), "{kept}");
+}
+
 /// Who is signed in to the account "slow" it says only once there is a file "go", or after two minutes. Before it ends
 /// it saves something, as the real one does with a sign-in that it has renewed.
 const SLOW_STAND_IN: &str = r#"#!/bin/sh

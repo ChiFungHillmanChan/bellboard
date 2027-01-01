@@ -6,6 +6,7 @@
 //! this app does not run a command of a project in Claude Code's place.
 
 use crate::usage::{claude_limits, Limit};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
@@ -71,7 +72,14 @@ pub fn signed_in(notes: &Path, email: &str) {
 /// What the limits were, and when, in milliseconds.
 pub fn read(notes: &Path) -> Option<(i64, Vec<Limit>)> {
     let v = read_json(notes)?;
-    Some((v["at"].as_i64()?, claude_limits(&v["limits"])))
+    let all = v["all"].as_array().map(|all| all.iter().filter_map(|one| Limit::deserialize(one).ok()).collect());
+    Some((v["at"].as_i64()?, all.unwrap_or_else(|| claude_limits(&v["limits"]))))
+}
+
+/// Writes down what Claude Code has said when it was asked. That has the limits for single models too, and it is still
+/// known after a new start of the app.
+pub fn keep(notes: &Path, at: i64, limits: &[Limit]) {
+    let _ = write(notes, &json!({ "at": at, "all": limits }));
 }
 
 /// The whole program when it runs as a status line. `args`: what comes after `WORD`.
@@ -93,10 +101,14 @@ fn write_down(said: &[u8], notes: &Path, now: i64) -> Option<()> {
     if limits.is_empty() {
         return None;
     }
+    write(notes, &json!({ "at": now, "limits": limits }))
+}
+
+fn write(notes: &Path, said: &Value) -> Option<()> {
     fs::create_dir_all(notes.parent()?).ok()?;
     // Two sessions can do this at the same moment.
     let draft = notes.with_extension(format!("{}.new", std::process::id()));
-    fs::write(&draft, json!({ "at": now, "limits": limits }).to_string()).ok()?;
+    fs::write(&draft, said.to_string()).ok()?;
     fs::rename(&draft, notes).ok()
 }
 
@@ -153,6 +165,17 @@ mod tests {
         }
         assert_eq!(read(&notes).unwrap().0, 5);
         assert_eq!(fs::read_dir(notes.parent().unwrap()).unwrap().count(), 1, "no drafts are left");
+    }
+
+    #[test]
+    fn what_was_asked_for_is_still_known_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("usage/claude-cswap-1.json");
+        let limits = [Limit { models: String::new(), minutes: 10_080, percent: 56.0, resets_at: Some(9) }, Limit { models: "Fable".into(), minutes: 10_080, percent: 77.0, resets_at: None }];
+        keep(&notes, 5, &limits);
+        assert_eq!(read(&notes), Some((5, limits.to_vec())));
+        write_down(SAID.as_bytes(), &notes, 9).unwrap();
+        assert_eq!(read(&notes).map(|(at, limits)| (at, limits.len())), Some((9, 1)), "a session has said something newer");
     }
 
     #[cfg(unix)]

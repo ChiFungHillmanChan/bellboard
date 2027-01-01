@@ -9,6 +9,7 @@ use crate::subagents::{to_ms, SubagentFolder};
 use crate::tools::CLAUDE;
 use crate::transcript::{expected_transcript, read_tail, search_transcript};
 use crate::types::{Ask, Doing, Lamp, Session, Source, Status};
+use crate::usage::QUESTION_ID;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use serde_json::Value;
@@ -140,8 +141,11 @@ pub fn idle_now(claude_dir: &Path, s: &Session) -> bool {
 
 impl AgentAdapter for ClaudeAdapter {
     fn list_sessions(&mut self, now: i64) -> Vec<Session> {
-        let files = self.files.read(&self.claude_dir.join("sessions"), &mut self.running);
-        let cli = self.cli.state();
+        let mut files = self.files.read(&self.claude_dir.join("sessions"), &mut self.running);
+        let mut cli = self.cli.state();
+        for list in files.iter_mut().chain([&mut cli.list]) {
+            list.retain(|s| s.session_id.as_deref() != Some(QUESTION_ID));
+        }
         self.source = match &files {
             Some(list) if !list.is_empty() => Source::Files,
             _ if !cli.list.is_empty() => Source::Cli,
@@ -247,6 +251,18 @@ mod tests {
         home.session(102, json!({ "sessionId": "bg-1", "status": "busy", "kind": "background" }));
         let mut a = make(&home, Ok(r#"[{"id":"ab12","sessionId":"bg-1","pid":102,"status":"busy","kind":"background"}]"#));
         assert_eq!(a.list_sessions(NOW)[1].job.as_deref(), Some("ab12"));
+    }
+
+    /// It would be there for a second or two every ten minutes, and then a notification would say that it is done.
+    #[test]
+    fn the_question_how_much_is_used_is_no_agent() {
+        let home = FakeHome::new();
+        home.session(101, json!({ "sessionId": QUESTION_ID, "status": "busy" }));
+        let listed = format!(r#"[{{"sessionId":"{QUESTION_ID}","pid":101,"status":"busy"}},{{"sessionId":"c-1","pid":55,"status":"idle"}}]"#);
+        let mut a = make(&home, Ok(&listed));
+        assert_eq!(keys(&a.list_sessions(NOW)), [("claude:c-1", Source::Cli)], "it does not stand for the files of the others either");
+        home.session(102, json!({ "sessionId": "s-1", "status": "busy" }));
+        assert_eq!(keys(&a.list_sessions(NOW)), [("claude:s-1", Source::Files)]);
     }
 
     #[test]
