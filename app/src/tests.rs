@@ -14,12 +14,14 @@ use tauri::{Listener as _, WebviewWindow};
 
 /// Behaves like a session that asks one question: it writes the same two files, and waits for
 /// one key. `claude agents` and `claude rm` answer like the real ones. Like the real one, it writes
-/// a question down before the answer only when a hook wants to hear about it.
+/// a question down before the answer only when a hook wants to hear about it. With `-p` it is asked how much is used, and is
+/// no session then: it says nothing, and so does every other stand-in that says who is signed in.
 const CLAUDE_STAND_IN: &str = r#"#!/bin/sh
 case "$1" in
 agents) echo '[{"id":"ab12cd34","sessionId":"old","kind":"background","state":"blocked","cwd":"/w/old","name":"old one"}]'; exit ;;
 --version) echo '2.1.317 (Claude Code)'; exit ;;
 auth) echo '{"loggedIn":true,"email":"me@example.com","subscriptionType":"max"}'; exit ;;
+-p) exit ;;
 stop | rm) echo "$2" > "$CLAUDE_CONFIG_DIR/$1"; exit ;;
 esac
 mkdir -p "$CLAUDE_CONFIG_DIR/projects/any" "$CLAUDE_CONFIG_DIR/sessions"
@@ -48,7 +50,7 @@ sleep 60
 /// Counts to 200 and then says back what is typed. In a folder with the name "flood" it writes more
 /// than a terminal keeps, and then its size each time that changes, as a tool draws its screen again.
 const COUNTING_STAND_IN: &str = r#"#!/bin/sh
-case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; esac
+case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; -p) exit ;; esac
 stty -echo
 echo "{\"pid\":$$,\"sessionId\":\"s$$\",\"cwd\":\"$PWD\",\"status\":\"busy\"}" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
 case "$PWD" in */flood)
@@ -67,7 +69,7 @@ while read -r word; do echo "<$word>"; done
 /// decides what else it does. In that folder it keeps every key that it reads, and every line that was
 /// sent to it, without a space at its end. While a list of its own is open, Enter sends nothing.
 const TYPING_STAND_IN: &str = r#"#!/bin/sh
-case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
+case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; -p) exit ;; app-server) exit ;; esac
 stty -icanon -echo -icrnl
 esc=$(printf '\033') enter=$(printf '\r') back=$(printf '\177') typed= line= above= below= polls= again= output= late= left=
 case "$PWD" in */stays/*) trap '' HUP TERM ;; esac # it does not end when it is asked to
@@ -179,7 +181,7 @@ done
 /// Writes what the test puts into the file "ask", in one piece, and keeps all that it reads. In a folder
 /// whose name begins with "last" it says something and ends.
 const ASKING_STAND_IN: &str = r#"#!/bin/sh
-case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; esac
+case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; -p) exit ;; esac
 case "$PWD" in */last*) printf 'last words of %s' "${PWD##*/}"; exit ;; esac
 stty -icanon -echo min 0 time 1
 while :; do
@@ -193,7 +195,7 @@ done
 /// one holds 64 MB. In one with the name "stays" it does not end when it is asked to, and in "sign-in" it ends at once.
 /// It ends too when "end" is typed. Its arguments are in its folder, and so is the folder of its account.
 const RESTING_STAND_IN: &str = r#"#!/bin/sh
-case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; app-server) exit ;; esac
+case "$1" in agents) echo '[]'; exit ;; --version) echo '2.1.317 (Claude Code)'; exit ;; auth) echo '{"loggedIn":true}'; exit ;; -p) exit ;; app-server) exit ;; esac
 echo "$*" > args
 case "$0" in *codex) echo "$CODEX_HOME" > account ;; *) echo "$CLAUDE_CONFIG_DIR" > account ;; esac
 case "$PWD" in */busy) status=busy ;; */asks) status=waiting ;; */sign-in) printf 'not signed in'; exit ;; *) status=idle ;; esac
@@ -327,7 +329,7 @@ fn the_menu_of_the_icon_leads_to_the_settings() {
     let lines = tray::lines(&Words { zh: false }, &[], &uses(&[("codex", "", true, &[7.0])]), None);
     let does = |id: &str, text: &str| tray::Line::Does(id.into(), text.into());
     assert_eq!(lines[lines.len() - 3..], [does("open", "Open Bellboard"), does("settings", "Settings…"), does("quit", "Quit Bellboard")]);
-    assert!(lines.contains(&does("accounts", "Codex 5 h 7%")), "{lines:?}");
+    assert!(lines.contains(&does("accounts", "Codex 5 h 7% used")), "{lines:?}");
 
     let app = mock_builder().build(mock_context(noop_assets())).unwrap();
     let (send, asked) = channel();
