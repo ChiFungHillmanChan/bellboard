@@ -649,8 +649,15 @@ enum What {
     /// Go on with a session here, in the tool's own way. If it is open somewhere else it is
     /// ended there first: two programs must not write one conversation. `account`: with another
     /// account of the same tool. `shown`: the one that the user sees there. Without a named one it goes on with that, or not
-    /// at all: what the page has can be older than what is known here.
-    Continue { key: String, account: Option<String>, shown: String },
+    /// at all: what the page has can be older than what is known here. `first`: as for a new one. What is wrong with it is
+    /// said before anything is ended.
+    Continue {
+        key: String,
+        account: Option<String>,
+        shown: String,
+        #[serde(default)]
+        first: Option<String>,
+    },
     /// A plain terminal: the user's own shell in this folder.
     Shell { folder: String },
     /// The tool's own way to sign in, in the user's home folder. It is a plain terminal too: what the user types there, and
@@ -696,7 +703,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     // `record`: the file of a conversation that began with another account.
     let (tool, program, folder, args, record, key, ours, account) = match what {
         What::New { tool, folder, account, phone, first: text } => {
-            first = text.filter(|text| !text.trim().is_empty()).map(|text| message(&text)).transpose()?;
+            first = first_message(text)?;
             let phone = phone.unwrap_or_else(|| lock(&hub.settings).get().phone_new);
             let args = if phone && HAS_PHONE.contains(&tool.as_str()) { vec!["--remote-control".to_string()] } else { vec![] };
             let (program, folder) = (find(&tool)?, hub.folder(&folder)?);
@@ -717,7 +724,8 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             runs = its.info(None).login;
             (SHELL.to_string(), program, as_reported(&hub.home), words.iter().map(|word| word.to_string()).collect(), None, None, false, Some(account))
         }
-        What::Continue { key, account, shown } => {
+        What::Continue { key, account, shown, first: text } => {
+            first = first_message(text)?;
             let mut s = hub.session_or_past(&key).ok_or("gone")?;
             let named = account.is_some();
             // One that is open somewhere goes on with the account that it has there.
@@ -1218,6 +1226,11 @@ fn message(text: &str) -> Result<String, &'static str> {
     }
 }
 
+/// The message that an agent is opened with. An empty box is none.
+fn first_message(text: Option<String>) -> Result<Option<String>, &'static str> {
+    text.filter(|text| !text.trim().is_empty()).map(|text| message(&text)).transpose()
+}
+
 /// Asks the tool in this terminal to draw its screen again when the app's picture of it is lost, and waits
 /// for that. It does when its width changes, so it gets one column less for a moment. Tells whether it was
 /// asked: what is there then can still be a part of its screen, as it can pause in the middle of drawing.
@@ -1393,7 +1406,8 @@ fn take_back(hub: &Hub, id: u32, text: &str) -> bool {
     press(hub, id, keys.as_bytes(), true, |open| open.untouched.get() && screen::typed_alone(&open.shows(), &text)).is_ok() && until_taken(hub, id, &text)
 }
 
-/// Sends the first messages whose agents wait for the user now, once their screens stand still: see `STANDS_STILL`.
+/// Sends the first messages whose agents wait for the user now, once their screens stand still: see `STANDS_STILL`. An
+/// agent in the background that was opened here need not wait: it has been at work for long, and takes a message meanwhile.
 /// One that did not wait in all this time may be at a question of its own, or at a sign-in, and nothing is ever typed
 /// blind: not the text, not Enter, and not the key that takes the text back, see `take_back`. While something else stands
 /// in the way it is tried again: the user may answer a question or close a list. Nothing is typed once the user has said
@@ -1403,7 +1417,7 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
     let hub = app.state::<Hub>();
     let waiting: Vec<u32> = lock(&hub.terminals).open.iter().filter(|(_, open)| open.first.is_some()).map(|(id, _)| *id).collect();
     for id in waiting {
-        let idle = hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Idle);
+        let idle = hub.session_in(id).is_some_and(|s| s.lamp() == Lamp::Idle || s.job.is_some() && s.lamp() == Lamp::Working);
         let first = lock(&hub.terminals).open.get_mut(&id).and_then(|open| {
             if hub.ends(open) {
                 return None; // it keeps it: a new version may still not come

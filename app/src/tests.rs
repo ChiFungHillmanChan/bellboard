@@ -2112,6 +2112,59 @@ fn the_first_message_waits_until_the_agent_does() {
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
+/// A message that nobody can send must not cost the user the agent that it was for: that one is ended before it goes on here.
+#[test]
+fn a_message_goes_along_with_an_agent_that_is_moved_here_and_one_that_is_refused_ends_nothing() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let (folder, config) = (place.base.join("work/moved"), place.base.join("config"));
+    for folder in [&folder, &config.join("projects/any")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    // Its parent does not wait for it, so it is gone as soon as it ends.
+    let started = std::process::Command::new("/bin/sh").args(["-c", "sleep 60 > /dev/null 2>&1 & echo $!"]).output().unwrap();
+    let pid: u32 = String::from_utf8(started.stdout).unwrap().trim().parse().unwrap();
+    let runs = || std::process::Command::new("/bin/kill").args(["-0", &pid.to_string()]).output().unwrap().status.success();
+    let said = json!({ "type": "user", "cwd": folder, "entrypoint": "cli", "message": { "content": "please" } });
+    fs::write(config.join("projects/any/s9.jsonl"), said.to_string()).unwrap();
+    let status = json!({ "pid": pid, "sessionId": "s9", "cwd": folder, "status": "idle" });
+    fs::write(config.join(format!("sessions/{pid}.json")), status.to_string()).unwrap();
+    until("it is on the board", || hub.session_or_past("claude:s9"));
+
+    let go_on = |first: &str| call(&window, "open_here", json!({ "what": { "continue": { "key": "claude:s9", "shown": "", "first": first } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    assert_eq!(go_on(&"x".repeat(20_001)), Err(json!("tooLong")));
+    assert!(runs(), "it goes on where it is");
+    assert!(lock(&hub.terminals).open.is_empty());
+    go_on("  hello\r\nthere \n").unwrap();
+    assert!(!runs(), "two programs must not write one conversation");
+    let file = |name: &str| fs::read_to_string(folder.join(name)).unwrap_or_default();
+    until("it is sent", || (file("sent") == "  hello\nthere\n").then_some(()));
+    assert_eq!(file("keys"), "\x1b[200~  hello\nthere \x1b[201~\r", "once, and nothing else");
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+/// A new agent has to be idle first, as nothing else says that its input line is there. One in the background has been at
+/// work for long, and it can go on with that for hours.
+#[test]
+fn an_agent_in_the_background_gets_the_message_that_it_is_opened_with_also_while_it_works() {
+    // As with the real one, what runs in the terminal says nothing of its own: the list of the agents does.
+    let stand_in = TYPING_STAND_IN.replacen("echo '[]'", "cat \"$CLAUDE_CONFIG_DIR/jobs\"", 1).replacen("*crush) ;;", "*claude) ;;", 1);
+    let place = place(&stand_in);
+    let folder = place.base.join("work/works");
+    fs::create_dir_all(&folder).unwrap();
+    let job = json!([{ "id": "ab12cd34", "sessionId": "j1", "kind": "background", "state": "working", "cwd": folder, "name": "one" }]);
+    fs::write(place.base.join("config/jobs"), job.to_string()).unwrap();
+    let (app, window) = started();
+    let hub = app.state::<Hub>();
+    let key = until("it is on the board", || lock(&hub.latest).0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).find(|s| s.job.is_some()).map(|s| s.key.clone()));
+    let what = json!({ "continue": { "key": key, "shown": "", "first": "hello" } });
+    call(&window, "open_here", json!({ "what": what, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" })).unwrap();
+    until("it is sent", || (fs::read_to_string(folder.join("sent")).unwrap_or_default() == "hello\n").then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
 /// A new tool says that it is idle with its first prompt, and draws more by itself a moment later. A text that is typed in
 /// between stands there with new rows around it, and nobody can tell those from a list that the text has opened.
 #[test]
@@ -3387,7 +3440,7 @@ fn a_conversation_that_is_just_being_opened_is_not_opened_again() {
     let said = json!({ "type": "user", "cwd": lined.folder("shop"), "entrypoint": "cli", "message": { "content": "please" } });
     fs::write(folder.join("old-1.jsonl"), said.to_string()).unwrap();
     call(&lined.window, "past", json!({})).unwrap();
-    let again = |ready: auto::Ready| open(lined.app.handle(), What::Continue { key: "past:claude:old-1".into(), account: None, shown: String::new() }, 100, 30, None, By::User, ready);
+    let again = |ready: auto::Ready| open(lined.app.handle(), What::Continue { key: "past:claude:old-1".into(), account: None, shown: String::new(), first: None }, 100, 30, None, By::User, ready);
     let twice = |stays: bool| {
         if stays {
             assert_eq!(again(&|_| Ok(())), Err("isOpen"), "its program runs already");
