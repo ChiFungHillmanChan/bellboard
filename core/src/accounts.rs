@@ -119,6 +119,11 @@ impl Account {
         name.and_then(|name| name.split_once('-')).map_or("", |(_, email)| email)
     }
 
+    /// Whether this account finds this conversation of Claude Code by itself: it is in its folder, or in one that it shares.
+    pub fn keeps(&self, conversation: &Path) -> bool {
+        conversation.starts_with(&self.folder) || real(conversation).starts_with(real(&self.folder.join("projects")))
+    }
+
     /// The same for a program that is started without a shell in between.
     pub fn tell(&self, command: &mut Command) {
         for name in self.without() {
@@ -486,6 +491,17 @@ impl Accounts {
             self.unwritten.push((conversation.into(), account.map(String::from)));
         } else if self.saved.moved != before {
             let _ = self.write(&self.saved);
+        }
+    }
+
+    /// This conversation runs with this account now. Where that one shares its conversations with the usual one their folder
+    /// does not say so, and it is kept here. Whoever runs it last counts, also in a terminal of the user's own.
+    pub fn seen_with(&mut self, conversation: &str, account: &Account) {
+        let before = self.saved.moved.iter().find(|(id, _)| id == conversation).map(|(_, name)| name.as_str());
+        let shared = |name: &str| self.saved.shares.contains(&id(account.tool, name));
+        let now = (!account.name.is_empty()).then_some(account.name.as_str());
+        if account.tool == CLAUDE && self.known && before != now && (shared(&account.name) || before.is_some_and(shared)) {
+            self.moved(conversation, now);
         }
     }
 
@@ -944,6 +960,27 @@ mod tests {
         assert_eq!(same(&all), [row("claude", None), row("claude@home", None), row("claude@work", Some("")), row("codex", None), row("codex@work", Some(""))], "one e-mail can have two plans");
         let other = [("claude", me()), ("claude@home", who("", "", "")), ("claude@work", Usage { signed_in: Some(false), ..me() }), ("codex", who("me@example.com", "", "plus")), ("codex@work", who("me@example.com", "", "pro"))];
         assert!(same(&other).iter().all(|(_, same)| same.is_none()), "somebody else, nobody, and another plan");
+    }
+
+    /// Where two accounts share their conversations, the folder does not say with which of them one was last.
+    #[test]
+    fn a_shared_conversation_stays_with_the_account_that_it_was_last_seen_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut accounts = with_two(&dir);
+        let list = accounts.list();
+        let [usual, home, work] = [&list[0], &list[1], &list[2]];
+        accounts.share(work).unwrap();
+        let now = |accounts: &Accounts| accounts.moved_to(&list, CLAUDE, "a-1").map(|a| a.name.clone());
+        accounts.seen_with("a-1", usual);
+        accounts.seen_with("a-1", home);
+        assert_eq!(now(&accounts), None, "these have folders of their own, which say it");
+        accounts.seen_with("a-1", work);
+        assert_eq!((now(&accounts), now(&there(&dir))), (Some("work".into()), Some("work".into())));
+        accounts.seen_with("a-1", usual);
+        assert_eq!(now(&there(&dir)), None, "the user has gone on with the usual one in a terminal of their own");
+        accounts.moved("b-2", Some("home"));
+        accounts.seen_with("b-2", usual);
+        assert!(accounts.moved_to(&list, CLAUDE, "b-2").is_some(), "only the user says that of one that shares nothing");
     }
 
     /// "work" and "home", and the usual one, of both tools. The folders of the rules are made up.

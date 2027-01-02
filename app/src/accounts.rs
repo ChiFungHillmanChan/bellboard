@@ -5,9 +5,10 @@ use crate::{lock, now_ms, Hub};
 use bellboard_core::accounts::{can_have_several, id, Account, Accounts, Folders, Rule};
 use bellboard_core::claude::session_settings;
 use bellboard_core::project::typed_folder;
+use bellboard_core::setup;
 use bellboard_core::status_line;
 use bellboard_core::tools::{by_id, ANTIGRAVITY, CLAUDE, CODEX};
-use bellboard_core::types::{AccountInfo, Lamp, Session};
+use bellboard_core::types::{AccountInfo, Lamp, Session, Snapshot};
 use bellboard_core::usage::{ask_antigravity, ask_claude, ask_codex, Question, Said, Usage};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -293,6 +294,31 @@ impl Hub {
         Some(file)
     }
 
+    /// Before something starts with this account: if it has the setup of the usual one, what the user has made since is linked
+    /// too. Says what stays its own, and where the servers of the usual one are, for a Claude Code that is started here.
+    pub fn prepare(&self, account: &Account) -> (Vec<&'static str>, Option<PathBuf>) {
+        let Some(usual) = self.account(account.tool, "").ok().filter(|_| lock(&self.accounts).shares(account)) else { return (vec![], None) };
+        (setup::share(&usual, account), setup::servers(&self.home, &usual))
+    }
+
+    /// Keeps with which account each conversation runs now: see `Accounts::seen_with`.
+    pub fn note_accounts(&self, board: &Snapshot) {
+        let list = lock(&self.shared).clone();
+        let mut accounts = lock(&self.accounts);
+        for s in board.groups.iter().flat_map(|g| &g.sessions).filter(|s| s.tool == CLAUDE && (s.pid.is_some() || s.job.is_some())) {
+            let account = list.iter().find(|a| a.tool == s.tool && a.name == s.account && !a.of_cswap());
+            if let (Some(id), Some(account)) = (&s.session_id, account) {
+                accounts.seen_with(id, account);
+            }
+        }
+    }
+
+    /// Whether an agent runs with this account, wherever that is. `jobs`: also one in the background, which needs no program.
+    fn runs_with(&self, account: &Account, jobs: bool) -> bool {
+        let works = |s: &Session| (s.pid.is_some() || jobs && s.job.is_some()) && s.tool == account.tool && s.account == account.name;
+        lock(&self.latest).0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).any(works)
+    }
+
     /// Someone may be signing in to this account now, in a terminal of this window.
     fn is_open_here(&self, account: &Account) -> bool {
         let latest = lock(&self.latest);
@@ -302,9 +328,7 @@ impl Hub {
 
     /// Whether it can be asked now. One of cswap only while an agent of the user works with its sign-in.
     fn can_be_asked(&self, account: &Account) -> bool {
-        let works = |s: &Session| s.pid.is_some() && s.tool == account.tool && s.account == account.name;
-        let open = || lock(&self.latest).0.iter().flat_map(|s| &s.groups).flat_map(|g| &g.sessions).any(works);
-        !account.of_cswap() || (open() && !account.is_outdated())
+        !account.of_cswap() || (self.runs_with(account, false) && !account.is_outdated())
     }
 
     /// What came of asking this account of Claude Code. With an answer its pause begins, however late that comes.
@@ -442,9 +466,10 @@ pub fn choose_account(hub: State<Hub>, tool: &str, name: &str) -> Result<(), &'s
     Ok(())
 }
 
-/// Makes room for another account. The user signs in on the tool's own screen, once it is open.
+/// Makes room for another account. The user signs in on the tool's own screen, once it is open. `share`: with the setup of
+/// the usual one.
 #[tauri::command(async)]
-pub fn add_account(hub: State<Hub>, tool: &str, name: &str) -> Result<String, &'static str> {
+pub fn add_account(hub: State<Hub>, tool: &str, name: &str, share: Option<bool>) -> Result<String, &'static str> {
     let folders = lock(&hub.accounts).folders();
     let account = folders.make(tool, name)?;
     if let Err(why) = lock(&hub.accounts).added(&account) {
@@ -452,9 +477,51 @@ pub fn add_account(hub: State<Hub>, tool: &str, name: &str) -> Result<String, &'
         let _ = std::fs::remove_dir(&account.folder);
         return Err(why);
     }
+    if share == Some(true) {
+        lock(&hub.accounts).share(&account)?;
+        hub.prepare(&account);
+    }
     hub.find_accounts();
     hub.refresh_now();
     Ok(account.name)
+}
+
+/// This one has the setup of the usual one from now on. The answer is what it has of its own, which stays like that.
+#[tauri::command(async)]
+pub fn share_account(hub: State<Hub>, tool: &str, name: &str) -> Result<Vec<&'static str>, &'static str> {
+    let account = hub.account_to_open(tool, name)?;
+    if name.is_empty() || !setup::can_share(tool) {
+        return Err("noAccount");
+    }
+    hub.with_accounts(|accounts| accounts.share(&account))?;
+    let own = hub.prepare(&account).0;
+    hub.refresh_now();
+    Ok(own)
+}
+
+/// What the user calls it. Its folder and the name that leads to it stay.
+#[tauri::command(async)]
+pub fn rename_account(hub: State<Hub>, tool: &str, name: &str, label: &str) -> Result<(), &'static str> {
+    let list = lock(&hub.shared).clone();
+    hub.with_accounts(|accounts| accounts.rename(&list, tool, name, label))?;
+    hub.refresh_now();
+    Ok(())
+}
+
+/// Takes it off the list. Its folder stays, with the sign-in and the conversations in it. Not while something runs with it:
+/// the board would not know any more whose that is.
+#[tauri::command(async)]
+pub fn forget_account(hub: State<Hub>, tool: &str, name: &str) -> Result<(), &'static str> {
+    let account = hub.account_to_open(tool, name)?;
+    let here = lock(&hub.terminals).open.values().any(|open| open.terminal.account.as_deref() == Some(name) && (open.tool == tool || open.terminal.plain.is_some()));
+    if here || hub.runs_with(&account, true) {
+        return Err("accountBusy");
+    }
+    hub.with_accounts(|accounts| accounts.forget(&account))?;
+    hub.find_accounts();
+    lock(&hub.usages).remove(&account.id());
+    hub.refresh_now();
+    Ok(())
 }
 
 /// In this folder and below, new agents of this tool use this account from now on. The folder has to be there when the

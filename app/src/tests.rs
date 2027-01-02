@@ -4199,7 +4199,7 @@ impl Lined {
     }
     fn account(&self, id: &str) -> Option<Value> {
         let state = call(&self.window, "get_state", json!({})).unwrap();
-        state[0]["accounts"].as_array().unwrap().iter().find(|a| a["id"] == id).cloned()
+        state[0]["accounts"].as_array()?.iter().find(|a| a["id"] == id).cloned()
     }
 }
 
@@ -4637,6 +4637,99 @@ fn while_nobody_knows_the_rules_no_account_is_chosen_silently() {
     assert_eq!(refused(), ["\"accounts\"", "\"failed\""]);
     lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
+#[test]
+fn an_account_can_have_the_setup_of_the_usual_one() {
+    let lined = Lined::with(RESTING_STAND_IN, &[]);
+    let (config, work, own) = (lined.place.base.join("config"), lined.place.base.join("home/.claude-work"), lined.place.base.join("home/.claude-own"));
+    fs::create_dir_all(config.join("skills/review")).unwrap();
+    fs::write(config.join("settings.json"), "{}").unwrap();
+    fs::write(config.join(".claude.json"), r#"{"oauthAccount":{},"mcpServers":{"demo":{"command":"demo"}}}"#).unwrap();
+    let does = |command: &str, what: Value| call(&lined.window, command, what);
+    assert_eq!(does("add_account", json!({ "tool": "claude", "name": "work", "share": true })), Ok(json!("work")));
+    assert_eq!(does("add_account", json!({ "tool": "claude", "name": "own", "share": false })), Ok(json!("own")));
+    assert_eq!((fs::read_link(work.join("settings.json")).ok(), work.join("skills/review").is_dir(), work.join(".claude.json").exists()), (Some(config.join("settings.json")), true, false));
+    assert_eq!(fs::read_dir(&own).unwrap().count(), 0);
+
+    // With the servers of the usual one, which are in no folder of settings. What the user has made since is there too.
+    fs::create_dir(config.join("commands")).unwrap();
+    let args = |folder: &str, account: &str| {
+        lined.ask(folder, json!({ "account": account }), None).unwrap();
+        lined.account_in(&lined.folder(folder));
+        fs::read_to_string(lined.folder(folder).join("args")).unwrap()
+    };
+    let servers = format!("--mcp-config {} --settings ", config.join(".claude.json").display());
+    assert!(args("one", "work").starts_with(&servers) && work.join("commands").is_dir());
+    for (folder, account) in [("two", "own"), ("three", "")] {
+        let args = args(folder, account);
+        assert!(args.starts_with("--settings "), "{account}: {args}");
+    }
+
+    // The user wants it for an account that has something of its own by now. That stays, and they are told.
+    fs::write(own.join("settings.json"), "its own").unwrap();
+    assert_eq!(does("share_account", json!({ "tool": "claude", "name": "own" })), Ok(json!(["settings.json"])));
+    assert_eq!((fs::read_to_string(own.join("settings.json")).unwrap().as_str(), own.join("skills").is_dir()), ("its own", true));
+    assert!(args("four", "own").starts_with(&servers));
+    until("the page knows", || lined.account("claude@own").filter(|a| a["shares"] == true));
+    assert_eq!(does("share_account", json!({ "tool": "claude", "name": "" })), Err(json!("noAccount")), "it is the one that has it");
+    lined.end();
+}
+
+#[test]
+fn an_account_can_be_renamed_and_taken_off_the_list_but_not_while_something_runs_with_it() {
+    let lined = Lined::with(RESTING_STAND_IN, &[]);
+    lined.with_accounts();
+    let hub = lined.app.state::<Hub>();
+    let does = |command: &str, what: Value| call(&lined.window, command, what);
+    let work = json!({ "tool": "claude", "name": "work" });
+    assert_eq!(does("rename_account", json!({ "tool": "claude", "name": "work", "label": "Company" })), Ok(Value::Null));
+    until("the page knows", || lined.account("claude@work").filter(|a| a["label"] == "Company"));
+
+    fs::create_dir(lined.place.base.join("home/.claude-work/sessions")).unwrap();
+    lined.ask("busy", json!({ "account": "work" }), None).unwrap();
+    until("it is on the board", || lined.account("claude@work").and_then(|_| hub.session_in(*lock(&hub.terminals).open.keys().next()?)));
+    assert_eq!(does("forget_account", work.clone()), Err(json!("accountBusy")));
+    assert_eq!(does("forget_account", json!({ "tool": "claude", "name": "home" })), Ok(Value::Null), "nothing runs with that one");
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("it is taken off", || does("forget_account", work.clone()).map_err(|code| assert_eq!(code, json!("accountBusy"))).ok());
+    until("the page knows", || lined.account("claude@work").is_none().then_some(()));
+    assert!(lined.place.base.join("home/.claude-work").is_dir());
+    assert_eq!(does("forget_account", work), Err(json!("noAccount")));
+    lined.end();
+}
+
+/// Its file is in the folder that both accounts share, so the folder does not say who it was with.
+#[test]
+fn a_conversation_that_began_with_an_added_account_goes_on_with_that_one() {
+    let lined = Lined::with(RESTING_STAND_IN, &[]);
+    let hub = lined.app.state::<Hub>();
+    let (any, folder) = (lined.place.base.join("config/projects/any"), lined.folder("talk"));
+    fs::create_dir_all(&any).unwrap();
+    call(&lined.window, "add_account", json!({ "tool": "claude", "name": "work", "share": true })).unwrap();
+    fs::create_dir_all(lined.place.base.join("home/.claude-work/sessions")).unwrap();
+    lined.ask("talk", json!({ "account": "work" }), None).unwrap();
+    assert_eq!(lined.account_in(&folder), "home/.claude-work");
+    let id = until("it is on the board", || lock(&hub.terminals).open.keys().next().and_then(|id| hub.session_in(*id))).session_id.unwrap();
+    let said = json!({ "type": "user", "cwd": folder, "entrypoint": "cli", "message": { "content": "please" } });
+    fs::write(any.join(format!("{id}.jsonl")), said.to_string()).unwrap();
+    until("it is kept with whom it goes on", || {
+        let list = lock(&hub.shared).clone();
+        lock(&hub.accounts).moved_to(&list, CLAUDE, &id).map(|a| assert_eq!(a.name, "work"))
+    });
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("it has ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+
+    let key = format!("past:claude:{id}");
+    let listed = call(&lined.window, "past", json!({})).unwrap();
+    assert_eq!(listed.as_array().unwrap().iter().find(|p| p["key"] == key).expect("it is listed once")["account"], "work");
+    fs::remove_file(folder.join("account")).unwrap();
+    let goes_on = || call(&lined.window, "open_here", json!({ "what": { "continue": { "key": key, "shown": "work" } }, "cols": 90, "rows": 30, "output": "__CHANNEL__:7" }));
+    until("its program is gone", || goes_on().map_err(|code| assert_eq!(code, json!("isOpen"))).ok());
+    assert_eq!(lined.account_in(&folder), "home/.claude-work");
+    let args = fs::read_to_string(folder.join("args")).unwrap();
+    assert!(args.ends_with(&format!(" --resume {id}\n")), "it has it itself, so it finds it by its id: {args}");
+    lined.end();
 }
 
 /// The file alone knows that it has gone on with another account than the one that keeps it.

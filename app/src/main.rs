@@ -627,6 +627,7 @@ fn launch(hub: State<Hub>, tool: &str, folder: &str, account: Option<&str>) -> R
     let program = hub.program(tool).ok_or("notInstalled")?;
     let account = hub.account_for(tool, account, &folder)?;
     let programs = hub.programs();
+    hub.prepare(&account);
     open_in_terminal(&program, &programs, &folder, &account, &hub.scratch).map_err(|_| "failed")?;
     hub.refresh_now();
     Ok(())
@@ -764,7 +765,7 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
                         return Err("stillRunning");
                     }
                     // An account finds its own conversations by their id, and others by their file.
-                    if tool == CLAUDE && !file.starts_with(&account.folder) {
+                    if tool == CLAUDE && !account.keeps(&file) {
                         record = Some(file);
                         vec![]
                     } else {
@@ -778,9 +779,10 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
         }
     };
     let (programs, plain) = (hub.programs(), tool == SHELL);
+    let servers = account.as_ref().and_then(|account| hub.prepare(account).1).filter(|_| ours);
     // The last that is read in the folder before the start.
     let settings = account.as_ref().filter(|_| ours).and_then(|account| hub.claude_settings(account, &folder));
-    let files: Vec<(&str, &Path)> = [("--settings", &settings), ("--resume", &record)].into_iter().filter_map(|(word, file)| Some((word, file.as_deref()?))).collect();
+    let files: Vec<(&str, &Path)> = [("--mcp-config", &servers), ("--settings", &settings), ("--resume", &record)].into_iter().filter_map(|(word, file)| Some((word, file.as_deref()?))).collect();
     let variable = account.as_ref().and_then(|account| account.variable());
     let without = account.as_ref().map_or(&[][..], |account| account.without());
     let start = Start { program: &program, shell: plain && runs.is_none(), files: &files, args: &args, variable, without, folder: &folder, cols, rows };
@@ -1779,6 +1781,7 @@ fn watch<R: Runtime>(app: AppHandle<R>, mut monitor: Monitor, woken: Receiver<()
         *lock(&hub.looked.0) = Some(started);
         hub.looked.1.notify_all();
         if let Some(snapshot) = changed {
+            hub.note_accounts(&snapshot);
             if stirs(board.as_ref(), &snapshot) {
                 hub.stirred.store(true, Ordering::SeqCst);
             }
@@ -1986,6 +1989,9 @@ fn with_hub<R: Runtime>(builder: Builder<R>) -> Builder<R> {
             quit,
             accounts::choose_account,
             accounts::add_account,
+            accounts::share_account,
+            accounts::rename_account,
+            accounts::forget_account,
             accounts::ask_accounts,
             accounts::rule_put,
             accounts::rule_remove,
