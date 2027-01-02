@@ -271,6 +271,12 @@ pub fn tree_mb(pid: u32) -> u64 {
     Processes::now().tree_mb(pid)
 }
 
+/// Everything under this process, each with when it began, in seconds since 1970: that tells it from a later one with
+/// the same number.
+pub fn below(pid: u32) -> Vec<(u32, u64)> {
+    Processes::now().tree(pid).iter().skip(1).map(|p| (p.pid, p.began)).collect()
+}
+
 /// This process and the ones above it, with their programs, nearest first.
 pub fn ancestors(pid: u32) -> Vec<(u32, std::path::PathBuf)> {
     let Some(mut system) = table() else { return vec![] };

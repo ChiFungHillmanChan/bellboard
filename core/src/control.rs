@@ -2,7 +2,7 @@
 
 #[cfg(any(target_os = "macos", test))]
 use crate::procs::ancestors;
-use crate::procs::running;
+use crate::procs::{below, running};
 use crate::accounts::Account;
 use crate::tools::Programs;
 use std::path::Path;
@@ -13,21 +13,41 @@ use std::time::{Duration, Instant};
 const GRACE: Duration = Duration::from_secs(6);
 
 /// Asks a process to end. `true` when it has. `seen_at` is when the board says it started: a
-/// process that is newer than that only has the same number and is left alone.
+/// process that is newer than that only has the same number and is left alone. What it still ran ends after it.
 pub fn end(pid: u32, seen_at: Option<i64>, force: bool) -> bool {
     let same = || running(&[pid]).get(&pid).is_some_and(|started| seen_at.is_none_or(|at| *started <= at + 60_000));
     if pid <= 1 || !same() {
         return true;
     }
+    let under = below(pid);
     signal(pid, force);
     let deadline = Instant::now() + GRACE;
     while Instant::now() < deadline {
         if !same() {
+            end_rest(under);
             return true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     false
+}
+
+/// Ends what is left of an agent that has ended: `under` is what `below` said while it ran. An agent gives each command
+/// a group of its own, so none of them hears that the agent is closed, and one that is ended by force cannot end them
+/// itself. What somebody has detached from it was not below it any more, and goes on. Returns at once.
+pub fn end_rest(under: Vec<(u32, u64)>) {
+    let left = move |force| {
+        let pids: Vec<u32> = under.iter().map(|(pid, _)| *pid).collect();
+        let now = running(&pids);
+        let same = under.iter().filter(|(pid, began)| now.get(pid) == Some(&(*began as i64 * 1000)));
+        same.map(|(pid, _)| signal(*pid, force)).count()
+    };
+    if left(false) > 0 {
+        std::thread::spawn(move || {
+            std::thread::sleep(GRACE);
+            left(true);
+        });
+    }
 }
 
 #[cfg(unix)]
@@ -245,6 +265,31 @@ mod tests {
         assert!(end(pid, Some(started), false));
         reaper.join().unwrap().unwrap();
         assert!(end(pid, Some(started), true) && end(0, None, false) && end(1, None, false));
+    }
+
+    /// Also where it runs in the window of another app. On Windows `taskkill` does all of it.
+    #[cfg(unix)]
+    #[test]
+    fn what_an_agent_still_runs_ends_with_it() {
+        for force in [false, true] {
+            let mut agent = Command::new("/bin/sh").args(["-c", "set -m; sleep 60 & wait"]).spawn().unwrap();
+            let pid = agent.id();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let under = loop {
+                let under: Vec<u32> = below(pid).iter().map(|(pid, _)| *pid).collect();
+                if !under.is_empty() {
+                    break under;
+                }
+                assert!(Instant::now() < deadline, "the command runs");
+            };
+            let reaper = std::thread::spawn(move || agent.wait());
+            assert!(end(pid, None, force));
+            reaper.join().unwrap().unwrap();
+            while !running(&under).is_empty() {
+                assert!(Instant::now() < deadline, "{under:?} are still there");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ use crate::tools::Programs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
 
 pub struct Start<'a> {
     pub program: &'a Path,
@@ -33,6 +34,8 @@ pub struct Pty {
     pub pid: u32,
     keys: Sender<Vec<u8>>,
     system: system::Pty,
+    /// What ran under the agent when it was closed. `None` for a plain terminal: what the user has started there is theirs.
+    under: Option<Arc<Mutex<Vec<(u32, u64)>>>>,
 }
 
 /// How long an agent gets to finish by itself after its terminal is closed.
@@ -56,9 +59,18 @@ impl Pty {
                 }
             });
         });
+        let under = (!start.shell).then(Arc::<Mutex<Vec<(u32, u64)>>>::default);
+        let rest = under.clone();
+        // Before anybody hears of the end: the app itself may be waiting for that, to end as well.
+        let on_end = Box::new(move || {
+            if let Some(rest) = rest {
+                crate::control::end_rest(std::mem::take(&mut *rest.lock().unwrap_or_else(|e| e.into_inner())));
+            }
+            on_end();
+        });
         let (pid, system, mut input) = system::open(start, programs, listen, on_end)?;
         std::thread::spawn(move || while typed.recv().is_ok_and(|bytes| input.write_all(&bytes).is_ok()) {});
-        Ok(Pty { pid, keys, system })
+        Ok(Pty { pid, keys, system, under })
     }
 
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
@@ -69,8 +81,12 @@ impl Pty {
         self.system.resize(cols.max(2), rows.max(2));
     }
 
-    /// Closes the terminal, as closing its window would. Returns at once.
+    /// Closes the terminal, as closing its window would, and with an agent all that it still runs. Returns at once.
     pub fn close(&self) {
+        // Now, as nobody can tell any more whose they were once the agent is gone. Whoever closes it twice adds nothing.
+        if let Some(under) = &self.under {
+            under.lock().unwrap_or_else(|e| e.into_inner()).extend(crate::procs::below(self.pid));
+        }
         self.system.close(self.pid);
     }
 }
@@ -524,6 +540,62 @@ mod tests {
         let says = said.recv_timeout(Duration::from_secs(30)).expect("the report arrives");
         pty.close();
         assert_eq!((says.state, says.need), (crate::status::State::Blocked, Some(crate::status::Need::Permission)));
+    }
+
+    /// A program with a command that runs on by itself: on unix in a group of its own, and on Windows in a window of its
+    /// own. That is how an agent runs the commands that it does not wait for. The numbers of what runs under it.
+    fn with_a_command(dir: &Path, shell: bool) -> (Pty, Seen, Vec<u32>) {
+        let program = dir.join(if cfg!(windows) { "runs.cmd" } else { "runs" });
+        let script = if cfg!(windows) {
+            "@echo off\r\nstart \"\" /min ping -n 60 127.0.0.1\r\necho ready\r\nset /p word=\r\n"
+        } else {
+            "#!/bin/sh\nset -m\nsleep 60 &\necho ready\nread word\n"
+        };
+        std::fs::write(&program, script).unwrap();
+        #[cfg(unix)]
+        std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
+        let (send, receive) = channel();
+        let last = send.clone();
+        let start = Start { program: &program, shell, files: &[], args: &[], variable: None, folder: dir, cols: 90, rows: 25 };
+        let on_output = Box::new(move |b: &[u8], _: &dyn Fn(Vec<u8>)| drop(send.send(Some(b.to_vec()))));
+        let pty = Pty::open(&start, &Programs::from_dirs(vec![]), on_output, Box::new(move || drop(last.send(None)))).unwrap();
+        let mut seen = Seen(receive, String::new());
+        assert!(seen.until("ready"), "{}", seen.1);
+        let under: Vec<u32> = crate::procs::below(pty.pid).iter().map(|(pid, _)| *pid).collect();
+        assert!(!under.is_empty(), "the command runs");
+        (pty, seen, under)
+    }
+
+    /// Whoever closes an agent wants its memory and its ports back. Nobody else would ever end such a command.
+    #[test]
+    fn what_an_agent_still_runs_ends_with_it() {
+        #[cfg(unix)]
+        let _home = crate::testkit::empty_home();
+        let dir = tempfile::tempdir().unwrap();
+        let (pty, mut seen, under) = with_a_command(dir.path(), false);
+        pty.close();
+        assert!(seen.ended());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !crate::procs::running(&under).is_empty() {
+            assert!(Instant::now() < deadline, "{under:?} are still there");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// There the user has started it, and a terminal leaves what does not end with it.
+    #[cfg(unix)]
+    #[test]
+    fn what_the_user_left_running_in_a_plain_terminal_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pty, mut seen, under) = with_a_command(dir.path(), true);
+        pty.close();
+        assert!(seen.ended());
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(crate::procs::running(&under).len(), under.len());
+        for pid in under {
+            // SAFETY: a plain call. It runs, as was just seen, and it is the test's own.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
     }
 
     /// Its start-up files make the PATH, and they run only once.
