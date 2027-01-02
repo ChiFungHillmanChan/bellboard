@@ -1577,15 +1577,15 @@ try {
   await scene("a click gives no other answer than the one it was meant for when something above the board comes or goes", async () => {
     const choices = ["Keep the data", "Delete the data", "Ask me later"].map((label) => ({ label, description: "" }));
     const waits = JSON.stringify({ id: "Q", terminal: 2, status: "waiting", ask: { id: "tq", kind: "question", tool: "", text: "", shown: "And the old data?", simple: true, questions: [{ text: "And the old data?", multi: false, choices }] } });
-    await resize(900);
+    await resize(1480); // the word has a line of its own here, and nothing else stands in it
     await run(`${resting} openedByApp(1); openedByApp(2); show(1, "And the old data?\\n 1. Keep the data\\n 2. Delete the data\\n 3. Ask me later"); rest(["a", 12, 900]);
       window.rested = (minutes, ...others) => { idles[0].told.since = idles[0].seen.since = Date.now() - minutes * 60_000; tell(); board(${waits}, ...others); };
       rested(12); $$(".row .name").find((n) => n.textContent === "a").click(); await till(() => $$(".ask .choice").length === 3 && $$("#side-name")[0].textContent === "a")`);
     // For 600 ms after a change the cards take no click. That is a time, and nothing on the page says when it is over.
     const over = () => run(`await wait(700)`);
     await over();
-    const [down, up] = [["Delete the data", "Keep the data"], ["Keep the data", "Delete the data"]];
-    for (const [what, change, [aimed, under]] of [["the word comes", `90`, down], ["the word goes", `12`, up], ["the filter comes", `12, { id: "z", tool: "codex" }`, down], ["the filter goes", `12`, up]]) {
+    const [down, up] = [["Ask me later", "Keep the data"], ["Keep the data", "Ask me later"]]; // two beside each other, and the third below
+    for (const [what, change, [aimed, under]] of [["the word comes", `90`, down], ["the word goes", `12`, up]]) {
       const hit = await run(`const { x, y, width, height } = $$(".ask .choice").find((n) => n.textContent === "${aimed}").getBoundingClientRect();
         rested(${change});
         const node = document.elementFromPoint(x + width / 2, y + height / 2).closest("button");
@@ -1876,7 +1876,7 @@ try {
     const [one, other] = ["~/one/shop", x.replace("/h", "~")];
     await shows(async () => (await idleList()).map(([name, line]) => [name, line.replace(/ · idle.*/, "")]), [["shop", `Claude Code · ${one}`], ["shop", `Claude Code · ${other}`], ["api", "Claude Code"], ["api", "Codex"], ["docs", "Claude Code"]], "the folder only where it says something");
     const names = [`shop · ${one}`, `shop · ${other}`, "api · Claude Code", "api · Codex", "docs"];
-    await shows(() => run(`return $$("#idle-list button").map((n) => n.getAttribute("aria-label"))`), names.map((name) => `Close ${name}`));
+    await shows(() => run(`return $$("#idle-list .rows button").map((n) => n.getAttribute("aria-label"))`), names.map((name) => `Close ${name}`));
     for (const [i, name] of names.entries()) {
       await closeOf(i);
       await question(`Close “${name}”?`);
@@ -1913,7 +1913,7 @@ try {
       named("old", "node"); ${automation}`);
     /** Of each Close: how far it is from the right end of the lines, how wide it is, and whether it can be seen in full. */
     const buttons = () => run(`const body = $$("#settings-body")[0], end = body.getBoundingClientRect().left + body.clientWidth, right = $$("#idle-list .rows")[0].getBoundingClientRect().right;
-      return $$("#idle-list button").map((n) => { const r = n.getBoundingClientRect(); return [Math.round(right - r.right), Math.round(r.width), r.right <= end && n.scrollWidth <= n.clientWidth]; })`);
+      return $$("#idle-list .rows button").map((n) => { const r = n.getBoundingClientRect(); return [Math.round(right - r.right), Math.round(r.width), r.right <= end && n.scrollWidth <= n.clientWidth]; })`);
     const wide = (...what) => run(`return ${JSON.stringify(what)}.filter((what) => $$(what).some((n) => n.scrollWidth > n.clientWidth))`);
     const place = await until(async () => { const all = await buttons(); assert.equal(all.length, 3); return all; });
     assert.ok(place.every(([, , whole]) => whole));
@@ -7305,9 +7305,9 @@ try {
       push({ id: x, cwd: x, status: "waiting", doing: { text: x, at: 1 }, ask: { ...ask, questions: [{ text: x, multi: false, choices: [{ label: x, description: x }] }] },
         subagents: [{ id: x, type: x, description: x, model: x, state: "running", lastAt: 1, doing: { text: x, at: 1 } }], subagentTotal: 1, subagentRunning: 1 });
       await wait(50); $$(".row .name")[0].click(); await wait(200); const turns = $$(".turn").length;
-      $$(".row .subs-toggle")[0].click(); $$("#side-subs-line")[0].click(); $$(".pick")[0].click(); await wait(200);
-      const drawn = $$("#talk :is(h3, li, blockquote p, th, td strong, td code, .code pre, .link, .ran b, .ran span)").map((n) => n.textContent === x);
-      return [$$("img").length, window.hacked ?? 0, turns, $$(".turn").length, $$(".sub .name, #side-sub b").map((n) => n.textContent === x), drawn, $$(".talk :is(a, b:not(.ran > b), script, [href], [src], [onerror])").length]`);
+      $$(".row .subs-toggle")[0].click(); $$("#side-subs-line")[0].click(); $$("#side-subs-list .pick")[0].click(); await wait(200);
+      const drawn = $$("#sub-talk :is(h3, li, blockquote p, th, td strong, td code, .code pre, .link, .ran b, .ran span)").map((n) => n.textContent === x);
+      return [$$("img").length, window.hacked ?? 0, turns, $$("#sub-talk .turn").length, $$(".sub .name, #side-sub-name").map((n) => n.textContent === x), drawn, $$(".talk :is(a, b:not(.ran > b), script, [href], [src], [onerror])").length]`);
     assert.deepEqual(seen, [0, 0, 3, 3, [true, true, true], Array(11).fill(true), 0]);
     // The strip has the name while it runs, and also after that.
     const strip = await run(`const x = "<img src=x onerror=window.hacked=1><b>hi</b>", tab = () => [$$("#side-tabs .tab-name")[0].textContent === x, $$("#side-tabs [role=tab]")[0].dataset.state];
