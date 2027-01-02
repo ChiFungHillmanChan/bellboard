@@ -498,9 +498,11 @@ try {
   });
 
   await scene("a menu that changes under the pointer is not answered by the click that was meant for the old one", async () => {
-    await run(`push({ id: "C", job: "c", tool: "codex" }); await bring(0); show(0, "${menu}"); await wait(50); ${codex(4)}; await wait(700); ${another}; await wait(60); ${codex(4)}`);
-    assert.match(await run(`return $$(".ask .request")[0].textContent`), /git push --force/);
-    await click(".ask .choice");
+    await run(`push({ id: "C", job: "c", tool: "codex" }); await bring(0); show(0, "${menu}"); await wait(50); ${codex(4)}; await wait(700)`);
+    // The change and the click are one step in the page: on a slow computer a click from here comes when it can have been read.
+    const asked = await run(`${another}; await wait(60); ${codex(4)}; const asked = $$(".ask .request")[0].textContent;
+      $$(".ask .choice")[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 })); return asked`);
+    assert.match(asked, /git push --force/);
     assert.deepEqual(await called("pick"), []);
     await run(`await wait(700)`);
     await click(".ask .choice");
@@ -4631,21 +4633,20 @@ try {
   await scene("a click that was meant for something else never reaches the card of a full account", async () => {
     await run(`${limits} madeAccounts.push({ ...madeAccounts[1], id: "claude@home", name: "home" }); window.board = () => push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }); openedByApp(1); openedByApp(2); board(); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].textContent === "A"); ${calm}`);
     const did = () => run(`await framed(); return [$$("dialog[open]").length, $$("#side-full")[0].checkVisibility()]`);
-    const hit = (what, detail) => run(`$$("${what}")[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} }))`);
+    /** A click there as soon as the card says this. What changes it comes first, in the same step: on a slow computer a click
+     *  that is sent after it comes when the card can have been read. */
+    const hit = (what, detail, change = "", says = "") => run(`${change}; await till(() => $$("#side-full")[0].checkVisibility() && ${says || true}); $$("${what}")[0].dispatchEvent(new MouseEvent("click", { bubbles: true, detail: ${detail} }))`);
     /** All that was there before stays where it is, and as high. */
     const places = () => run(`return ["#side-tabs", "#side-stop", "#terms", "#say-text", "#say-send"].map((what) => { const { top, bottom } = $$(what)[0].getBoundingClientRect(); return [top, bottom]; })`);
     const before = await places();
-    await run(`isFull(0, at(0, 23, 59), "work"); board()`);
-    await hit("#side-full-go", 1);
+    await hit("#side-full-go", 1, `isFull(0, at(0, 23, 59), "work"); board()`);
     assert.deepEqual(await did(), [0, true], "it has come up under the pointer");
     assert.deepEqual(await places(), before, "and has moved nothing that the user aims at");
     await run(calm);
-    await run(`madeAccounts[0].next = "home"; board()`);
-    await hit("#side-full-go", 1);
+    await hit("#side-full-go", 1, `madeAccounts[0].next = "home"; board()`, `$$("#side-full-go")[0].textContent.includes("home")`);
     assert.deepEqual(await did(), [0, true], "a moment ago it said another account");
     await run(calm);
-    await run(`$$(".row .name")[1].click()`);
-    await hit("#side-full-wait", 1);
+    await hit("#side-full-wait", 1, `$$(".row .name")[1].click()`, `$$("#side-name")[0].textContent === "B"`);
     assert.deepEqual(await did(), [0, true], "a moment ago it was that of another agent");
     await run(calm);
     await hit("#side-full-go", 2);
