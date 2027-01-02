@@ -87,6 +87,8 @@ jobs:
         run: |
           rustup target add x86_64-apple-darwin
           cargo test --locked -p bellboard-core --target x86_64-apple-darwin
+      - name: Test the app's commands
+        run: BELLBOARD_AT_ONCE=16 node tests/app.mjs
       - name: Test the page
         run: node --test tests/web/*.test.js
       - name: Open a real terminal window
@@ -95,15 +97,24 @@ jobs:
         run: node tests/smoke.mjs "$(node tests/demo-home.mjs)"
       - name: Check the licences of the libraries inside
         run: node scripts/notices.mjs --check
-      # The tests of the app wait for their stand-ins most of the time, so they run beside the scenes.
-      - name: Test the app's commands, and click and type in the page
-        run: |
-          cargo test --locked -p bellboard --no-run
-          BELLBOARD_AT_ONCE=16 node tests/app.mjs > app.txt 2>&1 & app=$!
-          page=0; BELLBOARD_AT_ONCE=4 node tests/page.mjs || page=$?
-          tests=0; wait $app || tests=$?
-          cat app.txt
-          exit $((page + tests))
+
+  # Apart from the tests, as Chrome needs all that the machine has.
+  page:
+    needs: plan
+    if: needs.plan.outputs.whole == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Click and type in the page
+        run: BELLBOARD_AT_ONCE=4 node tests/page.mjs
 
   app:
     needs: plan
@@ -155,7 +166,8 @@ jobs:
           $env:BELLBOARD_CLAUDE = "$env:DEMO\fake-claude.cmd"
           $env:BELLBOARD_DATA_DIR = "$env:DEMO\data"
           $app = Start-Process -FilePath target\release\bellboard.exe -PassThru
-          Start-Sleep 15
+          foreach ($second in 1..30) { Start-Sleep 1; $app.Refresh(); if ($app.HasExited -or $app.MainWindowTitle -eq "Bellboard") { break } }
+          Start-Sleep 3 # for the page to be drawn
           if ($app.HasExited) { throw "the app closed by itself: $($app.ExitCode)" }
           $app.Refresh()
           "window: $($app.MainWindowTitle)  memory: $([int]($app.WorkingSet64 / 1MB)) MB  cpu: $($app.CPU) s"
@@ -197,7 +209,8 @@ jobs:
           "target/universal-apple-darwin/release/bundle/macos/Bellboard.app/Contents/MacOS/bellboard" &
           app=$!
           windows() { osascript -e 'tell application "System Events" to count windows of (first process whose unix id is '$app')'; }
-          sleep 12
+          for _ in $(seq 30); do kill -0 $app; [ "$(windows)" = 1 ] && break; sleep 1; done
+          sleep 3 # for the page to be drawn
           kill -0 $app
           screencapture -x target/mac.png
           test "$(windows)" = 1
@@ -215,9 +228,8 @@ jobs:
           if kill -0 $app 2>/dev/null; then echo "it did not quit"; exit 1; fi
       # No other step draws a terminal in the real window. Without --check, as the limits are for a laptop: this fails
       # when the window does not show the terminal, does not answer or does not stay open. It can also fail without a
-      # fault of the app, and the message says so then: when a process of WebKit ends that another program has started
-      # at the same time, and when the machine is not done with a flood after 150 s. GitHub's Mac has needed 13 to 32 s
-      # to write the long one.
+      # fault of the app, and the message says so then: when the machine is not done with a flood after 150 s. GitHub's
+      # Mac has needed 13 to 43 s to write the long one.
       - name: Flood a terminal in the real window (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -237,7 +249,7 @@ jobs:
 
   # What `main` asks for before it takes a commit: the two names are in the rules of the repository.
   build:
-    needs: [plan, tests, app]
+    needs: [plan, tests, page, app]
     if: always() && needs.plan.result != 'skipped'
     strategy:
       matrix:
@@ -247,7 +259,7 @@ jobs:
     steps:
       - name: All of it has passed, or there was nothing to build
         run: |
-          echo "plan: ${{ needs.plan.result }}, whole: ${{ needs.plan.outputs.whole }}, tests: ${{ needs.tests.result }}, app: ${{ needs.app.result }}"
+          echo "plan: ${{ needs.plan.result }}, whole: ${{ needs.plan.outputs.whole }}, tests: ${{ needs.tests.result }}, page: ${{ needs.page.result }}, app: ${{ needs.app.result }}"
           [ "${{ needs.plan.result }}" = success ]
           wanted=$([ "${{ needs.plan.outputs.whole }}" = false ] && echo skipped || echo success)
-          [ "${{ needs.tests.result }}" = "$wanted" ] && [ "${{ needs.app.result }}" = "$wanted" ]
+          for result in "${{ needs.tests.result }}" "${{ needs.page.result }}" "${{ needs.app.result }}"; do [ "$result" = "$wanted" ]; done
