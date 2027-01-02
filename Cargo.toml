@@ -14,6 +14,12 @@ lto = "off"
 codegen-units = 1
 strip = true
 
+# Most of this crate is code of Tauri that is made for it, and one unit of it kept one processor busy for 100 seconds.
+# For size and in three units it is built in half the time, and the app is no larger. The core stays as quick as it was.
+[profile.release.package.bellboard]
+opt-level = "s"
+codegen-units = 3
+
 # Stripping the build-time macro libraries makes them unloadable on current macOS.
 [profile.release.build-override]
 strip = false

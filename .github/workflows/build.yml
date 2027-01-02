@@ -95,10 +95,6 @@ jobs:
             target/**/release/.fingerprint
           key: app-${{ runner.os }}-${{ needs.plan.outputs.libraries }}-${{ env.RUST }}
       - name: Build the app and its installer
-        env:
-          # Our own code is built in half the time then, and the installer is still smaller than it was with LTO. The Mac
-          # app would be 8 percent larger than it was, and it has its two processors to keep the machine busy.
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 2
         run: npx --yes @tauri-apps/cli@2.13.1 build -- --locked
       # The tool builds for one processor after the other, and each of them keeps one core busy for most of the time. So
       # cargo builds for both at once before it, in the same way, and the tool finds that done.
