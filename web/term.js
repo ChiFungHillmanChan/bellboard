@@ -20,7 +20,8 @@ export const SHELL = "shell";
  *  `line`; Infinity is its end, and null where the user has scrolled to since). For the next picture: `up` (how
  *  far from the end the user was reading, from the moment when that picture comes until it is drawn or they type;
  *  or null), `told` (the last that its tool heard of being in front) and `old` (it has ended, and
- *  its last words are not in the picture). */
+ *  its last words are not in the picture). `graphics`: what draws it with the graphics processor, null without, or
+ *  false where that was lost, until it comes on the screen anew. */
 export const terminals = new Map();
 /** What a terminal sends when it comes to the front, and when it is not there any more. */
 const FRONT = "\x1b[I", AWAY = "\x1b[O";
@@ -60,10 +61,47 @@ function create(about) {
     const key = event.key.toLowerCase();
     return !(key === "v" || (key === "c" && term.hasSelection()));
   });
-  const entry = { term, box, plain: about.tool === SHELL, ended: false, closing: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, answers: false, left: Promise.resolve(), moving: null, up: null, told: null, old: false, ...about };
+  const entry = { term, box, graphics: null, plain: about.tool === SHELL, ended: false, closing: false, output: null, live: false, drawn: Promise.resolve(), settle() {}, looks: 0, answers: false, left: Promise.resolve(), moving: null, up: null, told: null, old: false, ...about };
   // One that was made out of sight cannot be measured before it is drawn for the first time.
   const first = term.onRender(() => { if (size(entry)) { first.dispose(); fit(); } });
   return entry;
+}
+
+let quick = null; // whether the graphics processor of this computer can draw a terminal; null until one is needed
+function canBeQuick() {
+  // Where the processor would have to do it after all, xterm's own way costs less.
+  const gl = document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: true });
+  gl?.getExtension("WEBGL_lose_context")?.loseContext();
+  return Boolean(gl);
+}
+
+/** Lets the graphics processor draw this terminal. By itself xterm makes an element of each coloured word. In a large
+ *  window a tool that draws its whole screen anew keeps the page busy with those, and what the user types waits. */
+function quicken(entry) {
+  if (entry.graphics !== null || !entry.box.clientWidth || !(quick ??= canBeQuick())) return;
+  const addon = new window.WebglAddon.WebglAddon();
+  try {
+    entry.term.loadAddon(addon);
+  } catch {
+    quick = false;
+    return addon.dispose();
+  }
+  entry.graphics = addon;
+  // A program can ask for a cursor that blinks. This one would be drawn anew for that as long as it can be seen.
+  const renderer = addon._renderer;
+  renderer._cursorBlinkStateManager.clear();
+  renderer._updateCursorBlink = () => {};
+  // The system can take it back, as after a sleep. Its letters are not as wide as xterm's own.
+  addon.onContextLoss(() => { plainly(entry); entry.graphics = false; fit(); });
+}
+
+/** xterm draws it by itself again. A browser has only some of these to give, and each holds the memory of a picture. */
+function plainly(entry) {
+  const canvases = entry.graphics ? [...entry.box.querySelectorAll("canvas")] : [];
+  if (entry.graphics) entry.graphics.dispose();
+  entry.graphics = null;
+  // Given back now, and not when the browser comes to clean up.
+  for (const canvas of canvases) canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
 }
 
 function add(id, entry) {
@@ -160,6 +198,9 @@ const seen = () => (awake() && $("terms").clientWidth ? shown : null);
  *  have changed. One that has ended is attached once more, for its last words. */
 export function attend() {
   const now = seen();
+  // In this order: the pictures of the letters are for all of them, and go with the last one that has them.
+  if (terminals.has(now)) quicken(terminals.get(now));
+  for (const [id, entry] of terminals) if (id !== now) plainly(entry);
   for (const [id, entry] of terminals) {
     const wanted = id === now || entry.looks > 0;
     if (!entry.output && (entry.ended ? entry.old && id === now : wanted)) attach(id, entry);
@@ -358,6 +399,7 @@ export async function openHere(what, about, line = null) {
   const { hidden } = area;
   area.hidden = false; // only for a moment, to measure
   const entry = create(about);
+  quicken(entry); // or its first size is not the one that it has on the screen
   const { cols, rows } = size(entry) ?? { cols: 100, rows: 30 };
   entry.term.resize(cols, rows);
   entry.box.hidden = true;
@@ -377,6 +419,7 @@ export async function openHere(what, about, line = null) {
     setTimeout(attend); // the caller shows it now, or the user looks at something else
     return id;
   } catch (error) {
+    plainly(entry);
     entry.term.dispose();
     entry.box.remove();
     throw error;
@@ -420,6 +463,7 @@ export function forget(id) {
   if (!entry) return;
   if (entry.output) detach(id, entry);
   terminals.delete(id);
+  plainly(entry);
   entry.term.dispose();
   entry.box.remove();
 }

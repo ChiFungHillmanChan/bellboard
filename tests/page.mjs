@@ -75,6 +75,11 @@ addEventListener("unhandledrejection", ({ reason }) => broken.push("rejection: "
 // The Rust side knows a channel only by the number that it was made with.
 const channels = [];
 class Channel { onmessage = () => {}; id = channels.push(this) - 1; }
+// The scenes read what a terminal shows from its elements, and there are none where the graphics processor draws it. So here
+// the page has that only where a scene says so, and then also if the computer has to work it out without one.
+let graphics = false;
+const contextOf = HTMLCanvasElement.prototype.getContext;
+HTMLCanvasElement.prototype.getContext = function (kind, more) { return kind !== "webgl2" ? contextOf.call(this, kind, more) : graphics ? contextOf.call(this, kind, { ...more, failIfMajorPerformanceCaveat: false }) : null; };
 window.__TAURI__ = { event: { listen: async (name, run) => { on[name] = run; } }, core: { Channel, invoke: (command, args, more) => {
   if (args?.output) args = { ...args, output: channels[args.output.id] ?? new Channel() };
   if (command !== "talk") calls.push([command, JSON.parse(JSON.stringify({ ...args, output: undefined }))]);
@@ -155,7 +160,7 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const profile = mkdtempSync(join(tmpdir(), "bellboard-page-"));
 // Without the flag about occluded windows the page counts as hidden, and draws nothing, from the moment when the
 // computer's display turns off.
-const chrome = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--disable-background-networking", "--disable-backgrounding-occluded-windows", "--window-size=1280,820", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const chrome = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-extensions", "--disable-background-networking", "--disable-backgrounding-occluded-windows", "--enable-unsafe-swiftshader", "--window-size=1280,820", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 /** How long Chrome may take to start, and a scene until it is over. The longest one took 22 s on Linux with 4 processors, and
  *  45 s with LATE=300. */
 const longest = 120_000 * (slow + lag / 100);
@@ -7068,6 +7073,42 @@ try {
     await run(`push({ id: "A", job: "a" }); await bring(0); show(0, "\\u001b[?12h\\u001b[1 qhello")`);
     await until(async () => assert.deepEqual(await run(`return [$$(".xterm-rows")[0].textContent.includes("hello"), $$(".xterm-cursor").length]`), [true, 1], "the terminal has drawn what came"));
     assert.deepEqual(await moves(), [], "nor a cursor");
+  });
+
+  await scene("the graphics processor draws the terminal that is on the screen, and no other one", async () => {
+    await run(`graphics = true; window.draws = 0;
+      const { drawElementsInstanced } = WebGL2RenderingContext.prototype;
+      WebGL2RenderingContext.prototype.drawElementsInstanced = function (...all) { draws++; return drawElementsInstanced.apply(this, all); };
+      window.contexts = new Set(); const known = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (kind, more) { const its = known.call(this, kind, more); if (kind === "webgl2" && its) contexts.add(its); return its; };
+      openedByApp(1); openedByApp(2); push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }); show(0, "first"); show(1, "second")`);
+    // For each terminal whether it is drawn so, and whether it has the elements that xterm makes by itself.
+    const how = () => run(`return [$$(".term").map((n) => [n.querySelectorAll("canvas").length > 0, n.querySelectorAll(".xterm-rows").length > 0]), [...contexts].filter((its) => !its.isContextLost()).length]`);
+    const [quick, plain] = [[true, false], [false, true]];
+    await shows(how, [[plain, plain], 0], "nobody sees them");
+    await run(`$$(".row .name")[0].click()`);
+    await shows(how, [[quick, plain], 1]);
+    await run(`$$(".row .name")[1].click()`);
+    await shows(how, [[plain, quick], 1], "the first one gives back what it had");
+    // It is as large as its place, whatever the width of a letter is now.
+    const fits = () => run(`const [its, place] = [".xterm-screen", ".term"].map((what) => $$(what)[1].getBoundingClientRect()); return [place.width - its.width, place.height - its.height].map((rest) => rest >= 0 && rest < 50)`);
+    await shows(fits, [true, true]);
+    await run(`$$(".term")[1].querySelector("textarea").focus(); show(1, "\\u001b[?12h\\u001b[1 q and more"); await wait(400); draws = 0; show(1, "."); await till(() => draws); await wait(300); draws = 0; await wait(1500)`);
+    assert.equal(await run(`return draws`), 0, "a cursor that a program wants to blink does not");
+    await run(`look = { visible: false, front: false }; beat()`);
+    await shows(how, [[plain, plain], 0], "a window that nobody sees holds none");
+    await run(`look = {}; beat()`);
+    await shows(how, [[plain, quick], 1]);
+    // As after a sleep. xterm waits some seconds whether the system gives it back.
+    await run(`[...contexts].at(-1).getExtension("WEBGL_lose_context").loseContext()`);
+    await shows(how, [[plain, plain], 0]);
+    await shows(() => run(`return screenText().includes("second and more.")`), true, "what it showed is still there");
+    await shows(fits, [true, true]);
+    await run(`$$(".row .name")[0].click()`);
+    await shows(how, [[quick, plain], 1], "and the next one has it again");
+    await run(`$$(".row .name")[1].click()`);
+    await shows(how, [[plain, quick], 1]);
+    assert.deepEqual(await run(`return broken`), []);
   });
 
   /** `on`: the user has a contrast theme of Windows. */

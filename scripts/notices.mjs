@@ -26,8 +26,7 @@ for (const [who, p] of [...crates].sort(([a], [b]) => (a < b ? -1 : 1))) {
   if (found.length) for (const { name } of found) add(readFileSync(join(folder, name), "utf8"), who);
   else bare.push(`${who} (${p.license ?? "see its page"})${p.authors.length ? `, by ${p.authors.map((a) => a.replace(/\s*<.*?>/, "")).join(", ")}` : ""}: ${p.repository ?? `https://crates.io/crates/${p.name}`}`);
 }
-const xterm = join(root, "web", "vendor", "xterm", "LICENSE");
-if (existsSync(xterm)) add(readFileSync(xterm, "utf8"), "xterm.js");
+for (const [name, who] of [["LICENSE", "xterm.js"], ["LICENSE.addon-webgl", "@xterm/addon-webgl"]]) add(readFileSync(join(root, "web", "vendor", "xterm", name), "utf8"), who);
 
 const line = "=".repeat(80);
 const out = [
@@ -36,6 +35,7 @@ const out = [
   "",
   ...[...crates].sort(([a], [b]) => (a < b ? -1 : 1)).map(([who, p]) => `- ${who}: ${p.license ?? "see its page"}${/MPL/.test(p.license ?? "") ? `, https://crates.io/crates/${p.name}/${p.version}` : ""}`),
   "- xterm.js: MIT",
+  "- @xterm/addon-webgl: MIT",
   "",
   line,
   "These libraries name a licence but come without its text:",
@@ -51,4 +51,4 @@ if (process.argv.includes("--check")) {
     process.exit(1);
   }
 } else writeFileSync(file, out);
-console.log(`${crates.size + 1} libraries, ${texts.size} licence texts, ${bare.length} without a text`);
+console.log(`${crates.size + 2} libraries, ${texts.size} licence texts, ${bare.length} without a text`);

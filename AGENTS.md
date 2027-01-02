@@ -8,7 +8,7 @@ How to work in this repository, for any agent that changes it. It says nothing a
 |---|---|
 | `core/` | Finds and reads the agents, opens and ends them. One module for each subject, one line for each tool in `tools.rs`. No window code, and no network. |
 | `app/` | The window (Tauri 2): the terminals, the icon's menu, updates, and the commands that the page may call. `mac.rs` and `win.rs` hold what only one system has. |
-| `web/` | The page: plain HTML, CSS and ES modules. No build step, no framework. `vendor/xterm` is xterm.js, unchanged. |
+| `web/` | The page: plain HTML, CSS and ES modules. No build step, no framework. `vendor/xterm` is xterm.js and its `addon-webgl`, unchanged. |
 | `tests/` | `page.mjs` plays scenes in Chrome. `app.mjs` runs the tests of the app's commands, many at once. `web/*.test.js` are the page's unit tests. `demo-home.mjs` builds a folder of made-up sessions, and `smoke.mjs` reads it with the real code. `cost.mjs` measures what the real window costs (Mac only). |
 | `scripts/` | `release.sh` makes a release from a green build. `latest.mjs` writes what the updater reads. `notices.mjs` writes `THIRD-PARTY-NOTICES.txt`. |
 
