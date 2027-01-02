@@ -29,6 +29,7 @@ pub mod screen;
 pub mod scroll;
 pub mod sessions;
 pub mod settings;
+pub mod setup;
 pub mod signals;
 pub mod single;
 pub mod status;

@@ -104,7 +104,7 @@ pub(crate) fn behind(command: &mut Command) {
     command.creation_flags(CREATE_NO_WINDOW);
 }
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The same, for what nobody waits for: when the processor has much to do, the agents of the user come first.
 #[cfg(windows)]
