@@ -1,6 +1,7 @@
 //! A real terminal for one agent. The maker's own program runs in it unchanged and cannot tell
 //! it from any other terminal; this app only carries keys in and the picture out.
 
+use crate::procs::Started;
 use crate::tools::Programs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -35,7 +36,7 @@ pub struct Pty {
     keys: Sender<Vec<u8>>,
     system: system::Pty,
     /// What ran under the agent when it was closed. `None` for a plain terminal: what the user has started there is theirs.
-    under: Option<Arc<Mutex<Vec<(u32, u64)>>>>,
+    under: Option<Arc<Mutex<Started>>>,
 }
 
 /// How long an agent gets to finish by itself after its terminal is closed.
@@ -59,7 +60,7 @@ impl Pty {
                 }
             });
         });
-        let under = (!start.shell).then(Arc::<Mutex<Vec<(u32, u64)>>>::default);
+        let under = (!start.shell).then(Arc::<Mutex<Started>>::default);
         let rest = under.clone();
         // Before anybody hears of the end: the app itself may be waiting for that, to end as well.
         let on_end = Box::new(move || {
