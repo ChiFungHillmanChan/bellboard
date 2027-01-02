@@ -369,7 +369,7 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 }
 
 /* ---- one session ---- */
-#side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--bar); }
+#side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--bar); container: side / inline-size; }
 /* The strip of the terminals: one line of a fixed height, whatever is in it, so that the terminal under it never
    gets another size. It slides, and where more is out of sight it fades. */
 .tabs { position: relative; flex: none; display: flex; align-items: center; gap: 4px; height: 38px; padding: 0 12px 0 10px; border-bottom: 1px solid var(--line); }
@@ -441,11 +441,20 @@ kbd { display: inline-block; padding: 4px 8px; border: 1px solid var(--line); bo
 .pick[aria-current] { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .pick .model { flex-shrink: 8; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #side-subs-list > .more { padding: 6px 18px 6px calc(18px + 1em); font-size: 12.5px; color: var(--second); }
-.side-sub { flex: none; display: flex; align-items: center; gap: 14px; min-width: 0; padding: 8px 18px; border-bottom: 1px solid var(--line); font-size: 13px; }
+/* The agent, and beside it the subagent that the user has opened. The terminal has more of the room, as what it shows was
+   made for a wide one. */
+.panes { flex: 1 1 auto; display: flex; min-height: 0; }
+.pane, .side-sub { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.pane { flex: 3 1 0; }
+.side-sub { flex: 2 1 0; border-left: 1px solid var(--line); }
+.side-sub > .line { flex: none; display: flex; align-items: center; gap: 14px; min-width: 0; padding: 6px 10px 6px 18px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .side-sub b { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-sub .state { flex: none; }
-#side-back { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
-#side-back::before { content: "‹"; margin-right: .5em; }
+.side-sub > .line .state { flex: none; }
+#side-back { flex: none; margin-left: auto; }
+@container side (max-width: 679px) {
+  .pane:has(+ .side-sub:not([hidden])) { display: none; }
+  .side-sub { border-left: 0; }
+}
 /* What the panel is for has at least this height, as long as there is any: five rows of a terminal. */
 .talk, .terms { flex: 1 1 88px; min-height: 0; }
 /* The conversation has the form of a chat: one column that is good to read, however wide the panel is. What the user

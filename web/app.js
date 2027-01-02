@@ -296,7 +296,7 @@ $("side-close").addEventListener("click", once(() => { side.close(); render(); }
 function turnWide(toTerminal) {
   closeSettings();
   side.widen(!side.isWide());
-  if (toTerminal && !side.current.sub) showTerminal(side.current.terminal);
+  if (toTerminal && !side.isCovered()) showTerminal(side.current.terminal);
   render();
 }
 $("side-wide").addEventListener("click", once((event) => turnWide(event.detail > 0)));
@@ -389,12 +389,12 @@ function openTab(id) {
 function closeTab(id, byKeys = false) {
   const at = strip.indexOf(id);
   const next = strip[at + 1] ?? strip[at - 1];
-  const { terminal, sub } = side.current;
+  const { terminal } = side.current;
   invoke("terminal_close", { id });
   if (terminal === id && next === undefined) side.close();
   // The button that has the keys may be "Stop" of the next one now.
   else if (terminal === id) side.open(runsIn(next), next, !byKeys);
-  else if (!sub) showTerminal(terminal, false); // the button that was clicked is gone, and had the keys
+  else if (!side.isCovered()) showTerminal(terminal, false); // the button that was clicked is gone, and had the keys
   forget(id);
   renderAwake();
   // Who closes one after the other with the keyboard must not end up in a terminal.
@@ -407,17 +407,25 @@ function renderSubs(s) {
     open: side.isListed(),
     chosen: side.current.sub?.id,
     onToggle: () => { side.toggleList(); render(); },
-    onPick: (sub) => { side.openSub(sub); render(); $("side-back").focus(); },
+    // The row of the one that is open closes it, as the button beside its name does.
+    onPick: (sub) => {
+      if (side.current.sub?.id === sub.id) return closeSub();
+      side.openSub(sub);
+      render();
+      if (side.isCovered()) $("side-back").focus();
+      else focusSub($("side-subs"), sub);
+    },
     t, span, putDoing, folder: s?.cwd,
   });
 }
-$("side-back").addEventListener("click", () => {
+function closeSub() {
   const { sub } = side.current;
   side.closeSub();
   render();
   side.backInPlace();
   focusSub($("side-subs"), sub);
-});
+}
+$("side-back").addEventListener("click", closeSub);
 
 // ---- questions
 const sent = new Map(); // questions answered from here, and when
@@ -1117,7 +1125,7 @@ let cardOf = null; // the agent whose card is in the panel
 
 /** Draws the card of the agent in the panel if its account is full, and answers all that decides what its buttons do. */
 function renderFull(s) {
-  const full = s && !side.current.sub && !side.current.starting ? side.fullOf(s, state.accounts) : null;
+  const full = s && !side.isCovered() && !side.current.starting ? side.fullOf(s, state.accounts) : null;
   cardOf = full ? s.key : null;
   $("side-full").hidden = !full;
   $("say").classList.toggle("covered", Boolean(full));

@@ -6015,8 +6015,9 @@ try {
     window.withSubs = (id, terminal, list = team, subagentTotal = list.length) => ({ id, terminal, subagents: list, subagentTotal, subagentRunning: list.filter((a) => a.state === "running").length });`;
   /** The line of the subagents beside the terminal, whether its list is open, and how many are in it. */
   const strip = () => run(`const line = $$("#side-subs-line")[0]; return line.checkVisibility() ? [line.textContent, line.getAttribute("aria-expanded"), $$("#side-subs-list .pick").filter((n) => n.checkVisibility()).length] : null`);
-  /** What stands under that line: the conversation, whose it is, and whether the terminal and the message box are there. */
-  const under = () => run(`const seen = (what) => $$(what)[0].checkVisibility(); return [seen("#talk") && $$("#talk")[0].textContent, seen("#side-sub") && $$("#side-sub b, #side-sub .state").map((n) => n.textContent).join(), seen("#terms"), seen("#say")]`);
+  /** What stands under that line: the conversation (that of the subagent, if one is open), whose it is, and whether the
+   *  terminal and the message box are there. */
+  const under = () => run(`const seen = (what) => $$(what)[0].checkVisibility(), talk = seen("#sub-talk") ? "#sub-talk" : "#talk"; return [seen(talk) && $$(talk)[0].textContent, seen("#side-sub") && $$("#side-sub b, #side-sub .state").map((n) => n.textContent).join(), seen("#terms"), seen("#say")]`);
   const focused = () => run(`await new Promise(requestAnimationFrame); await wait(50); const has = document.activeElement; return has.closest(".term") ? "terminal" : has.dataset.key ?? has.id`);
   const line = "3 subagents, 1 running";
 
@@ -6121,11 +6122,52 @@ try {
     assert.equal(await focused(), "sub:b", "also when it is the one that moves");
     await enter();
     await until(async () => assert.equal((await under())[0], "to b"));
-    await run(`$$("#search")[0].focus(); push(withSubs("A", 1, crew))`);
-    assert.equal(await focused(), "search", "and nothing takes the keys from where they are");
+    await run(`$$("#say-text")[0].focus(); push(withSubs("A", 1, crew))`);
+    assert.equal(await focused(), "say-text", "and nothing takes the keys from where they are");
   });
 
-  await scene("a click on a subagent shows its own conversation, and Back leads to where the user was", async () => {
+  await scene("a click on a subagent opens its conversation beside the terminal of its agent, which goes on, and can be closed again", async () => {
+    await run(`${team} openedByApp(1); openedByApp(2); show(0, "one"); push(withSubs("A", 1), { id: "B", terminal: 2 })`);
+    await choose(0);
+    await moved(["attach 1"]);
+    await run(`await wait(50); $$("#say-text")[0].focus()`);
+    await press("half");
+    await click("#side-subs-line");
+    /** Where the board, the agent and the subagent are, from the left: each with whether it can be seen, and how wide it is. */
+    const columns = () => run(`return [".left", "#side-main", "#side-sub"].map((what) => { const { left, right } = $$(what)[0].getBoundingClientRect(); return [Math.round(left), Math.round(right)]; })`);
+    for (const width of [1280, 1900]) {
+      await resize(width);
+      await click("#side-subs-list .pick:nth-child(2)");
+      await until(async () => assert.deepEqual(await under(), ["to x2", "Write the test,Quiet", true, true], `${width}`));
+      const [board, agent, sub] = await columns();
+      assert.equal(board[1] > 0, width > 1280, "where there is no room for all three the board gives its own");
+      assert.ok(agent[0] >= board[1] && sub[0] >= agent[1] && sub[1] === width, JSON.stringify([board, agent, sub]));
+      assert.ok(agent[1] - agent[0] >= 500 && sub[1] - sub[0] >= 380, `both are wide enough to read: ${JSON.stringify([agent, sub])}`);
+      await run(`show(0, " and ${width}")`);
+      await shows(() => run(`return screenText().endsWith("and ${width}")`), true);
+      assert.deepEqual([await focused(), await sayBox()], ["sub:x2", ["half", true, hint]], "nothing is lost of what was typed");
+      // The terminal is as wide as its place now, and is typed to as ever.
+      await shows(() => run(`const [its, place] = [".xterm-screen", ".term"].map((what) => $$(what).find((n) => n.checkVisibility()).getBoundingClientRect()); return its.right <= place.right && place.right - its.right < 40`), true);
+      await moved([], "the page has never left the terminal");
+      await run(`$$(".term").find((n) => n.checkVisibility()).querySelector("textarea").focus()`);
+      await press("y");
+      await shows(() => called("terminal_type"), [{ id: 1, text: "y" }]);
+      await click("#side-subs-list .pick:nth-child(3)");
+      await until(async () => assert.deepEqual(await under(), ["to run1/w1", "general-purpose,Finished", true, true], "another one takes its place"));
+      await click(width > 1280 ? "#side-subs-list .pick:nth-child(3)" : "#side-back");
+      await until(async () => assert.deepEqual([(await under()).slice(1), await focused()], [[false, true, true], "sub:run1/w1"], "its row closes it too"));
+      assert.ok((await columns())[0][1] > 0, "the board is there again");
+    }
+    await moved([], "nor when it was closed");
+    await click("#side-subs-list .pick:nth-child(1)");
+    await until(async () => assert.equal((await under())[0], "to x1"));
+    await run(`$$("#side-tabs [role=tab]")[1].click()`);
+    await until(async () => assert.deepEqual([(await under()).slice(1), (await columns())[0][1] > 0], [[false, true, true], true], "it goes with its agent"));
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("in a narrow window a subagent is in front of its agent, and closing it leads to where the user was", async () => {
+    await resize(640);
     await run(`${team} openedByApp(1); push(withSubs("A", 1))`);
     await choose(0);
     await moved(["attach 1"]);
@@ -6134,7 +6176,7 @@ try {
     await click("#side-subs-line");
     await click("#side-subs-list .pick:nth-child(2)");
     await until(async () => assert.deepEqual(await under(), ["to x2", "Write the test,Quiet", false, false]));
-    assert.deepEqual([await focused(), await run(`return $$("#side-back")[0].textContent`), await run(`return $$("#side-name")[0].textContent`)], ["side-back", "Back to A", "A"]);
+    assert.deepEqual([await focused(), await run(`return $$("#side-back")[0].title`), await run(`return $$("#side-name")[0].textContent`)], ["side-back", "Close the conversation of this subagent", "A"]);
     assert.deepEqual(await run(`return $$("#side-subs-list .pick").map((n) => n.getAttribute("aria-current"))`), [null, "true", null]);
     await moved(["detach 1"], "a terminal that nobody sees costs nothing");
     assert.deepEqual(await run(`return talks[0]`), { key: "claude:A", seen: null, sub: "x2" });
@@ -6161,11 +6203,7 @@ try {
     assert.equal(await focused(), "side-subs-line");
     await moved(["attach 1"]);
     assert.deepEqual(await called("terminal_type"), [], "no key of all these went to the agent");
-    // The agent itself is one click on the board away too.
-    await click("#side-subs-list .pick");
-    await until(async () => assert.equal((await under())[0], "to x1"));
-    await choose(0);
-    assert.deepEqual([(await under()).slice(1), await focused()], [[false, true, true], "terminal"]);
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("an agent outside of this window has its subagents above its conversation", async () => {
@@ -6175,32 +6213,34 @@ try {
     assert.deepEqual(await strip(), [line, "false", 0]);
     await click("#side-subs-line");
     await click("#side-subs-list .pick");
-    await until(async () => assert.deepEqual(await under(), ["to x1", "Look for the bug,Running", false, false]));
+    await until(async () => assert.deepEqual(await under(), ["to x1", "Look for the bug,Running", false, true]));
+    assert.equal(await run(`return $$("#talk")[0].checkVisibility() && $$("#talk")[0].textContent`), "to claude:O", "beside that of its agent");
     await run(`talks.length = 0`);
     await click("#side-back");
     assert.deepEqual(await under(), ["to claude:O", false, false, true], "it is there at once");
     await until(async () => assert.deepEqual(await run(`return talks[0]`), { key: "claude:O", seen: [7, 1], sub: null }, "and is read again only when something was added"));
     // An answer that comes late is not taken for the conversation that is shown by then.
-    await run(`const answer = replies.talk; window.late = []; replies.talk = (asked) => new Promise((done) => late.push(async () => done(await answer(asked)))); beat()`);
-    await until(async () => assert.equal(await run(`return late.length`), 1));
+    await run(`const answer = replies.talk; window.late = new Map(); replies.talk = (asked) => new Promise((done) => late.set(asked.sub, async () => done(await answer(asked))))`);
+    await click("#side-subs-list .pick:nth-child(1)");
+    await until(async () => assert.equal(await run(`return late.has("x1")`), true));
     await click("#side-subs-list .pick:nth-child(2)");
-    await run(`replies.talk = async ({ sub }) => [[8, 8], [{ who: "agent", text: "now " + sub, at: 1 }]]; late[0]()`);
+    await run(`replies.talk = async ({ sub }) => [[8, 8], [{ who: "agent", text: "now " + sub, at: 1 }]]; late.get("x1")()`);
     await until(async () => assert.equal((await under())[0], "now x2"));
     assert.deepEqual(await attachings(), []);
     // It ends while one of its subagents is read.
     await run(`push()`);
-    assert.deepEqual(await run(`return ["#side-back", "#side-name"].map((what) => $$(what)[0].textContent)`), ["Back to O", "Ended"], "the way back still says to whom");
+    assert.deepEqual([(await under()).slice(0, 2), await run(`return $$("#side-name")[0].textContent`)], [["now x2", "Write the test,"], "Ended"], "what it said can still be read");
   });
 
-  await scene("Back leads to the place in the conversation where the user was reading", async () => {
+  await scene("closing a subagent leads to the place in the conversation where the user was reading", async () => {
     await run(`${team} replies.talk = async ({ key, sub, seen }) => (seen ? null : [[1, 1], Array.from({ length: 80 }, (_, i) => ({ who: "agent", text: (sub ?? key) + " " + i, at: i }))]); push(withSubs("O"))`);
     await choose(0);
-    const read = () => run(`await new Promise(requestAnimationFrame); const box = $$("#talk")[0]; return { top: Math.round(box.scrollTop), left: Math.round(box.scrollHeight - box.clientHeight - box.scrollTop), first: box.firstElementChild?.textContent }`);
+    const read = (what = "#talk") => run(`await new Promise(requestAnimationFrame); const box = $$("${what}")[0]; return { top: Math.round(box.scrollTop), left: Math.round(box.scrollHeight - box.clientHeight - box.scrollTop), first: box.firstElementChild?.textContent }`);
     await until(async () => assert.equal((await read()).first, "claude:O 0"));
     await click("#side-subs-line");
     const thereAndBack = async () => {
       await click("#side-subs-list .pick");
-      await until(async () => assert.deepEqual([(await read()).first, (await read()).left], ["x1 0", 0], "a subagent's begins at its end"));
+      await until(async () => { const { first, left } = await read("#sub-talk"); assert.deepEqual([first, left], ["x1 0", 0], "a subagent's begins at its end"); });
       await click("#side-back");
       return read();
     };
@@ -6210,12 +6250,23 @@ try {
     assert.deepEqual(await thereAndBack(), before);
     await run(`$$("#talk")[0].scrollTop = 1e6`);
     assert.equal((await thereAndBack()).left, 0, "one who was at the end is there again");
+    // Where the subagent was in front, and the agent out of sight.
+    await resize(640);
+    await run(`$$("#talk")[0].scrollTop = 400`);
+    assert.equal((await thereAndBack()).top, 400);
+    // Who has read on beside it stays where they are then.
+    await resize(1280);
+    await click("#side-subs-list .pick");
+    await run(`$$("#talk")[0].scrollTop = 200`);
+    await click("#side-back");
+    assert.equal((await read()).top, 200);
+    await send("Emulation.clearDeviceMetricsOverride");
   });
 
   await scene("that there is no conversation is said once it is known, not while the answer is on its way", async () => {
     await run(`${team} window.late = []; replies.talk = (asked) => new Promise((done) => late.push([asked.sub ?? asked.key, done])); push(withSubs("O"))`);
     const nothing = "No conversation to show yet";
-    const text = () => run(`return $$("#talk")[0].textContent`);
+    const text = async () => (await under())[0];
     const answer = async (who, what) => {
       await until(async () => assert.equal(await run(`return late.at(-1)?.[0]`), who));
       await run(`late.pop()[1](${what}); await wait(0)`);
@@ -6629,13 +6680,13 @@ try {
     await click("#side-subs-list .pick");
     await until(async () => assert.equal((await under())[0], "to x1"));
     await run(`on["terminal-ended"]({ payload: 1 }); push(); calls.length = 0`);
-    assert.deepEqual([await under(), await strip()], [["to x1", "Look for the bug,", false, false], null], "the user may still read them");
+    assert.deepEqual([await under(), await strip()], [["to x1", "Look for the bug,", true, false], null], "the user may still read them");
     await run(`beat()`);
     await moved([], "nothing happens by itself");
     await click("#side-back");
     await onScreen("bye");
     assert.deepEqual((await under()).slice(1), [false, true, false], "the last words of the agent");
-    await moved(["attach 1"]);
+    await moved([]);
   });
 
   /** The strip of terminals: the name and the state of each, and whether it is the one on the screen. */
@@ -6992,7 +7043,7 @@ try {
     const reads = await until(async () => { const now = await under(); assert.equal(now[0], "to x1"); return now; });
     await tries();
     await until(async () => assert.deepEqual(await under(), reads));
-    assert.equal(await run(`$$("#new-cancel")[0].click(); return $$("#side-back")[0].textContent`), "Back to A");
+    assert.equal(await run(`$$("#new-cancel")[0].click(); return $$("#side-back")[0].checkVisibility()`), true);
     await click("#side-back");
     await run(`on["settings-asked"]({ payload: "accounts" })`);
     await tries();
@@ -7256,7 +7307,7 @@ try {
       await wait(50); $$(".row .name")[0].click(); await wait(200); const turns = $$(".turn").length;
       $$(".row .subs-toggle")[0].click(); $$("#side-subs-line")[0].click(); $$(".pick")[0].click(); await wait(200);
       const drawn = $$("#talk :is(h3, li, blockquote p, th, td strong, td code, .code pre, .link, .ran b, .ran span)").map((n) => n.textContent === x);
-      return [$$("img").length, window.hacked ?? 0, turns, $$(".turn").length, $$(".sub .name, #side-sub b").map((n) => n.textContent === x), drawn, $$("#talk :is(a, b:not(.ran > b), script, [href], [src], [onerror])").length]`);
+      return [$$("img").length, window.hacked ?? 0, turns, $$(".turn").length, $$(".sub .name, #side-sub b").map((n) => n.textContent === x), drawn, $$(".talk :is(a, b:not(.ran > b), script, [href], [src], [onerror])").length]`);
     assert.deepEqual(seen, [0, 0, 3, 3, [true, true, true], Array(11).fill(true), 0]);
     // The strip has the name while it runs, and also after that.
     const strip = await run(`const x = "<img src=x onerror=window.hacked=1><b>hi</b>", tab = () => [$$("#side-tabs .tab-name")[0].textContent === x, $$("#side-tabs [role=tab]")[0].dataset.state];

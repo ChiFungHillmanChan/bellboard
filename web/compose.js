@@ -5,7 +5,7 @@ import { attachMore, pastedName, typedPaths, withAttached } from "./attach.js";
 import { $, put, putCut } from "./dom.js";
 import { drawFiles } from "./files.js";
 import { isInApp, lampOf } from "./format.js";
-import { canMove, current, isOpen, isPlain } from "./side.js";
+import { canMove, current, isCovered, isOpen, isPlain } from "./side.js";
 import { paste, terminals } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -57,13 +57,13 @@ export function drawCompose(session, name, t, reason, drawCard, move) {
   const place = id ?? (away || current.starting ? current.key : null);
   // Nobody gets it any more, and nobody but the page has it.
   const gone = id === null ? !away && !current.starting : terminals.get(id)?.ended;
-  const left = isOpen() && !current.sub && gone ? kept.get(id ?? current.key)?.draft ?? "" : "";
+  const left = isOpen() && !isCovered() && gone ? kept.get(id ?? current.key)?.draft ?? "" : "";
   $("unsent").hidden = !left;
   if ($("unsent-text").value !== left) $("unsent-text").value = left;
   // A shell is typed to in its terminal. The app types only on the input line of an agent that it has opened, so one that
   // runs somewhere else comes here with the message. Where nobody can ever type there are only the words that say so.
   const inApp = id === null && !current.starting && isInApp(session);
-  $("say").hidden = !isOpen() || isPlain() || Boolean(current.sub || terminals.get(id)?.ended) || (id === null && !current.starting && !inApp && !away);
+  $("say").hidden = !isOpen() || isPlain() || isCovered() || Boolean(terminals.get(id)?.ended) || (id === null && !current.starting && !inApp && !away);
   box.parentElement.hidden = $("say-send").hidden = inApp;
   if (shown !== place) {
     shown = place;
@@ -178,7 +178,7 @@ async function pasted(id, blobs, text) {
  *  file that is put into them. Nobody presses Enter: what happens with them is for the user to say. */
 const typeInto = (id, paths) => paste(id, typedPaths(paths, navigator.userAgent.includes("Windows")));
 /** The plain terminal that is open and runs. It has no message box, so what is dropped on the window is for it. */
-const plainOpen = () => (isOpen() && isPlain() && !current.sub && terminals.has(current.terminal) && !terminals.get(current.terminal).ended && !document.querySelector("dialog[open]") ? current.terminal : null);
+const plainOpen = () => (isOpen() && isPlain() && !isCovered() && terminals.has(current.terminal) && !terminals.get(current.terminal).ended && !document.querySelector("dialog[open]") ? current.terminal : null);
 
 /** A new agent was opened with a message that waits for it. */
 export const began = (id, text) => { if (text) Object.assign(of(id), { first: text, last: text }); };

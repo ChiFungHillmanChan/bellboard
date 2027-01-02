@@ -78,21 +78,29 @@
       <button type="button" class="subs-toggle" id="side-subs-line" aria-expanded="false" aria-controls="side-subs-list"></button>
       <div id="side-subs-list" hidden></div>
     </div>
-    <div class="side-sub" id="side-sub" hidden><button type="button" class="btn" id="side-back"></button><b id="side-sub-name"></b><span class="state" id="side-sub-state"></span></div>
-    <div class="talk" id="talk" tabindex="0"></div>
-    <div class="terms" id="terms" role="tabpanel"></div>
-    <div class="unsent" id="unsent" hidden><label for="unsent-text" data-t="say.kept"></label><textarea id="unsent-text" rows="3" readonly spellcheck="false"></textarea></div>
-    <div class="say" id="say" hidden>
-      <div class="files" id="say-files" role="list" hidden></div>
-      <div class="grow"><textarea id="say-text" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="say-note"></textarea></div>
-      <button type="button" class="btn go" id="say-send" data-t="say.send"></button>
-      <p id="say-note" role="status"></p>
-    </div>
-    <!-- It lies on the note above, and says it itself where the user has to know it. So the terminal keeps its size when it
-         comes or goes, and nothing moves. None of its buttons is the one to press. -->
-    <div class="full" id="side-full" hidden>
-      <div><p id="side-full-said" aria-hidden="true"></p><p role="status"><span id="side-full-text"></span> <span id="side-full-note"></span></p></div>
-      <div class="pair"><button type="button" class="btn" id="side-full-wait"></button><button type="button" class="btn" id="side-full-go"></button></div>
+    <div class="panes">
+      <div class="pane" id="side-main">
+        <div class="talk" id="talk" tabindex="0"></div>
+        <div class="terms" id="terms" role="tabpanel"></div>
+        <div class="unsent" id="unsent" hidden><label for="unsent-text" data-t="say.kept"></label><textarea id="unsent-text" rows="3" readonly spellcheck="false"></textarea></div>
+        <div class="say" id="say" hidden>
+          <div class="files" id="say-files" role="list" hidden></div>
+          <div class="grow"><textarea id="say-text" rows="1" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="say-note"></textarea></div>
+          <button type="button" class="btn go" id="say-send" data-t="say.send"></button>
+          <p id="say-note" role="status"></p>
+        </div>
+        <!-- It lies on the note above, and says it itself where the user has to know it. So the terminal keeps its size when it
+             comes or goes, and nothing moves. None of its buttons is the one to press. -->
+        <div class="full" id="side-full" hidden>
+          <div><p id="side-full-said" aria-hidden="true"></p><p role="status"><span id="side-full-text"></span> <span id="side-full-note"></span></p></div>
+          <div class="pair"><button type="button" class="btn" id="side-full-wait"></button><button type="button" class="btn" id="side-full-go"></button></div>
+        </div>
+      </div>
+      <!-- A subagent, beside its agent. Where there is no room for both it is in front of that one. -->
+      <section class="side-sub" id="side-sub" aria-labelledby="side-sub-name" hidden>
+        <div class="line"><b id="side-sub-name"></b><span class="state" id="side-sub-state"></span><button type="button" class="btn icon" id="side-back" data-label="closeSub">✕</button></div>
+        <div class="talk" id="sub-talk" tabindex="0"></div>
+      </section>
     </div>
   </aside>
 </div>

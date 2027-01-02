@@ -8,23 +8,23 @@ import { forget, SHELL, showTerminal, terminals } from "./term.js";
 
 const { invoke } = window.__TAURI__.core;
 /** What is shown: a session's key, a terminal's number, or both. `starting`: what is about to run in a new
- *  terminal, { tool, account, folder, name }, or null. `sub`: the subagent whose conversation covers that for
- *  now, with the key and the name of the agent that it belongs to. */
+ *  terminal, { tool, account, folder, name }, or null. `sub`: the subagent whose conversation is beside that, with the
+ *  key of the agent that it belongs to. */
 export const current = { key: null, terminal: null, starting: null, sub: null };
-/** Whose conversation this page wants now, and what it has: a session, or one of its subagents. `known`: the
- *  app has answered. */
-const about = () => (current.sub ? `${current.sub.key}/${current.sub.id}` : current.key);
-const nothing = () => ({ about: about(), stamp: null, turns: [], known: false });
-let talk = nothing();
-let behind = talk; // that of the session, while that of a subagent is shown. `top`: where the user was in it
-let empty = ""; // what stands in place of a conversation without a word
 let words = () => ""; // the words of the page in the user's language, once it has been drawn
-let asking = false;
 /** So many steps of an agent stay in sight where it took several without a word. The ones before them are behind a
  *  button, by the first of them: `unfolded` has those that the user has opened. */
 const STEPS = 3;
 const unfolded = new Set();
 const listed = new Set(); // sessions whose list of subagents is open here
+
+/** Beside a subagent the terminal needs so much of the panel, in pixels. With less the board gives its room, until the
+ *  subagent is closed. */
+const BOTH = 960;
+let gaveRoom = false; // whether it has done that
+let place = null; // where the user reads in the conversation of the agent, or null for its end
+/** Whether a subagent is in front of its agent, as there is no room for both (styles.css). */
+export const isCovered = () => current.sub !== null && !$("side-main").offsetWidth;
 
 export const isOpen = () => current.key !== null || current.terminal !== null || current.starting !== null;
 /** Whether what is shown is a terminal with the user's own shell, or will be. An agent that they start in it is
@@ -56,8 +56,8 @@ export function open(session, terminal = session?.terminal ?? null, takesKeys = 
   current.key = session?.key ?? null;
   current.terminal = terminal;
   current.starting = null;
-  current.sub = null;
-  if (talk.about !== about()) turnTo(nothing());
+  leaveSub();
+  agent.follow();
   put($("side-error"), "");
   $("side").hidden = false;
   $("split").classList.add("open");
@@ -67,7 +67,8 @@ export function open(session, terminal = session?.terminal ?? null, takesKeys = 
 }
 
 export function close() {
-  current.key = current.terminal = current.starting = current.sub = null;
+  current.key = current.terminal = current.starting = null;
+  leaveSub();
   $("split").classList.remove("open");
   $("side").hidden = true;
   widen(false);
@@ -78,6 +79,7 @@ export function close() {
 /** Whether the panel has the whole window, without the board. In a narrow window it always has. */
 export const isWide = () => document.body.hasAttribute("data-wide");
 export function widen(wide) {
+  gaveRoom = false;
   document.body.toggleAttribute("data-wide", wide);
   $("side-wide").dataset.label = wide ? "showBoard" : "wide";
 }
@@ -87,27 +89,36 @@ export function toggleList() {
   if (!listed.delete(current.key)) listed.add(current.key);
 }
 
-/** Shows the conversation of a subagent until `closeSub`, or until something else is opened. One that was shown
- *  before knows whose it is. */
-export function openSub(sub) {
-  if (current.sub?.id === sub.id) return;
-  if (!current.sub) behind = { ...talk, top: atEnd() ? null : $("talk").scrollTop };
-  current.sub = { key: current.key, agent: $("side-name").textContent, ...sub };
-  turnTo(nothing());
-  showTerminal(null);
+/** Shows the conversation of a subagent beside its agent until `closeSub`, or until something else is opened. One that was
+ *  shown before knows whose it is. */
+export function openSub(one) {
+  if (current.sub?.id === one.id) return;
+  const first = !current.sub;
+  if (first) place = agent.place();
+  current.sub = { key: current.key, ...one };
+  $("side-sub").hidden = false;
+  if (first && !isWide() && $("side").clientWidth < BOTH && innerWidth > $("side").clientWidth) {
+    widen(true);
+    gaveRoom = true;
+  }
+  sub.follow();
+  if (first && place === null) agent.goTo(null); // in a narrower place it is longer
   readTalk();
 }
 
-export function closeSub() {
+function leaveSub() {
   current.sub = null;
-  turnTo(behind.about === about() ? behind : nothing());
-  showTerminal(current.terminal, false);
+  $("side-sub").hidden = true;
+  if (gaveRoom) widen(false);
+}
+
+export function closeSub() {
+  if (!isCovered()) place = agent.place(); // the user can have read on beside it
+  leaveSub();
   readTalk();
 }
 /** Once the page stands as it did before: to where the user was reading. */
-export function backInPlace() {
-  $("talk").scrollTop = behind.top ?? $("talk").scrollHeight;
-}
+export const backInPlace = () => agent.goTo(place);
 
 /** The app keeps the last words of so many terminals that have ended (`LAST_WORDS` in main.rs). */
 const KEPT = 8;
@@ -117,26 +128,10 @@ export function forgetOld() {
   for (const [id] of ended.slice(KEPT)) if (id !== current.terminal) forget(id);
 }
 
-/** Asks for the conversation again; the answer is empty when nothing was added. */
-export async function readTalk() {
-  const { sub } = current;
-  const key = sub ? sub.key : current.terminal === null ? current.key : null;
-  if (asking || !key) return;
-  asking = true;
-  const asked = about();
-  const next = await invoke("talk", { key, seen: talk.about === asked ? talk.stamp : null, sub: sub?.id ?? null }).catch(() => null);
-  asking = false;
-  if (asked !== about()) return readTalk();
-  if (next) talk = { about: asked, stamp: next[0], turns: next[1], known: true };
-  else if (talk.known) return;
-  talk.known = true;
-  drawTalk();
-}
-
-function turnTo(next) {
-  talk = next;
-  $("talk").replaceChildren();
-  if (talk.turns.length) drawTalk();
+/** Asks for the conversations again that are in sight. */
+export function readTalk() {
+  agent.read();
+  sub.read();
 }
 
 /** What the user wrote: ``` blocks in a fixed-width font, the rest as it was written. */
@@ -180,59 +175,101 @@ function fillStep(node, text) {
   node.replaceChildren(...(at < 0 ? [el("span", "", text)] : [el("b", "", text.slice(0, at)), "  ", el("span", "", text.slice(at + 2))]));
 }
 
-/** Whether the user reads the last words of the conversation, and so wants to see the next ones. */
-const atEnd = () => $("talk").scrollHeight - $("talk").scrollTop - $("talk").clientHeight < 60;
+/** A place where a conversation is read. `whose`: { key, sub } of the one that belongs there now, or null. `wanted`: whether
+ *  it can be seen. */
+function reader(box, whose, wanted) {
+  const about = () => { const one = whose(); return one && (one.sub ? `${one.key}/${one.sub}` : one.key); };
+  /** What it has. `known`: the app has answered. */
+  const nothing = () => ({ about: about(), stamp: null, turns: [], known: false });
+  let talk = nothing(), asking = false;
+  let empty = ""; // what stands in place of a conversation without a word
+  /** Whether the user reads the last words of the conversation, and so wants to see the next ones. */
+  const atEnd = () => box.scrollHeight - box.scrollTop - box.clientHeight < 60;
 
-/** `stays`: the user has opened or closed steps, and goes on reading where the button is. */
-function drawTalk(stays = false) {
-  const box = $("talk");
-  const follows = !stays && (atEnd() || !box.childElementCount);
-  // A turn keeps its place in the list, so reading further up is not disturbed.
-  const seen = new Map();
-  const turns = talk.turns.map((turn) => {
-    const id = `${turn.at}:${turn.who}:${turn.text.length}`;
-    seen.set(id, (seen.get(id) ?? 0) + 1);
-    return { ...turn, id: `${id}:${seen.get(id)}` };
-  });
-  // Where the agent took many steps without a word, the last ones say what it is at.
-  const items = [];
-  for (let i = 0; i < turns.length; ) {
-    let end = i;
-    while (end < turns.length && turns[end].who === "tool") end++;
-    if (end === i) {
-      items.push(turns[i++]);
-      continue;
-    }
-    const more = end - i - STEPS;
-    const fold = more > 0 ? `fold:${talk.about}:${turns[i].id}` : null;
-    const open = unfolded.has(fold);
-    if (fold) items.push({ id: fold, fold: more, open });
-    for (; i < end; i++) items.push({ ...turns[i], folded: Boolean(fold) && !open && i < end - STEPS });
+  /** The answer is empty when nothing was added. */
+  async function read() {
+    const one = whose();
+    if (asking || !one || !wanted()) return;
+    asking = true;
+    const asked = about();
+    const next = await invoke("talk", { key: one.key, seen: talk.about === asked ? talk.stamp : null, sub: one.sub ?? null }).catch(() => null);
+    asking = false;
+    if (asked !== about()) return read();
+    if (next) talk = { about: asked, stamp: next[0], turns: next[1], known: true };
+    else if (talk.known) return;
+    talk.known = true;
+    drawTalk();
   }
-  if (!box.childElementCount) box.textContent = ""; // the "nothing yet" line
-  sync(box, items, (item) => item.id, (item) => {
-    if (item.fold) return button("fold", () => { if (!unfolded.delete(item.id)) unfolded.add(item.id); drawTalk(true); });
-    const node = el("div", `turn ${item.who === "tool" ? "ran" : item.who}`);
-    if (item.who === "tool") fillStep(node, item.text);
-    else if (item.who === "agent") fillSaid(node, item.text);
-    else fill(node, item.text);
-    return node;
-  }, (node, item) => {
-    if (item.fold) {
-      node.dataset.count = item.fold;
-      node.setAttribute("aria-expanded", String(item.open));
-      put(node, words(item.open ? "talk.fewer" : "talk.steps", item.fold));
-    } else if (item.who === "tool") node.hidden = item.folded;
-  });
-  if (!items.length) put(box, empty);
-  if (follows) box.scrollTop = box.scrollHeight;
+
+  /** `stays`: the user has opened or closed steps, and goes on reading where the button is. */
+  function drawTalk(stays = false) {
+    const follows = !stays && (atEnd() || !box.childElementCount);
+    // A turn keeps its place in the list, so reading further up is not disturbed.
+    const seen = new Map();
+    const turns = talk.turns.map((turn) => {
+      const id = `${turn.at}:${turn.who}:${turn.text.length}`;
+      seen.set(id, (seen.get(id) ?? 0) + 1);
+      return { ...turn, id: `${id}:${seen.get(id)}` };
+    });
+    // Where the agent took many steps without a word, the last ones say what it is at.
+    const items = [];
+    for (let i = 0; i < turns.length; ) {
+      let end = i;
+      while (end < turns.length && turns[end].who === "tool") end++;
+      if (end === i) {
+        items.push(turns[i++]);
+        continue;
+      }
+      const more = end - i - STEPS;
+      const fold = more > 0 ? `fold:${talk.about}:${turns[i].id}` : null;
+      const open = unfolded.has(fold);
+      if (fold) items.push({ id: fold, fold: more, open });
+      for (; i < end; i++) items.push({ ...turns[i], folded: Boolean(fold) && !open && i < end - STEPS });
+    }
+    if (!box.childElementCount) box.textContent = ""; // the "nothing yet" line
+    sync(box, items, (item) => item.id, (item) => {
+      if (item.fold) return button("fold", () => { if (!unfolded.delete(item.id)) unfolded.add(item.id); drawTalk(true); });
+      const node = el("div", `turn ${item.who === "tool" ? "ran" : item.who}`);
+      if (item.who === "tool") fillStep(node, item.text);
+      else if (item.who === "agent") fillSaid(node, item.text);
+      else fill(node, item.text);
+      return node;
+    }, (node, item) => {
+      if (item.fold) {
+        node.dataset.count = item.fold;
+        node.setAttribute("aria-expanded", String(item.open));
+        put(node, words(item.open ? "talk.fewer" : "talk.steps", item.fold));
+      } else if (item.who === "tool") node.hidden = item.folded;
+    });
+    if (!items.length) put(box, empty);
+    if (follows) box.scrollTop = box.scrollHeight;
+  }
+
+  return {
+    read,
+    /** Another one belongs here now, perhaps. */
+    follow() {
+      if (talk.about === about()) return;
+      talk = nothing();
+      box.replaceChildren();
+    },
+    place: () => (atEnd() ? null : box.scrollTop),
+    goTo(top) { box.scrollTop = top ?? box.scrollHeight; },
+    /** `over`: what to say at once where there is no conversation. Otherwise it says so when that is known. */
+    render(over) {
+      // In another language now, perhaps. The buttons on code have their words from the page itself.
+      for (const fold of box.querySelectorAll(".fold")) put(fold, words(fold.getAttribute("aria-expanded") === "true" ? "talk.fewer" : "talk.steps", Number(fold.dataset.count)));
+      empty = over ?? words("noTalk");
+      if (!talk.turns.length) put(box, over || talk.known ? empty : "");
+    },
+  };
 }
+const agent = reader($("talk"), () => current.key === null ? null : { key: current.key }, () => current.terminal === null && !isCovered());
+const sub = reader($("sub-talk"), () => current.sub && { key: current.sub.key, sub: current.sub.id }, () => true);
 
 export function render(state, sessions, t, toolOf) {
   words = t;
   if (!isOpen()) return;
-  // In another language now, perhaps. The buttons on code have their words from the page itself.
-  for (const fold of $("talk").querySelectorAll(".fold")) put(fold, t(fold.getAttribute("aria-expanded") === "true" ? "talk.fewer" : "talk.steps", Number(fold.dataset.count)));
   let session = sessions.find((s) => s.key === current.key);
   const terminal = terminals.get(current.terminal) ?? current.starting;
   // What runs in the terminal that is shown decides: a new agent gets its place on the board a
@@ -266,21 +303,16 @@ export function render(state, sessions, t, toolOf) {
   put($("side-stop"), t(lamp === "stalled" ? "remove" : (session ?? terminal)?.tool === SHELL ? "shut" : "stop"));
   put($("side-wide").lastElementChild, isWide() ? t("showBoard") : "");
   drawSubHead(session, t);
-  $("talk").hidden = !current.sub && (current.terminal !== null || (current.starting && current.key === null));
-  const ended = over && !current.sub;
-  empty = t(ended ? "ended" : "noTalk");
-  if (!$("talk").hidden && !talk.turns.length) put($("talk"), ended || talk.known ? empty : "");
+  $("talk").hidden = current.terminal !== null || Boolean(current.starting && current.key === null);
+  if (!$("talk").hidden) agent.render(over ? t("ended") : undefined);
+  if (current.sub) sub.render();
 }
 
-/** Whose conversation covers that of the agent, and the way back. */
+/** Whose conversation is beside that of the agent. */
 function drawSubHead(session, t) {
   const { sub } = current;
-  $("side-sub").hidden = !sub;
   if (!sub) return;
-  const own = session?.key === sub.key;
-  if (own) sub.agent = $("side-name").textContent; // once it has ended, there can be another word
-  const now = own ? session.subagents.find((a) => a.id === sub.id) : undefined;
-  putCut($("side-back"), t("backTo", sub.agent));
+  const now = session?.key === sub.key ? session.subagents.find((a) => a.id === sub.id) : undefined;
   putCut($("side-sub-name"), subName(now ?? sub));
   $("side-sub").dataset.sub = now?.state ?? "";
   put($("side-sub-state"), now ? t(`subState.${now.state}`) : ""); // without news nobody knows it
