@@ -1,37 +1,85 @@
-# Tests the app and builds both installers, on a real Mac and a real Windows machine.
+# Tests the app and builds both installers, on a real Mac and a real Windows machine. A commit is built once.
 name: build
 on:
   push:
+    branches: ["**"] # not the tag of a release: its commit has been built
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer commit on a branch takes the place of the one before it.
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  CARGO_INCREMENTAL: 0
+defaults:
+  run:
+    shell: bash
 jobs:
-  build:
+  # Says whether there is anything to build: not for a change of documents only, and not for a commit on `main` that was
+  # built on its branch. That one is built again only when `main` has no cache of these libraries: a branch can read the
+  # caches of `main` and its own, and no others.
+  plan:
+    # A branch of this repository is built at its push. The pull request shows the checks of that commit.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      whole: ${{ steps.plan.outputs.whole }}
+      libraries: ${{ steps.plan.outputs.libraries }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The app's own version is in these files too, and a new one must not throw the caches away.
+          libraries=$({ awk 'BEGIN { RS = ""; ORS = "\n\n" } !/name = "bellboard/' Cargo.lock; grep -hv '^version' Cargo.toml core/Cargo.toml app/Cargo.toml; } | sha256sum | cut -c1-16)
+          whole=true
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then why="somebody asked for it"
+          elif [ "$GITHUB_REF" = refs/heads/main ]; then
+            built=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq .total_count)
+            caches=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" --jq "[.actions_caches[].key | select(contains(\"-$libraries-\"))] | length")
+            why="green runs of this commit: $built, caches of main for these libraries: $caches of 4"
+            if [ "$built" -gt 0 ] && [ "$caches" -ge 4 ]; then whole=false; fi
+          else
+            files=$(git diff --name-only "origin/main...$GITHUB_SHA")
+            why="$(echo "$files" | grep -cv '\.md$' || true) files changed that are no documents"
+            if ! echo "$files" | grep -qv '\.md$'; then whole=false; fi
+          fi
+          echo "whole=$whole, as $why" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'whole=%s\nlibraries=%s\n' "$whole" "$libraries" >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: plan
+    if: needs.plan.outputs.whole == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+      - run: echo "RUST=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
-            target
-          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
-      # The cache brings back the app that an older commit built. A job that fails before it has built its own would
-      # upload that one under its name at the end, and scripts/release.sh would take it for the app of this commit.
-      - name: Forget the app of an older build
-        run: rm -rf target/Bellboard-unsigned.tar.gz target/release/bundle/nsis target/*.png
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/**/debug/deps
+            target/**/debug/build
+            target/**/debug/.fingerprint
+          key: tests-${{ runner.os }}-${{ needs.plan.outputs.libraries }}-${{ env.RUST }}
       - name: Test the core
         run: cargo test --locked -p bellboard-core
       - name: Test the core as an Intel Mac runs it
@@ -39,31 +87,66 @@ jobs:
         run: |
           rustup target add x86_64-apple-darwin
           cargo test --locked -p bellboard-core --target x86_64-apple-darwin
-      - name: Test the app's commands
-        run: cargo test --locked -p bellboard
       - name: Test the page
         run: node --test tests/web/*.test.js
-      - name: Click and type in the page
-        run: node tests/page.mjs
       - name: Open a real terminal window
         run: cargo test --locked -p bellboard-core -- --ignored
       - name: Read fake sessions with the real code
-        run: |
-          DEMO=$(node tests/demo-home.mjs)
-          echo "DEMO=$DEMO" >> "$GITHUB_ENV"
-          node tests/smoke.mjs "$DEMO"
+        run: node tests/smoke.mjs "$(node tests/demo-home.mjs)"
       - name: Check the licences of the libraries inside
         run: node scripts/notices.mjs --check
+      # The tests of the app wait for their stand-ins most of the time, so they run beside the scenes.
+      - name: Test the app's commands, and click and type in the page
+        run: |
+          cargo test --locked -p bellboard --no-run
+          BELLBOARD_AT_ONCE=16 node tests/app.mjs > app.txt 2>&1 & app=$!
+          page=0; BELLBOARD_AT_ONCE=4 node tests/page.mjs || page=$?
+          tests=0; wait $app || tests=$?
+          cat app.txt
+          exit $((page + tests))
+
+  app:
+    needs: plan
+    if: needs.plan.outputs.whole == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: echo "RUST=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/**/release/deps
+            target/**/release/build
+            target/**/release/.fingerprint
+          key: app-${{ runner.os }}-${{ needs.plan.outputs.libraries }}-${{ env.RUST }}
       - name: Build the app and its installer (Windows)
         if: runner.os == 'Windows'
         run: npx --yes @tauri-apps/cli@2.13.1 build -- --locked
+      # The tool builds for one processor after the other, and each of them keeps one core busy for most of the time. So
+      # cargo builds for both at once before it, in the same way, and the tool finds that done.
       - name: Build the app for Apple silicon and Intel (macOS)
         if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.3"
         run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --locked -p bellboard --bins --features tauri/custom-protocol --target aarch64-apple-darwin --target x86_64-apple-darwin
           npx --yes @tauri-apps/cli@2.13.1 build --target universal-apple-darwin --bundles app -- --locked
           cd target/universal-apple-darwin/release/bundle/macos
           lipo -archs "Bellboard.app/Contents/MacOS/bellboard"
           tar -czf "$GITHUB_WORKSPACE/target/Bellboard-unsigned.tar.gz" "Bellboard.app"
+      - name: Make a folder of fake sessions
+        run: echo "DEMO=$(node tests/demo-home.mjs)" >> "$GITHUB_ENV"
       - name: Open the app and take a picture (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -151,3 +234,20 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/windows*.png
             target/mac*.png
+
+  # What `main` asks for before it takes a commit: the two names are in the rules of the repository.
+  build:
+    needs: [plan, tests, app]
+    if: always() && needs.plan.result != 'skipped'
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: All of it has passed, or there was nothing to build
+        run: |
+          echo "plan: ${{ needs.plan.result }}, whole: ${{ needs.plan.outputs.whole }}, tests: ${{ needs.tests.result }}, app: ${{ needs.app.result }}"
+          [ "${{ needs.plan.result }}" = success ]
+          wanted=$([ "${{ needs.plan.outputs.whole }}" = false ] && echo skipped || echo success)
+          [ "${{ needs.tests.result }}" = "$wanted" ] && [ "${{ needs.app.result }}" = "$wanted" ]

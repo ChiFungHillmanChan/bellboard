@@ -9,7 +9,7 @@ How to work in this repository, for any agent that changes it. It says nothing a
 | `core/` | Finds and reads the agents, opens and ends them. One module for each subject, one line for each tool in `tools.rs`. No window code, and no network. |
 | `app/` | The window (Tauri 2): the terminals, the icon's menu, updates, and the commands that the page may call. `mac.rs` and `win.rs` hold what only one system has. |
 | `web/` | The page: plain HTML, CSS and ES modules. No build step, no framework. `vendor/xterm` is xterm.js, unchanged. |
-| `tests/` | `page.mjs` plays scenes in Chrome. `web/*.test.js` are the page's unit tests. `demo-home.mjs` builds a folder of made-up sessions, and `smoke.mjs` reads it with the real code. `cost.mjs` measures what the real window costs (Mac only). |
+| `tests/` | `page.mjs` plays scenes in Chrome. `app.mjs` runs the tests of the app's commands, many at once. `web/*.test.js` are the page's unit tests. `demo-home.mjs` builds a folder of made-up sessions, and `smoke.mjs` reads it with the real code. `cost.mjs` measures what the real window costs (Mac only). |
 | `scripts/` | `release.sh` makes a release from a green build. `latest.mjs` writes what the updater reads. `notices.mjs` writes `THIRD-PARTY-NOTICES.txt`. |
 
 `docs/`, `demo/` and `.superpowers/` are private and ignored by git. Never commit them.
@@ -39,16 +39,18 @@ How to work in this repository, for any agent that changes it. It says nothing a
 
 ```sh
 cargo test --locked -p bellboard-core
-cargo test --locked -p bellboard
+node tests/app.mjs                  # the app's commands. `cargo test -p bellboard` runs the same tests one after another
 cargo clippy --locked --all-targets -- -D warnings
 node --test tests/web/*.test.js
-node tests/page.mjs                 # needs Chrome
+node tests/page.mjs                 # needs Chrome. BELLBOARD_AT_ONCE=4 plays four scenes at once
 node scripts/notices.mjs --check
 # after a change to cfg(windows) code in core/, on a computer that is not Windows:
 cargo check --locked --target x86_64-pc-windows-msvc -p bellboard-core --all-targets
 ```
 
 The run that counts is GitHub's, on a Mac and on Windows, at every push (`.github/workflows/build.yml`). Quote the counts when you report: "0 passed" is no pass. `main` takes a change only through a pull request with both builds green.
+
+A commit is built once, at its push, and the pull request shows the checks of that build. A change of `.md` files only builds nothing, so it makes no app that could be released.
 
 ## Commits and releases
 

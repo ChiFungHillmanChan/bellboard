@@ -43,7 +43,8 @@ For a tool that everybody should find, one line in `core/src/tools.rs` is enough
 ## Before you open a pull request
 
 ```sh
-cargo test
+cargo test -p bellboard-core
+node tests/app.mjs                 # the app's commands
 node --test tests/web/*.test.js
 node tests/page.mjs                # needs Chrome
 node scripts/notices.mjs           # after a change to Cargo.lock

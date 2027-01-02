@@ -9,7 +9,7 @@ const base = process.argv[2];
 const windows = process.platform === "win32";
 // Cargo needs the user's own home. What it has built gets an empty one, and a stand-in for the login shell: no record of
 // the user is read, and none of their start-up files runs.
-const built = execFileSync("cargo", ["build", "--release", "--locked", "-q", "-p", "bellboard-core", "--example", "snapshot", "--message-format=json-render-diagnostics"], { encoding: "utf8", maxBuffer: 1 << 26 });
+const built = execFileSync("cargo", ["build", "--locked", "-q", "-p", "bellboard-core", "--example", "snapshot", "--message-format=json-render-diagnostics"], { encoding: "utf8", maxBuffer: 1 << 26 });
 const { executable } = built.trim().split("\n").map((line) => JSON.parse(line)).findLast((one) => one.executable && one.target.name === "snapshot");
 const home = join(base, "home");
 mkdirSync(home, { recursive: true });
