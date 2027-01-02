@@ -1,0 +1,50 @@
+name: plan
+on:
+  workflow_call:
+    outputs:
+      whole:
+        value: ${{ jobs.plan.outputs.whole }}
+      libraries:
+        value: ${{ jobs.plan.outputs.libraries }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  # Says whether there is anything to build: not for a change of documents only, and not for a commit on `main` that was
+  # built on its branch. That one is built again only when `main` has no cache of these libraries: a branch can read the
+  # caches of `main` and its own, and no others.
+  plan:
+    # A branch of this repository is built at its push. The pull request shows the checks of that commit.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      whole: ${{ steps.plan.outputs.whole }}
+      libraries: ${{ steps.plan.outputs.libraries }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The app's own version is in these files too, and a new one must not throw the caches away.
+          libraries=$({ awk 'BEGIN { RS = ""; ORS = "\n\n" } !/name = "bellboard/' Cargo.lock; grep -hv '^version' Cargo.toml core/Cargo.toml app/Cargo.toml; } | sha256sum | cut -c1-16)
+          whole=true
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then why="somebody asked for it"
+          elif [ "$GITHUB_REF" = refs/heads/main ]; then
+            built=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq .total_count)
+            caches=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" --jq "[.actions_caches[].key | select(contains(\"-$libraries-\"))] | length")
+            why="green runs of this commit: $built, caches of main for these libraries: $caches of 4"
+            if [ "$built" -gt 0 ] && [ "$caches" -ge 4 ]; then whole=false; fi
+          else
+            files=$(git diff --name-only "origin/main...$GITHUB_SHA")
+            why="$(echo "$files" | grep -cv '\.md$' || true) files changed that are no documents"
+            if ! echo "$files" | grep -qv '\.md$'; then whole=false; fi
+          fi
+          echo "whole=$whole, as $why" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'whole=%s\nlibraries=%s\n' "$whole" "$libraries" >> "$GITHUB_OUTPUT"

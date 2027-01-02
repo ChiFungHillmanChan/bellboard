@@ -1,0 +1,136 @@
+# What needs a Mac with Apple silicon: the tests, and the app for both kinds of Mac. Its own workflow, as the job `mac` in
+# build.yml starts it again when GitHub gives it no machine.
+name: mac
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  CARGO_INCREMENTAL: 0
+defaults:
+  run:
+    shell: bash
+jobs:
+  plan:
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/plan.yml
+
+  tests:
+    needs: plan
+    if: needs.plan.outputs.whole == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: echo "RUST=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/**/debug/deps
+            target/**/debug/build
+            target/**/debug/.fingerprint
+          key: tests-${{ runner.os }}-${{ needs.plan.outputs.libraries }}-${{ env.RUST }}
+      - name: Test the core
+        run: cargo test --locked -p bellboard-core
+      - name: Test the core as an Intel Mac runs it
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo test --locked -p bellboard-core --target x86_64-apple-darwin
+      - name: Test the app's commands
+        run: BELLBOARD_AT_ONCE=16 node tests/app.mjs
+      - name: Test the page
+        run: node --test tests/web/*.test.js
+      - name: Open a real terminal window
+        run: cargo test --locked -p bellboard-core -- --ignored
+      - name: Read fake sessions with the real code
+        run: node tests/smoke.mjs "$(node tests/demo-home.mjs)"
+      - name: Check the licences of the libraries inside
+        run: node scripts/notices.mjs --check
+
+  app:
+    needs: plan
+    if: needs.plan.outputs.whole == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: echo "RUST=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/**/release/deps
+            target/**/release/build
+            target/**/release/.fingerprint
+          key: app-${{ runner.os }}-${{ needs.plan.outputs.libraries }}-${{ env.RUST }}
+      # The tool builds for one processor after the other, and each of them keeps one core busy for most of the time. So
+      # cargo builds for both at once before it, in the same way, and the tool finds that done.
+      - name: Build the app for Apple silicon and Intel
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.3"
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --locked -p bellboard --bins --features tauri/custom-protocol --target aarch64-apple-darwin --target x86_64-apple-darwin
+          npx --yes @tauri-apps/cli@2.13.1 build --target universal-apple-darwin --bundles app -- --locked
+          cd target/universal-apple-darwin/release/bundle/macos
+          lipo -archs "Bellboard.app/Contents/MacOS/bellboard"
+          tar -czf "$GITHUB_WORKSPACE/target/Bellboard-unsigned.tar.gz" "Bellboard.app"
+      - name: Make a folder of fake sessions
+        run: echo "DEMO=$(node tests/demo-home.mjs)" >> "$GITHUB_ENV"
+      - name: Open the app, close its window and quit it
+        run: |
+          export CLAUDE_CONFIG_DIR="$DEMO" BELLBOARD_CLAUDE="$DEMO/fake-claude" BELLBOARD_DATA_DIR="$DEMO/data"
+          "target/universal-apple-darwin/release/bundle/macos/Bellboard.app/Contents/MacOS/bellboard" &
+          app=$!
+          windows() { osascript -e 'tell application "System Events" to count windows of (first process whose unix id is '$app')'; }
+          for _ in $(seq 30); do kill -0 $app; [ "$(windows)" = 1 ] && break; sleep 1; done
+          sleep 3 # for the page to be drawn
+          kill -0 $app
+          screencapture -x target/mac.png
+          test "$(windows)" = 1
+          osascript -e 'tell application "System Events" to tell (first process whose unix id is '$app')' -e 'set frontmost to true' -e 'click (first button of window 1 whose subrole is "AXCloseButton")' -e 'end tell'
+          sleep 2
+          screencapture -x target/mac-closing.png
+          test "$(windows)" = 1
+          osascript -e 'tell application "System Events" to key code 36'
+          sleep 2
+          screencapture -x target/mac-background.png
+          kill -0 $app
+          test "$(windows)" = 0
+          osascript -e 'tell application id "com.hillmanchan.bellboard" to quit'
+          for _ in 1 2 3 4 5 6 7 8; do kill -0 $app 2>/dev/null || break; sleep 1; done
+          if kill -0 $app 2>/dev/null; then echo "it did not quit"; exit 1; fi
+      # No other step draws a terminal in the real window. Without --check, as the limits are for a laptop: this fails
+      # when the window does not show the terminal, does not answer or does not stay open. It can also fail without a
+      # fault of the app, and the message says so then: when the machine is not done with a flood after 150 s. GitHub's
+      # Mac has needed 13 to 43 s to write the long one.
+      - name: Flood a terminal in the real window
+        run: |
+          app="target/universal-apple-darwin/release/bundle/macos/Bellboard.app/Contents/MacOS/bellboard"
+          node tests/cost.mjs --app "$app" --case flood
+          node tests/cost.mjs --app "$app" --case flood-lines
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bellboard-macOS
+          if-no-files-found: error
+          path: |
+            target/Bellboard-unsigned.tar.gz
+            target/mac*.png

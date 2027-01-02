@@ -1,4 +1,4 @@
-# Tests the app and builds both installers, on a real Mac and a real Windows machine. A commit is built once.
+# Tests the app and builds both installers, on real Macs (mac.yml) and a real Windows machine. A commit is built once.
 name: build
 on:
   push:
@@ -17,53 +17,16 @@ defaults:
   run:
     shell: bash
 jobs:
-  # Says whether there is anything to build: not for a change of documents only, and not for a commit on `main` that was
-  # built on its branch. That one is built again only when `main` has no cache of these libraries: a branch can read the
-  # caches of `main` and its own, and no others.
   plan:
-    # A branch of this repository is built at its push. The pull request shows the checks of that commit.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
       contents: read
       actions: read
-    outputs:
-      whole: ${{ steps.plan.outputs.whole }}
-      libraries: ${{ steps.plan.outputs.libraries }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # The app's own version is in these files too, and a new one must not throw the caches away.
-          libraries=$({ awk 'BEGIN { RS = ""; ORS = "\n\n" } !/name = "bellboard/' Cargo.lock; grep -hv '^version' Cargo.toml core/Cargo.toml app/Cargo.toml; } | sha256sum | cut -c1-16)
-          whole=true
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then why="somebody asked for it"
-          elif [ "$GITHUB_REF" = refs/heads/main ]; then
-            built=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&status=success" --jq .total_count)
-            caches=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" --jq "[.actions_caches[].key | select(contains(\"-$libraries-\"))] | length")
-            why="green runs of this commit: $built, caches of main for these libraries: $caches of 4"
-            if [ "$built" -gt 0 ] && [ "$caches" -ge 4 ]; then whole=false; fi
-          else
-            files=$(git diff --name-only "origin/main...$GITHUB_SHA")
-            why="$(echo "$files" | grep -cv '\.md$' || true) files changed that are no documents"
-            if ! echo "$files" | grep -qv '\.md$'; then whole=false; fi
-          fi
-          echo "whole=$whole, as $why" | tee -a "$GITHUB_STEP_SUMMARY"
-          printf 'whole=%s\nlibraries=%s\n' "$whole" "$libraries" >> "$GITHUB_OUTPUT"
+    uses: ./.github/workflows/plan.yml
 
   tests:
     needs: plan
     if: needs.plan.outputs.whole == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,11 +45,6 @@ jobs:
           key: tests-${{ runner.os }}-${{ needs.plan.outputs.libraries }}-${{ env.RUST }}
       - name: Test the core
         run: cargo test --locked -p bellboard-core
-      - name: Test the core as an Intel Mac runs it
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add x86_64-apple-darwin
-          cargo test --locked -p bellboard-core --target x86_64-apple-darwin
       - name: Test the app's commands
         run: BELLBOARD_AT_ONCE=16 node tests/app.mjs
       - name: Test the page
@@ -98,14 +56,14 @@ jobs:
       - name: Check the licences of the libraries inside
         run: node scripts/notices.mjs --check
 
-  # Apart from the tests, as Chrome needs all that the machine has.
+  # Apart from the tests, as Chrome needs all that the machine has. GitHub has an Intel Mac at once, and it is as quick here.
   page:
     needs: plan
     if: needs.plan.outputs.whole == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -119,11 +77,7 @@ jobs:
   app:
     needs: plan
     if: needs.plan.outputs.whole == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -140,8 +94,7 @@ jobs:
             target/**/release/build
             target/**/release/.fingerprint
           key: app-${{ runner.os }}-${{ needs.plan.outputs.libraries }}-${{ env.RUST }}
-      - name: Build the app and its installer (Windows)
-        if: runner.os == 'Windows'
+      - name: Build the app and its installer
         env:
           # Our own code is built in half the time then, and the installer is still smaller than it was with LTO. The Mac
           # app would be 8 percent larger than it was, and it has its two processors to keep the machine busy.
@@ -149,21 +102,9 @@ jobs:
         run: npx --yes @tauri-apps/cli@2.13.1 build -- --locked
       # The tool builds for one processor after the other, and each of them keeps one core busy for most of the time. So
       # cargo builds for both at once before it, in the same way, and the tool finds that done.
-      - name: Build the app for Apple silicon and Intel (macOS)
-        if: runner.os == 'macOS'
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "13.3"
-        run: |
-          rustup target add x86_64-apple-darwin
-          cargo build --release --locked -p bellboard --bins --features tauri/custom-protocol --target aarch64-apple-darwin --target x86_64-apple-darwin
-          npx --yes @tauri-apps/cli@2.13.1 build --target universal-apple-darwin --bundles app -- --locked
-          cd target/universal-apple-darwin/release/bundle/macos
-          lipo -archs "Bellboard.app/Contents/MacOS/bellboard"
-          tar -czf "$GITHUB_WORKSPACE/target/Bellboard-unsigned.tar.gz" "Bellboard.app"
       - name: Make a folder of fake sessions
         run: echo "DEMO=$(node tests/demo-home.mjs)" >> "$GITHUB_ENV"
-      - name: Open the app and take a picture (Windows)
-        if: runner.os == 'Windows'
+      - name: Open the app and take a picture
         shell: pwsh
         run: |
           $env:CLAUDE_CONFIG_DIR = $env:DEMO
@@ -206,54 +147,79 @@ jobs:
           Save-Screen windows-again
           if (-not (Test-Shown)) { throw "the window did not come back" }
           Stop-Process $app
-      - name: Open the app, close its window and quit it (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          export CLAUDE_CONFIG_DIR="$DEMO" BELLBOARD_CLAUDE="$DEMO/fake-claude" BELLBOARD_DATA_DIR="$DEMO/data"
-          "target/universal-apple-darwin/release/bundle/macos/Bellboard.app/Contents/MacOS/bellboard" &
-          app=$!
-          windows() { osascript -e 'tell application "System Events" to count windows of (first process whose unix id is '$app')'; }
-          for _ in $(seq 30); do kill -0 $app; [ "$(windows)" = 1 ] && break; sleep 1; done
-          sleep 3 # for the page to be drawn
-          kill -0 $app
-          screencapture -x target/mac.png
-          test "$(windows)" = 1
-          osascript -e 'tell application "System Events" to tell (first process whose unix id is '$app')' -e 'set frontmost to true' -e 'click (first button of window 1 whose subrole is "AXCloseButton")' -e 'end tell'
-          sleep 2
-          screencapture -x target/mac-closing.png
-          test "$(windows)" = 1
-          osascript -e 'tell application "System Events" to key code 36'
-          sleep 2
-          screencapture -x target/mac-background.png
-          kill -0 $app
-          test "$(windows)" = 0
-          osascript -e 'tell application id "com.hillmanchan.bellboard" to quit'
-          for _ in 1 2 3 4 5 6 7 8; do kill -0 $app 2>/dev/null || break; sleep 1; done
-          if kill -0 $app 2>/dev/null; then echo "it did not quit"; exit 1; fi
       # No other step draws a terminal in the real window. Without --check, as the limits are for a laptop: this fails
       # when the window does not show the terminal, does not answer or does not stay open. It can also fail without a
       # fault of the app, and the message says so then: when the machine is not done with a flood after 150 s. GitHub's
       # Mac has needed 13 to 43 s to write the long one.
-      - name: Flood a terminal in the real window (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          app="target/universal-apple-darwin/release/bundle/macos/Bellboard.app/Contents/MacOS/bellboard"
-          node tests/cost.mjs --app "$app" --case flood
-          node tests/cost.mjs --app "$app" --case flood-lines
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: bellboard-${{ runner.os }}
+          name: bellboard-Windows
           if-no-files-found: error
           path: |
-            target/Bellboard-unsigned.tar.gz
             target/release/bundle/nsis/*.exe
             target/windows*.png
-            target/mac*.png
+
+  # The Mac's part is a run of its own (mac.yml), and this one ends as that one does. In two of five times GitHub loses the
+  # request for a Mac: it asks again by itself after 5 minutes, and a new request gets a machine within seconds. So after
+  # 15 s without one the run is cancelled and started again. (A run with a cancelled job is never green, so it cannot be
+  # a job of this one.)
+  mac:
+    needs: plan
+    if: needs.plan.outputs.whole == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Wait for the Mac, and ask again when there is none
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if [ "$GITHUB_EVENT_NAME$GITHUB_RUN_ATTEMPT" = workflow_dispatch1 ]; then gh workflow run mac.yml --ref "$GITHUB_REF_NAME"; sleep 5; fi
+          for _ in $(seq 30); do
+            run=$(gh api "$api/workflows/mac.yml/runs?head_sha=$HEAD&event=$GITHUB_EVENT_NAME&per_page=1" --jq '.workflow_runs[0].id // empty')
+            [ -n "$run" ] && break
+            sleep 2
+          done
+          echo "RUN=${run:?there is no run of mac.yml for this commit}" | tee -a "$GITHUB_ENV"
+          asked=1
+          # Started again after a failure, this one starts the other one again too.
+          again=$([ "$GITHUB_RUN_ATTEMPT" -gt 1 ] && echo true || echo false)
+          while true; do
+            state=$(gh api "$api/runs/$run" --jq '"\(.status) \(.conclusion)"')
+            case "$state" in
+              "completed success") break ;;
+              completed*)
+                if [ $again != true ]; then echo "the Mac's part: $state, $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run"; exit 1; fi
+                gh api -X POST "$api/runs/$run/rerun-failed-jobs" --silent
+                again=false
+                sleep 5 ;;
+              *)
+                lost=$(gh api "$api/runs/$run/jobs" --jq '[.jobs[] | select((.labels | index("macos-latest")) and .status == "queued" and now - (.created_at | fromdate) > 15)] | length')
+                if [ "$lost" -gt 0 ] && [ $again = false ] && [ $asked -lt 10 ] && gh api -X POST "$api/runs/$run/cancel" --silent; then
+                  asked=$((asked + 1)) again=true
+                  echo "$(date +%T) no machine for $lost of the jobs: asked for the $asked. time"
+                fi ;;
+            esac
+            sleep 4
+          done
+          echo "the Mac's part has passed; asked $asked times" | tee -a "$GITHUB_STEP_SUMMARY"
+      # So that a release finds all that it needs in one run.
+      - run: gh run download "$RUN" --name bellboard-macOS --dir built
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bellboard-macOS
+          if-no-files-found: error
+          path: built
 
   # What `main` asks for before it takes a commit: the two names are in the rules of the repository.
   build:
-    needs: [plan, tests, page, app]
+    needs: [plan, tests, page, app, mac]
     if: always() && needs.plan.result != 'skipped'
     strategy:
       matrix:
@@ -263,7 +229,7 @@ jobs:
     steps:
       - name: All of it has passed, or there was nothing to build
         run: |
-          echo "plan: ${{ needs.plan.result }}, whole: ${{ needs.plan.outputs.whole }}, tests: ${{ needs.tests.result }}, page: ${{ needs.page.result }}, app: ${{ needs.app.result }}"
+          echo "plan: ${{ needs.plan.result }}, whole: ${{ needs.plan.outputs.whole }}, tests: ${{ needs.tests.result }}, page: ${{ needs.page.result }}, app: ${{ needs.app.result }}, mac: ${{ needs.mac.result }}"
           [ "${{ needs.plan.result }}" = success ]
           wanted=$([ "${{ needs.plan.outputs.whole }}" = false ] && echo skipped || echo success)
-          for result in "${{ needs.tests.result }}" "${{ needs.page.result }}" "${{ needs.app.result }}"; do [ "$result" = "$wanted" ]; done
+          for result in "${{ needs.tests.result }}" "${{ needs.page.result }}" "${{ needs.app.result }}" "${{ needs.mac.result }}"; do [ "$result" = "$wanted" ]; done
