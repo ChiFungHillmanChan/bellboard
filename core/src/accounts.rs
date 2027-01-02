@@ -10,6 +10,7 @@
 use crate::file;
 use crate::project::typed_folder;
 use crate::tools::{CLAUDE, CODEX};
+use crate::transcript::one_line;
 use crate::types::AccountInfo;
 use crate::usage::{Limit, Usage};
 use serde::de::DeserializeOwned;
@@ -26,6 +27,8 @@ use std::sync::{Arc, Mutex};
 pub type Shared = Arc<Mutex<Vec<Account>>>;
 
 const LONGEST_NAME: usize = 24;
+/// Of a name to show, in characters.
+const LONGEST_LABEL: usize = 40;
 
 /// Where `cswap run` keeps a folder for each account, such as `2-me_example.com`: the number that the user types, and
 /// the e-mail with "_" for what a file name should not have.
@@ -204,6 +207,13 @@ struct Saved {
     moved: Vec<(String, String)>,
     /// One for a folder at most, by the tool and then by the folder. A file from before 0.4 has none.
     rules: Vec<Rule>,
+    /// Accounts that have the setup of the usual one: see `setup::share`. A file from before 0.5 has none of this and of
+    /// what follows.
+    shares: Vec<String>,
+    /// What the user calls an account, by its id.
+    labels: BTreeMap<String, String>,
+    /// Those that the user has taken off the list. Their folders are still there.
+    gone: Vec<String>,
 }
 
 impl Saved {
@@ -216,9 +226,22 @@ impl Saved {
         }
         let v: Value = serde_json::from_slice(bytes).unwrap_or_default();
         let chosen = v["chosen"].as_object().into_iter().flatten().filter_map(|(tool, name)| Some((tool.clone(), name.as_str()?.into())));
+        let labels = v["labels"].as_object().into_iter().flatten().filter_map(|(id, label)| Some((id.clone(), label.as_str()?.into())));
         let mut rules: Vec<Rule> = each(&v["rules"]);
         rules.retain(|rule| Path::new(&rule.folder).is_absolute());
-        Saved { added: each(&v["added"]), chosen: chosen.collect(), moved: each(&v["moved"]), rules }
+        Saved { added: each(&v["added"]), chosen: chosen.collect(), moved: each(&v["moved"]), rules, shares: each(&v["shares"]), labels: labels.collect(), gone: each(&v["gone"]) }
+    }
+
+    /// Nothing that was said about this account counts any more. Only conversations of Claude Code can go on with another one.
+    fn forgets(&mut self, account: &Account) {
+        let id = account.id();
+        for ids in [&mut self.added, &mut self.shares, &mut self.gone] {
+            ids.retain(|one| *one != id);
+        }
+        self.labels.remove(&id);
+        self.rules.retain(|rule| !rule.is_for(account.tool, &account.name));
+        self.chosen.retain(|tool, name| tool != account.tool || *name != account.name);
+        self.moved.retain(|(_, name)| account.tool != CLAUDE || *name != account.name);
     }
 
     fn goes_on(&mut self, conversation: &str, account: Option<&str>) {
@@ -250,6 +273,7 @@ pub struct Folders {
     home: PathBuf,
     told: HashMap<&'static str, Told>,
     added: Vec<String>,
+    gone: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -323,7 +347,7 @@ impl Accounts {
     }
 
     pub fn folders(&self) -> Folders {
-        Folders { home: self.home.clone(), told: self.told.clone(), added: self.saved.added.clone() }
+        Folders { home: self.home.clone(), told: self.told.clone(), added: self.saved.added.clone(), gone: self.saved.gone.clone() }
     }
 
     /// What `Folders` finds, for someone who has this alone.
@@ -348,7 +372,8 @@ impl Accounts {
             if usage.email.is_empty() {
                 usage.email = a.cswap_says().into();
             }
-            AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), chosen: self.chosen(list, a.tool) == Some(a), watched: a.of_cswap(), usage, ..AccountInfo::default() }
+            let label = self.saved.labels.get(&a.id()).cloned().unwrap_or_default();
+            AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), label, shares: self.shares(a), chosen: self.chosen(list, a.tool) == Some(a), watched: a.of_cswap(), usage, ..AccountInfo::default() }
         };
         // One of cswap may not be asked now, and is there all the same. Who the others are has to be known first.
         let known = |a: &Account| usages.contains_key(&a.id()) || !asks || a.of_cswap() && usages.contains_key(a.tool);
@@ -370,12 +395,44 @@ impl Accounts {
     /// of its name before does not count for it: no rule, no choice and no conversation that went on with that one.
     pub fn added(&mut self, account: &Account) -> Result<(), &'static str> {
         self.change(|saved| {
-            saved.added.retain(|id| *id != account.id());
+            saved.forgets(account);
             saved.added.push(account.id());
-            saved.rules.retain(|rule| !rule.is_for(account.tool, &account.name));
-            saved.chosen.retain(|tool, name| tool != account.tool || *name != account.name);
-            // Only those of Claude Code can go on with another account.
-            saved.moved.retain(|(_, name)| account.tool != CLAUDE || *name != account.name);
+        })
+    }
+
+    /// The user has taken it off the list. Its folder stays as it is, with its sign-in and its conversations, and is there
+    /// again when an account of this name is added. The usual one and those of another program stay on the list.
+    pub fn forget(&mut self, account: &Account) -> Result<(), &'static str> {
+        if account.name.is_empty() || account.of_cswap() {
+            return Err("noAccount");
+        }
+        self.change(|saved| {
+            saved.forgets(account);
+            saved.gone.push(account.id());
+        })
+    }
+
+    /// What the user calls this account from now on. Nothing but spaces: by its name again. `list`: the accounts that there are.
+    pub fn rename(&mut self, list: &[Account], tool: &str, name: &str, label: &str) -> Result<(), &'static str> {
+        let account = list.iter().find(|a| a.tool == tool && a.name == name).ok_or("noAccount")?;
+        let label = one_line(label, LONGEST_LABEL);
+        self.change(|saved| {
+            saved.labels.remove(&account.id());
+            if !label.is_empty() {
+                saved.labels.insert(account.id(), label);
+            }
+        })
+    }
+
+    /// Whether this one has the setup of the usual one: see `setup::share`.
+    pub fn shares(&self, account: &Account) -> bool {
+        self.saved.shares.contains(&account.id())
+    }
+
+    pub fn share(&mut self, account: &Account) -> Result<(), &'static str> {
+        self.change(|saved| {
+            saved.shares.retain(|id| *id != account.id());
+            saved.shares.push(account.id());
         })
     }
 
@@ -458,7 +515,7 @@ impl Folders {
             for name in names.iter().filter_map(|n| n.strip_prefix(way.folder)?.strip_prefix('-')).filter(|n| good(n)) {
                 let folder = self.folder(way, name);
                 let used = self.added.contains(&id(tool, name)) || way.signs.iter().any(|sign| folder.join(sign).exists());
-                if used && folder.is_dir() && !there.contains(&real(&folder)) {
+                if used && !self.gone.contains(&id(tool, name)) && folder.is_dir() && !there.contains(&real(&folder)) {
                     there.push(real(&folder));
                     list.push(Account { tool, name: name.into(), folder, told: false });
                 }
@@ -487,7 +544,8 @@ impl Folders {
     }
 
     /// Makes an empty folder for another account. The tool fills it when it is first opened, and
-    /// asks the user to sign in then. Goes on with `Accounts::added`.
+    /// asks the user to sign in then. One that was taken off the list is there again, with its folder as it was left. Goes on
+    /// with `Accounts::added`.
     pub fn make(&self, tool: &str, name: &str) -> Result<Account, &'static str> {
         let way = way(tool).ok_or("oneAccount")?;
         let name = name.trim();
@@ -497,6 +555,10 @@ impl Folders {
         // Not every disk sees a difference between "Work" and "work".
         if self.list().iter().any(|a| a.tool == tool && a.name.eq_ignore_ascii_case(name)) {
             return Err("accountThere");
+        }
+        let left = self.gone.iter().filter_map(|id| id.strip_prefix(tool)?.strip_prefix('@')).find(|gone| gone.eq_ignore_ascii_case(name));
+        if let Some(account) = left.map(|name| Account { tool: way.tool, name: name.into(), folder: self.folder(way, name), told: false }).filter(|a| a.folder.is_dir()) {
+            return Ok(account);
         }
         let folder = self.folder(way, name);
         // Something else has a folder of that name. It is not ours to use.
@@ -777,6 +839,68 @@ mod tests {
         assert_eq!(shown(&accounts), ["", "company"], "one e-mail can have two plans");
         accounts.rule(CLAUDE, "~/w", Some("again")).unwrap();
         assert_eq!(shown(&accounts), ["", "again", "company"], "what the user has said something about stays in sight");
+    }
+
+    #[test]
+    fn an_account_can_have_another_name_to_show() {
+        let dir = tempfile::tempdir().unwrap();
+        cswap_has(&dir, &["me_example.com"]);
+        let mut accounts = with_two(&dir);
+        let labels = |accounts: &Accounts| accounts.info(&accounts.list(), &HashMap::new(), false).into_iter().filter(|i| !i.label.is_empty()).map(|i| (i.id, i.label)).collect::<Vec<_>>();
+        let list = accounts.list();
+        accounts.rename(&list, CLAUDE, "work", "  公司\n帳戶 ").unwrap();
+        accounts.rename(&list, CLAUDE, "", "Mine").unwrap();
+        accounts.rename(&list, CODEX, "work", &"x".repeat(99)).unwrap();
+        let now = [("claude".to_string(), "Mine".to_string()), ("claude@work".into(), "公司 帳戶".into()), ("codex@work".into(), format!("{}…", "x".repeat(39)))];
+        assert_eq!(labels(&accounts), now, "one line, and not too long for its place");
+        assert_eq!(labels(&there(&dir)), now, "it is kept");
+        assert_eq!(accounts.list(), list, "the folder and the name that leads to it stay as they are");
+        accounts.rename(&list, CLAUDE, "work", " ").unwrap();
+        assert_eq!(labels(&accounts).len(), 2, "without one it is called by its name again");
+        assert_eq!(accounts.rename(&list, CLAUDE, "nobody", "x"), Err("noAccount"));
+    }
+
+    #[test]
+    fn an_account_that_was_taken_off_is_gone_with_all_that_was_said_about_it_and_keeps_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        cswap_has(&dir, &["me_example.com"]);
+        let mut accounts = with_two(&dir);
+        let list = accounts.list();
+        let find = |name: &str| list.iter().find(|a| a.tool == CLAUDE && a.name == name).unwrap();
+        fs::write(find("work").folder.join(".claude.json"), "its sign-in").unwrap();
+        accounts.rule(CLAUDE, "~/w", Some("work")).unwrap();
+        accounts.choose(&list, CLAUDE, "work").unwrap();
+        accounts.rename(&list, CLAUDE, "work", "Company").unwrap();
+        accounts.share(find("work")).unwrap();
+        assert!(there(&dir).shares(find("work")) && !accounts.shares(find("home")));
+
+        accounts.forget(find("work")).unwrap();
+        for accounts in [&accounts, &there(&dir)] {
+            assert_eq!(ids(accounts), ["claude", "claude@home", "claude@cswap-1", "codex", "codex@work"], "although the folder is used");
+            assert_eq!((accounts.rules(), accounts.chosen(&accounts.list(), CLAUDE).map(|a| a.name.clone()), accounts.shares(find("work"))), (vec![], Some(String::new()), false));
+        }
+        assert_eq!(fs::read_to_string(find("work").folder.join(".claude.json")).unwrap(), "its sign-in");
+        for not_ours in ["", "cswap-1"] {
+            assert_eq!(accounts.forget(find(not_ours)), Err("noAccount"), "{not_ours:?}");
+        }
+
+        // Added again, it is the same folder, and what was said about it before does not count.
+        assert_eq!(accounts.folders().make(CODEX, "work"), Err("accountThere"), "that one is there");
+        let back = add(&mut accounts, CLAUDE, "Work").unwrap();
+        assert_eq!((&back.name, &back.folder), (&"work".to_string(), &find("work").folder));
+        let info = accounts.info(&accounts.list(), &HashMap::new(), false).into_iter().find(|i| i.id == "claude@work").unwrap();
+        assert_eq!((info.label.as_str(), info.chosen, info.shares), ("", false, false));
+        // If its folder has gone meanwhile, it is a new one.
+        accounts.forget(&back).unwrap();
+        fs::remove_dir_all(&back.folder).unwrap();
+        assert!(add(&mut accounts, CLAUDE, "work").unwrap().folder.is_dir());
+    }
+
+    #[test]
+    fn a_file_of_0_4_shares_nothing_and_has_taken_off_nothing() {
+        let saved = Saved::read(br#"{"added":["claude@work"],"chosen":{},"moved":[],"rules":[],"labels":{"claude@work":7,"claude":"Mine"},"gone":"x"}"#);
+        assert_eq!((saved.added.len(), saved.shares.len(), saved.gone.len()), (1, 0, 0));
+        assert_eq!(saved.labels, BTreeMap::from([("claude".to_string(), "Mine".to_string())]), "and what cannot be read is left out by itself");
     }
 
     /// "work" and "home", and the usual one, of both tools. The folders of the rules are made up.

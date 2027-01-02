@@ -138,6 +138,12 @@ pub struct AccountInfo {
     pub tool: &'static str,
     /// Empty for the usual one.
     pub name: String,
+    /// What the user calls it. Empty where they have said nothing: then it is called by its name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// It has the setup of the usual one: see `setup`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shares: bool,
     /// New agents of this tool use it, where no rule says something else.
     pub chosen: bool,
     /// Another program keeps its folder and opens it: see `Account::of_cswap`. It is shown, and not offered for new agents.
