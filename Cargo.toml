@@ -9,9 +9,10 @@ license = "MIT"
 repository = "https://github.com/ChiFungHillmanChan/bellboard"
 
 [profile.release]
-# Without it the app is 3 to 5 percent smaller, and our own code is built in two thirds of the time (2027-01-02).
+# Without LTO and in two units our own code is built in a third of the time, and the app is no larger and no slower than
+# with LTO in one unit. In three units it is larger (2027-01-02).
 lto = "off"
-codegen-units = 1
+codegen-units = 2
 strip = true
 
 # Stripping the build-time macro libraries makes them unloadable on current macOS.
