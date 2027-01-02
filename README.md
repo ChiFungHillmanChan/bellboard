@@ -165,9 +165,10 @@ You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org).
 ```sh
 npx @tauri-apps/cli@2 build           # the app and its installer
 cargo run -p bellboard                # the app, to try a change
-cargo test                            # the core, and the app's commands
+cargo test -p bellboard-core          # the core
+node tests/app.mjs                    # the app's commands, many tests at once
 node --test tests/web/*.test.js       # the page
-node tests/page.mjs                   # the page in Chrome: clicks and keys reach the right agent
+node tests/page.mjs                   # the page in Chrome: clicks and keys reach the right agent (BELLBOARD_AT_ONCE=4: four scenes at once)
 node tests/demo-home.mjs              # a folder of fake sessions; the file explains how to use it
 node tests/cost.mjs                   # what the window costs to keep open (Mac; needs a release build)
 ```
