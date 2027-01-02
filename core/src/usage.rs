@@ -58,6 +58,9 @@ pub struct Usage {
     /// It has been asked who is signed in and has not ended yet. The rest is what was known before.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unanswered: bool,
+    /// Claude Code works with a key that the user's settings name, and not with who is signed in to the folder of the account.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_key: bool,
 }
 
 impl Usage {
@@ -92,7 +95,13 @@ fn text(v: &Value) -> String {
 fn claude_account(answer: &str) -> Option<Usage> {
     let v: Value = serde_json::from_str(answer).ok()?;
     let signed_in = Some(v["loggedIn"].as_bool()?);
-    Some(Usage { signed_in, plan: text(&v["subscriptionType"]), email: text(&v["email"]), org: text(&v["orgId"]), ..Usage::default() })
+    let by_key = match v["authMethod"].as_str() {
+        Some("api_key_helper" | "oauth_token" | "third_party") => true,
+        // The maker's console gives one for a folder too, when the user signs in there.
+        Some("api_key") => !v["apiKeySource"].as_str().unwrap_or("").starts_with("/login"),
+        _ => false,
+    };
+    Some(Usage { signed_in, plan: text(&v["subscriptionType"]), email: text(&v["email"]), org: text(&v["orgId"]), by_key, ..Usage::default() })
 }
 
 /// While it is answered Claude Code lists this question among its sessions, as one that works. By this id the board knows
@@ -349,6 +358,19 @@ mod tests {
         assert_eq!(claude_account(yes), Some(Usage { signed_in: Some(true), plan: "max".into(), email: "me@example.com".into(), ..Usage::default() }));
         assert_eq!(claude_account(r#"{"loggedIn":false,"authMethod":"none"}"#), Some(Usage { signed_in: Some(false), ..Usage::default() }));
         assert_eq!(claude_account("Not logged in"), None, "an older version answers with a sentence");
+    }
+
+    /// As Claude Code 2.1.358 says it with a key in `env` of its settings, with a program there that gives one, with a word
+    /// for scripts, and with the cloud of somebody else. None of them asks who is signed in to the folder.
+    #[test]
+    fn a_key_that_takes_the_place_of_the_sign_in_is_told() {
+        let by_key = |more: &str| claude_account(&format!(r#"{{"loggedIn":true,{more}}}"#)).unwrap().by_key;
+        for key in [r#""authMethod":"api_key","apiKeySource":"ANTHROPIC_API_KEY""#, r#""authMethod":"api_key_helper","apiKeySource":"apiKeyHelper""#, r#""authMethod":"oauth_token""#, r#""authMethod":"third_party","apiProvider":"bedrock""#] {
+            assert!(by_key(key), "{key}");
+        }
+        for own in [r#""authMethod":"claude.ai""#, r#""authMethod":"api_key","apiKeySource":"/login managed key""#, r#""authMethod":"something new""#, r#""email":"me@example.com""#] {
+            assert!(!by_key(own), "{own}");
+        }
     }
 
     #[test]

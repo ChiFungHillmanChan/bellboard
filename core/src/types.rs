@@ -151,6 +151,12 @@ pub struct AccountInfo {
     pub watched: bool,
     #[serde(flatten)]
     pub usage: Usage,
+    /// The name of an account before this one on the list that has the same sign-in: what one of them uses counts for both.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same: Option<String>,
+    /// So much of a limit is used that the user may want to change to another one before it is full. Nothing once it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near: Option<Near>,
     /// It is at one of its limits. One whose limits are each for some kinds of models only is full when no kind has room.
     /// This and the two below are filled in by `accounts::see_limits`.
     pub full: bool,
@@ -158,6 +164,14 @@ pub struct AccountInfo {
     pub until: Option<i64>,
     /// The name of the other account of this tool that has the most room. The usual one has an empty name.
     pub next: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Near {
+    /// Of the limit that is fullest.
+    pub percent: f64,
+    /// When there is room again, in seconds, if that is known.
+    pub until: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

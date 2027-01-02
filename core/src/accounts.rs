@@ -11,7 +11,7 @@ use crate::file;
 use crate::project::typed_folder;
 use crate::tools::{CLAUDE, CODEX};
 use crate::transcript::one_line;
-use crate::types::AccountInfo;
+use crate::types::{AccountInfo, Near};
 use crate::usage::{Limit, Usage};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -376,12 +376,15 @@ impl Accounts {
             AccountInfo { id: a.id(), tool: a.tool, name: a.name.clone(), label, shares: self.shares(a), chosen: self.chosen(list, a.tool) == Some(a), watched: a.of_cswap(), usage, ..AccountInfo::default() }
         };
         // One of cswap may not be asked now, and is there all the same. Who the others are has to be known first.
+        // Only what both have said themselves. Codex can have several plans for one e-mail, and does not say which one it is.
+        let sign_in = |a: &Account| usages.get(&a.id()).filter(|u| u.signed_in == Some(true) && !u.email.is_empty()).map(|u| (a.tool, &u.email, &u.org, &u.plan));
+        let same = |a: &Account, before: &[Account]| sign_in(a).and_then(|who| before.iter().find(|b| sign_in(b) == Some(who))).map(|b| b.name.clone());
         let known = |a: &Account| usages.contains_key(&a.id()) || !asks || a.of_cswap() && usages.contains_key(a.tool);
         // A folder that something else has left behind, without anyone signed in, is no account; cswap has none of those.
         // Nor is a second one of somebody who is there already.
         let used = |i: &AccountInfo, a: &Account, before: &[Account]| (i.watched || i.usage.signed_in != Some(false)) && known(a) && !before.iter().any(|b| is_same(usages, b, a));
         let ruled = |i: &AccountInfo| self.saved.rules.iter().any(|rule| rule.is_for(i.tool, &i.name));
-        let all = list.iter().enumerate().map(|(place, a)| (info(a), a, &list[..place]));
+        let all = list.iter().enumerate().map(|(place, a)| (AccountInfo { same: same(a, &list[..place]), ..info(a) }, a, &list[..place]));
         all.filter(|(i, a, before)| i.name.is_empty() || i.chosen || self.saved.added.contains(&i.id) || ruled(i) || used(i, a, before)).map(|(i, ..)| i).collect()
     }
 
@@ -580,6 +583,8 @@ fn is_same(usages: &HashMap<String, Usage>, first: &Account, second: &Account) -
 
 /// From so much of a limit on there is nothing left to work with, in percent.
 const FULL: f64 = 98.0;
+/// From so much on the user is told, as long as another account has more room: a long step could use up the rest.
+const NEAR: f64 = 90.0;
 /// For so long a reading counts that does not say when its limit starts again, in milliseconds.
 const READING_HOLDS: i64 = 30 * 60_000;
 
@@ -593,10 +598,15 @@ fn is_ahead(limit: &Limit, now: i64) -> Option<bool> {
 /// beside it. A plan that has only limits for some kinds of models is full when no kind has room. `usage` has to have
 /// the limits that have started again too: a kind of which nothing is left would not be seen to have room.
 pub fn full_until(usage: &Usage, now: i64) -> Option<Option<i64>> {
+    from_until(usage, now, FULL)
+}
+
+/// The same for the limits of which at least so much is used.
+fn from_until(usage: &Usage, now: i64, least: f64) -> Option<Option<i64>> {
     let holds = usage.at.is_some_and(|at| now - at <= READING_HOLDS);
     // When this kind has room again. The largest number: nobody knows.
     let until = |models: &str| {
-        let full = usage.limits.iter().filter(|l| l.models == models && l.percent >= FULL && is_ahead(l, now).unwrap_or(holds));
+        let full = usage.limits.iter().filter(|l| l.models == models && l.percent >= least && is_ahead(l, now).unwrap_or(holds));
         full.map(|l| l.resets_at.unwrap_or(i64::MAX)).max()
     };
     let kinds: BTreeSet<&str> = usage.limits.iter().map(|l| l.models.as_str()).collect();
@@ -607,18 +617,33 @@ pub fn full_until(usage: &Usage, now: i64) -> Option<Option<i64>> {
 /// The other account of this tool that has the most room, by the fullest limit of each. What is not known counts as
 /// nothing. The first one of the list when several are the same.
 pub fn roomiest<'a>(infos: &'a [AccountInfo], tool: &str, not: &str, now: i64) -> Option<&'a AccountInfo> {
-    let fullest = |i: &AccountInfo| i.usage.limits.iter().filter(|l| is_ahead(l, now) == Some(true)).map(|l| l.percent).fold(0.0, f64::max);
+    let fullest = |i: &AccountInfo| fullest(&i.usage, now);
     let others = infos.iter().filter(|i| i.tool == tool && i.name != not && !i.watched && i.usage.signed_in != Some(false) && full_until(&i.usage, now).is_none());
     others.min_by(|a, b| fullest(a).total_cmp(&fullest(b)))
 }
 
-/// Says of each of them whether it is full, and which other one the user could go on with. Once their limits are the
+/// How much of its fullest limit is used.
+fn fullest(usage: &Usage, now: i64) -> f64 {
+    usage.limits.iter().filter(|l| is_ahead(l, now) == Some(true)).map(|l| l.percent).fold(0.0, f64::max)
+}
+
+/// The same of those that count for every model, where there are such, and also where nobody knows when one starts again.
+fn most_used(usage: &Usage, now: i64) -> f64 {
+    let all = usage.limits.iter().any(|l| l.models.is_empty());
+    usage.limits.iter().filter(|l| (!all || l.models.is_empty()) && is_ahead(l, now) != Some(false)).map(|l| l.percent).fold(0.0, f64::max)
+}
+
+/// Says of each of them whether it is full or nearly so, and which other one the user could go on with. Once their limits are the
 /// newest that are known, and before those that have started again are taken away: see `full_until`.
 pub fn see_limits(infos: &mut [AccountInfo], now: i64) {
-    let next: Vec<_> = infos.iter().map(|i| roomiest(infos, i.tool, &i.name, now).map(|other| other.name.clone())).collect();
+    let next: Vec<_> = infos.iter().map(|i| roomiest(infos, i.tool, &i.name, now).map(|other| (other.name.clone(), from_until(&other.usage, now, NEAR).is_none()))).collect();
     for (info, next) in infos.iter_mut().zip(next) {
         let until = full_until(&info.usage, now);
-        (info.full, info.until, info.next) = (until.is_some(), until.flatten(), next);
+        let near = from_until(&info.usage, now, NEAR).filter(|_| until.is_none());
+        info.near = near.map(|until| Near { percent: most_used(&info.usage, now), until });
+        // From one that is nearly full nobody is sent to another that is so too.
+        info.next = next.filter(|(_, has_room)| *has_room || near.is_none()).map(|(name, _)| name);
+        (info.full, info.until) = (until.is_some(), until.flatten());
     }
 }
 
@@ -901,6 +926,24 @@ mod tests {
         let saved = Saved::read(br#"{"added":["claude@work"],"chosen":{},"moved":[],"rules":[],"labels":{"claude@work":7,"claude":"Mine"},"gone":"x"}"#);
         assert_eq!((saved.added.len(), saved.shares.len(), saved.gone.len()), (1, 0, 0));
         assert_eq!(saved.labels, BTreeMap::from([("claude".to_string(), "Mine".to_string())]), "and what cannot be read is left out by itself");
+    }
+
+    /// A browser that is signed in already answers the sign-in of a new account by itself, and with the same person.
+    #[test]
+    fn an_account_that_has_the_same_sign_in_as_another_one_says_so_and_stays_in_sight() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = with_two(&dir);
+        let who = |email: &str, org: &str, plan: &str| Usage { plan: plan.into(), ..signed_in(email, org) };
+        let same = |usages: &[(&str, Usage)]| {
+            let usages: HashMap<String, Usage> = usages.iter().map(|(id, usage)| (id.to_string(), usage.clone())).collect();
+            accounts.info(&accounts.list(), &usages, true).into_iter().map(|i| (i.id, i.same)).collect::<Vec<_>>()
+        };
+        let row = |id: &str, same: Option<&str>| (id.to_string(), same.map(String::from));
+        let me = || who("me@example.com", "a", "max");
+        let all = [("claude", me()), ("claude@home", who("me@example.com", "b", "max")), ("claude@work", me()), ("codex", who("me@example.com", "", "plus")), ("codex@work", who("me@example.com", "", "plus"))];
+        assert_eq!(same(&all), [row("claude", None), row("claude@home", None), row("claude@work", Some("")), row("codex", None), row("codex@work", Some(""))], "one e-mail can have two plans");
+        let other = [("claude", me()), ("claude@home", who("", "", "")), ("claude@work", Usage { signed_in: Some(false), ..me() }), ("codex", who("me@example.com", "", "plus")), ("codex@work", who("me@example.com", "", "pro"))];
+        assert!(same(&other).iter().all(|(_, same)| same.is_none()), "somebody else, nobody, and another plan");
     }
 
     /// "work" and "home", and the usual one, of both tools. The folders of the rules are made up.
@@ -1200,6 +1243,26 @@ mod tests {
         assert_eq!(full(0, &[limit("", 100.0, Some(LATER)), limit("a", 5.0, Some(LATER))]), Some(Some(LATER)));
         assert_eq!(full(0, &[limit("", 100.0, Some(LATER)), limit("a", 100.0, Some(LATER + 9))]), Some(Some(LATER)), "then the other models have room");
         assert_eq!(full(0, &[limit("", 5.0, Some(LATER)), limit("a", 100.0, Some(LATER))]), None);
+    }
+
+    #[test]
+    fn the_user_is_told_before_an_account_is_full_if_another_one_has_room() {
+        let info = |name: &str, percent: f64| AccountInfo { id: id(CLAUDE, name), tool: CLAUDE, name: name.into(), usage: read(0, &[limit("", percent, Some(LATER)), limit("", 20.0, Some(LATER + 9))]), ..AccountInfo::default() };
+        let seen = |usual: f64, work: f64| {
+            let mut infos = [info("", usual), info("work", work)];
+            see_limits(&mut infos, NOW);
+            let [usual, _] = infos;
+            (usual.near, usual.full, usual.next)
+        };
+        let (near, work) = (|percent| Some(Near { percent, until: Some(LATER) }), || Some("work".to_string()));
+        assert_eq!(seen(89.9, 5.0), (None, false, work()));
+        assert_eq!(seen(90.0, 5.0), (near(90.0), false, work()));
+        assert_eq!(seen(97.9, 89.9), (near(97.9), false, work()));
+        assert_eq!(seen(95.0, 90.0), (near(95.0), false, None), "nobody is sent from one that is nearly full to another");
+        assert_eq!(seen(98.0, 90.0), (None, true, work()), "one that is full can go on with any that is not");
+        let mut one = [AccountInfo { usage: read(0, &[limit("", 91.0, None), limit("a", 99.0, Some(LATER))]), ..info("", 0.0) }];
+        see_limits(&mut one, NOW);
+        assert_eq!(one[0].near, Some(Near { percent: 91.0, until: None }), "the limit for every model is the one that counts");
     }
 
     #[test]
