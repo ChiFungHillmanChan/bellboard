@@ -2409,6 +2409,28 @@ fn a_first_message_waits_for_a_screen_that_stands_still_also_after_a_long_list()
     until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
 }
 
+/// The app sees that the screen stands still, and types a moment later. In between the tool can close its list and begin to
+/// draw.
+#[test]
+fn a_first_message_is_not_typed_once_the_tool_has_written_after_it_stood_still() {
+    let (place, app, window) = typing();
+    let hub = app.state::<Hub>();
+    let agent = Agent::new(&window, &place, "codex", "opens", None);
+    agent.key(Lamp::Idle);
+    let wrote = || hub.with_terminal(agent.id, |open| lock(&open.written).wrote).unwrap();
+    let (stood, mut typed_times) = (wrote(), 0);
+    fs::write(agent.folder.join("go"), "").unwrap();
+    until("the list is gone", || shows(&hub, agent.id).iter().any(|row| row.contains("? for help")).then_some(()));
+    assert_eq!(say_to(&hub, agent.id, "hello", Some((&mut typed_times, Some(stood)))), Err("noLine"));
+    assert_eq!((typed_times, agent.keys().as_str()), (0, ""), "nothing was typed");
+    agent.press("\x7f");
+    until("the line is empty again", || screen::typed_alone(&shows(&hub, agent.id), "!").eq(&false).then_some(()));
+    assert_eq!(say_to(&hub, agent.id, "hello", Some((&mut typed_times, Some(wrote())))), Ok(()), "it has stood still since");
+    assert_eq!((typed_times, agent.file("sent").as_str()), (1, "hello\n"));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
 /// The user has said that it may end. A tool that takes its time for that still reads its keys.
 #[test]
 fn no_first_message_is_typed_while_its_terminal_or_the_app_ends() {

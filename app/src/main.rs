@@ -1319,14 +1319,15 @@ fn press(hub: &Hub, id: u32, keys: &[u8], first: bool, mut right: impl FnMut(&Op
 /// and nothing that typing it has opened. `unsent`: the text stands in the terminal, and the user has to
 /// judge. After every other code nothing of it does.
 ///
-/// `first`: this is a first message, which the app sends by itself, and how often it was typed. Nothing is typed then
-/// while the terminal or the app ends. The board has looked at the sessions just now, so it need not do it again, unless
-/// another message goes first: the agent works on that one then.
+/// `first`: this is a first message, which the app sends by itself: how often it was typed, and when the tool had written
+/// last, if its screen was seen to stand still. It is not typed when the tool has written since: its screen changes then.
+/// Nothing is typed either while the terminal or the app ends. The board has looked at the sessions just now, so it need
+/// not do it again. Both are different when another message goes first: the agent works on that one then.
 ///
 /// Besides the text and Enter there is only one key that the app ever presses for a message: the one that takes the app's
 /// own text back, only for a first message, and only while the screen shows exactly that text alone on the input line.
 /// See `take_back`.
-fn say_to(hub: &Hub, id: u32, text: &str, first: Option<&mut u8>) -> Result<(), &'static str> {
+fn say_to(hub: &Hub, id: u32, text: &str, first: Option<(&mut u8, Option<i64>)>) -> Result<(), &'static str> {
     let text = message(text)?;
     let saying = hub.saying(id)?;
     // One that is free is taken at once. Were it only looked at, another message could still come first.
@@ -1361,6 +1362,9 @@ fn say_to(hub: &Hub, id: u32, text: &str, first: Option<&mut u8>) -> Result<(), 
         let look = Instant::now();
         let (before, certain) = {
             let written = lock(&open.written);
+            if !drawn && !waits && first.as_ref().is_some_and(|(_, last)| last.is_some_and(|last| last != written.wrote)) {
+                return Err("noLine");
+            }
             (written.screen.rows(), written.screen.has_certain_line())
         };
         // Also when the same text stands there. Typed once more it would be there twice, and until the
@@ -1375,7 +1379,7 @@ fn say_to(hub: &Hub, id: u32, text: &str, first: Option<&mut u8>) -> Result<(), 
         let keys = screen::keys(&text, lock(&open.terminal.listening).pastes())?;
         open.pty.write(&keys).map_err(|_| "gone")?;
         open.untouched.set(by_itself);
-        first.into_iter().for_each(|typed| *typed += 1);
+        first.into_iter().for_each(|(typed, _)| *typed += 1);
         Ok((look, (!works && !drawn).then_some(before)))
     })??;
     press(hub, id, b"\r", by_itself, |open| {
@@ -1424,16 +1428,17 @@ fn say_first<R: Runtime>(app: &AppHandle<R>) {
             }
             let first = open.first.as_mut()?;
             first.idle = idle.then(|| first.idle.unwrap_or_else(Instant::now));
-            let still = || now_ms() - lock(&open.written).wrote >= STANDS_STILL;
-            let ready = first.idle.is_some_and(|since| still() || since.elapsed() >= STILL_LONGEST);
-            let first = open.first.take_if(|first| ready || first.since.elapsed() >= FIRST_WAITS)?;
+            let wrote = lock(&open.written).wrote;
+            let (still, last_try) = (now_ms() - wrote >= STANDS_STILL, first.since.elapsed() >= FIRST_WAITS);
+            let ready = first.idle.is_some_and(|since| still || since.elapsed() >= STILL_LONGEST);
+            let first = open.first.take_if(|_| ready || last_try)?;
             // For the log: the terminal can be gone when it is known how this ends.
-            Some((first, open.tool.clone(), open.folder.to_string_lossy().into_owned(), open.terminal.account.clone(), open.by))
+            Some((first, (still && !last_try).then_some(wrote), open.tool.clone(), open.folder.to_string_lossy().into_owned(), open.terminal.account.clone(), open.by))
         });
-        let (Some((mut first, tool, folder, account, by)), app) = (first, app.clone()) else { continue };
+        let (Some((mut first, wrote, tool, folder, account, by)), app) = (first, app.clone()) else { continue };
         std::thread::spawn(move || {
             let (hub, before) = (app.state::<Hub>(), first.typed);
-            let Err(why) = (if idle { say_to(&hub, id, &first.text, Some(&mut first.typed)) } else { Err("notIdle") }) else { return };
+            let Err(why) = (if idle { say_to(&hub, id, &first.text, Some((&mut first.typed, wrote))) } else { Err("notIdle") }) else { return };
             let waits = first.since.elapsed() < FIRST_WAITS;
             let again = match why {
                 "ending" => true,
