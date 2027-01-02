@@ -50,7 +50,8 @@ const asks = async (since) => {
 };
 /** What it waits for now, in case it waits too long. */
 const waitsFor = (what) => writeFileSync(file("waits"), what);
-while (!existsSync(file("go"))) await wait(100);
+// A terminal has 100 x 30 until the page has it on the screen.
+while (!existsSync(file("go"))) { if (String(process.stdout.getWindowSize()) !== "100,30") writeFileSync(file("shown"), ""); await wait(100); }
 const long = "yes " + "0123456789".repeat(7);
 const [writes, writesOn] = process.argv[2] === "flood-lines" ? ["seq 1 300000", "seq 1 900000000"] : [long + " | head -c 80000000", long];
 const said = { size: process.stdout.getWindowSize() }, began = performance.now();
@@ -137,7 +138,9 @@ const allPour = () => assert.equal(ps("-axo", "command=").filter((line) => line.
 const before = new Set(webkit().map((p) => p.pid));
 app = spawn(options.app, { env, stdio: "ignore" });
 await new Promise((done, fail) => app.once("spawn", done).once("error", fail));
-await wait(15_000);
+// What costs nothing has to have come to rest. A flood only needs its terminal on the screen, and its shell says when it is.
+for (const end = Date.now() + 15_000; Date.now() < end && !existsSync(join(data, "shown")); ) await wait(100);
+if (floods) await wait(2_000);
 assert.ok(app.exitCode === null && app.signalCode === null, "the app did not stay open");
 allPour();
 
@@ -168,12 +171,16 @@ async function costs() {
 
 /** How a flood ends, and the most memory of each part until then. */
 async function flood() {
-  const most = parts.map((part) => read(part).rss), before = [...most];
+  // One that has ended has no memory any more. Another program can have started it, and when it was the page of this app,
+  // the terminal says so below: then nobody answers it, or the app does.
+  const memory = ({ pid }) => Math.round(Number(ps("-o", "rss=", "-p", String(pid))[0] ?? 0) / 1024);
+  const most = parts.map(memory), before = [...most];
   writeFileSync(join(data, "go"), "");
   const waits = () => (existsSync(join(data, "waits")) ? `the stand-in for the shell still waits for ${readFileSync(join(data, "waits"), "utf8")}` : "the stand-in for the shell has not begun: the app has opened no terminal with it");
   for (const end = Date.now() + 150_000; !existsSync(join(data, "said.json")); await wait(100)) {
     assert.ok(Date.now() < end, `after 150 s ${waits()}`);
-    parts.forEach((part, i) => { most[i] = Math.max(most[i], read(part).rss); });
+    assert.ok(app.exitCode === null && app.signalCode === null, "the app ended in the flood");
+    parts.forEach((part, i) => { most[i] = Math.max(most[i], memory(part)); });
   }
   const { size, wrote, drawn, stopped, byApp } = JSON.parse(readFileSync(join(data, "said.json"), "utf8"));
   const after = (seconds) => (seconds === null ? "no answer in 30 s" : `${seconds.toFixed(2)} s`);
