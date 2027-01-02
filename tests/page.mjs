@@ -2,6 +2,7 @@
 // click or a key could reach the wrong agent.
 //   node tests/page.mjs        (CHROME=<path> for a Chrome in an unusual place)
 //   node tests/page.mjs <words>        only the scenes that have these words in their name
+//   BELLBOARD_AT_ONCE=<number> node tests/page.mjs        in so many browsers at once, each of which takes the next scene
 //   BELLBOARD_SHOTS=<folder> node tests/page.mjs        also saves pictures: <moment>-<lang>-<light|dark>.png
 //   BELLBOARD_SLOW=<times> node tests/page.mjs        in a page that is so many times slower, as on a busy computer
 //   BELLBOARD_LATE=<ms> node tests/page.mjs        in a page that gets its frames so much later, as where drawing is slow
@@ -13,10 +14,25 @@
 // ever then, and what the browser does by itself (layout, scrolling, focus) is not later.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+
+const atOnce = Number(process.env.BELLBOARD_AT_ONCE ?? 1);
+if (atOnce > 1) {
+  // Each of them goes through all scenes and plays those that no other one has taken, so one that has ended well has seen
+  // to it that every scene is played. What one has taken and not played to its end has failed, and its run with it.
+  const turns = mkdtempSync(join(tmpdir(), "bellboard-turns-"));
+  const env = { ...process.env, BELLBOARD_AT_ONCE: "1", BELLBOARD_TURNS: turns };
+  const ends = await Promise.all(Array.from({ length: atOnce }, () => new Promise((done) => spawn(process.execPath, process.argv.slice(1), { env, stdio: "inherit" }).once("exit", done))));
+  const taken = readdirSync(turns).length;
+  rmSync(turns, { recursive: true, force: true });
+  const well = taken > 0 && ends.every((code) => code === 0);
+  console.log(`page test ${well ? "passed" : "FAILED"}: ${taken} scenes, ${atOnce} at once`);
+  process.exit(well ? 0 : 1);
+}
+const turns = process.env.BELLBOARD_TURNS;
 
 const web = join(import.meta.dirname, "..", "web");
 const places = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "/usr/bin/google-chrome"];
@@ -26,7 +42,7 @@ const shots = process.env.BELLBOARD_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
 const slow = Number(process.env.BELLBOARD_SLOW ?? 1);
 /** How long a check waits for the page. That depends on the computer, so it is far more than it needs. */
-const patience = 8000 * slow;
+const patience = 8000 * slow * (process.env.BELLBOARD_TURNS ? 3 : 1);
 
 /** The app's own table of tools: the id and the name of each. */
 const lines = readFileSync(join(web, "..", "core", "src", "tools.rs"), "utf8").split("TOOLS: &[Tool] = &[")[1]?.split("\n];")[0] ?? "";
@@ -179,11 +195,14 @@ const until = async (check) => {
 };
 /** Where the middle of this is on the screen. */
 const middle = (what) => run(`const r = $$(${JSON.stringify(what)})[0].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+const mouse = (type, [x, y], clickCount) => send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount });
 /** One click there. `clickCount` is 2 for the second half of a double click. */
-const clickAt = async ([x, y], clickCount = 1) => { for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount }); };
+const clickAt = async (at, clickCount = 1) => { for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, at, clickCount); };
 const click = async (what, times = 1) => {
   const at = await middle(what);
-  for (let clickCount = 1; clickCount <= times; clickCount++) await clickAt(at, clickCount);
+  // All of them at once, as nothing waits for the page between the two halves of a double click. On a busy computer its
+  // answer can take longer than the page takes a second click for the same one.
+  await Promise.all(Array.from({ length: times * 2 }, (_, i) => mouse(i % 2 ? "mouseReleased" : "mousePressed", at, 1 + (i >> 1))));
 };
 /** Types text. A key has the number of the letter or digit that is on it. The number of the character "!"
  *  is that of Page Up, and Chrome on Windows then moves the cursor and types nothing. */
@@ -223,9 +242,14 @@ const decide = (yes) => closes(() => click(yes ? "#confirm-yes" : '#confirm butt
 const terminalHasKeys = () => until(async () => assert.ok(await run(`return Boolean(document.activeElement.closest(".term")?.checkVisibility())`), "the terminal has the keys"));
 
 const words = process.argv[2] ?? "";
-let played = 0;
+let played = 0, turn = 0;
+/** Whether this scene is for this browser, when several play at once: a file can be made only once. */
+const mine = () => {
+  if (!turns) return true;
+  try { writeFileSync(join(turns, String(turn++)), "", { flag: "wx" }); return true; } catch (error) { if (error.code !== "EEXIST") throw error; return false; }
+};
 async function scene(name, play) {
-  if (!name.includes(words)) return;
+  if (!name.includes(words) || !mine()) return;
   within(name);
   played++;
   // The page has the focus, whatever has it on this computer and whatever the scene before did. One key that leads into
@@ -236,7 +260,7 @@ async function scene(name, play) {
   // scene goes the same way by itself and after all the others.
   if (played > 1) await run(`localStorage.clear()`);
   await send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
-  for (let i = 0; i < 100 && !(await run(`return Boolean(window.on?.["quit-asked"])`).catch(() => false)); i++) await new Promise((done) => setTimeout(done, 50));
+  await until(async () => assert.ok(await run(`return Boolean(window.on?.["quit-asked"])`), `the page has begun: ${name}`));
   await until(async () => assert.ok(await run(`return document.hasFocus()`), `the page has the focus when this begins: ${name}`));
   await play();
   assert.deepEqual(await run(`return window.broken`), [], `the page has thrown nothing: ${name}`);
@@ -7728,6 +7752,8 @@ server.close();
 server.closeAllConnections();
 rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 if (failed) throw failed;
-assert.ok(played, `no scene has "${words}" in its name`);
-console.log("page test passed");
+if (!turns) {
+  assert.ok(played, `no scene has "${words}" in its name`);
+  console.log("page test passed");
+}
 process.exit(0);
