@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.8
+
+- The first message of a new agent is not typed while the tool still draws its screen. Before, Bellboard could type it in the very moment in which the tool closed a list of its own, such as its question about an update. Then it had to take the text back and type it again, or left it on the input line for you to send.
+
 ## 0.4.7
 
 - Write to an agent that runs in another terminal. Before, its message box looked open, and nobody could click it, type in it, or paste or drop a file there. Now all of that works, and each agent keeps its own draft. Send asks you first: then the agent is ended in its own window, the same conversation goes on in Bellboard, and your message is sent there once the agent is ready for it. A step in progress is cut off, as with "Move here". After Cancel, or when the agent cannot be moved, your words and files are still in the box. A message that is too long is refused before anything is ended.

@@ -48,7 +48,7 @@ node scripts/notices.mjs --check
 cargo check --locked --target x86_64-pc-windows-msvc -p bellboard-core --all-targets
 ```
 
-The run that counts is GitHub's, on a Mac and on Windows, at every push (`.github/workflows/build.yml`). Quote the counts when you report: "0 passed" is no pass. `main` takes a change only through a pull request with both builds green.
+The run that counts is GitHub's, on a Mac and on Windows, at every push (`.github/workflows/build.yml`). What needs a Mac with Apple silicon runs beside it (`mac.yml`): the build watches that run, starts it again when GitHub gives it no machine, and is green only when it is. Quote the counts when you report: "0 passed" is no pass. `main` takes a change only through a pull request with both builds green.
 
 A commit is built once, at its push, and the pull request shows the checks of that build. A change of `.md` files only builds nothing, so it makes no app that could be released.
 
