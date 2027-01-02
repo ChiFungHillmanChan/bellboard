@@ -160,13 +160,21 @@ jobs:
             target/release/bundle/nsis/*.exe
             target/windows*.png
 
-  # The Mac's part is a run of its own (mac.yml), and this one ends as that one does. In two of five times GitHub loses the
+  # `main` takes a commit when the last two jobs are green: their names are in the rules of the repository. GitHub takes a
+  # job that was skipped for a green one, and the run of a pull request skips them all. So the names come from a matrix:
+  # a job that is skipped has none.
+  #
+  # The Mac's part is a run of its own (mac.yml), and this job ends as that run does. In two of five times GitHub loses the
   # request for a Mac: it asks again by itself after 5 minutes, and a new request gets a machine within seconds. So after
   # 15 s without one the run is cancelled and started again. (A run with a cancelled job is never green, so it cannot be
   # a job of this one.)
   mac:
+    name: build (${{ matrix.os }})
     needs: plan
-    if: needs.plan.outputs.whole == 'true'
+    if: always() && needs.plan.result != 'skipped'
+    strategy:
+      matrix:
+        os: [macos-latest]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -177,7 +185,9 @@ jobs:
       GH_REPO: ${{ github.repository }}
       HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
+      - run: '[ "${{ needs.plan.result }}" = success ]'
       - name: Wait for the Mac, and ask again when there is none
+        if: needs.plan.outputs.whole == 'true'
         run: |
           api="repos/$GITHUB_REPOSITORY/actions"
           if [ "$GITHUB_EVENT_NAME$GITHUB_RUN_ATTEMPT" = workflow_dispatch1 ]; then gh workflow run mac.yml --ref "$GITHUB_REF_NAME"; sleep 5; fi
@@ -210,26 +220,28 @@ jobs:
           done
           echo "the Mac's part has passed; asked $asked times" | tee -a "$GITHUB_STEP_SUMMARY"
       # So that a release finds all that it needs in one run.
-      - run: gh run download "$RUN" --name bellboard-macOS --dir built
+      - if: needs.plan.outputs.whole == 'true'
+        run: gh run download "$RUN" --name bellboard-macOS --dir built
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plan.outputs.whole == 'true'
         with:
           name: bellboard-macOS
           if-no-files-found: error
           path: built
 
-  # What `main` asks for before it takes a commit: the two names are in the rules of the repository.
-  build:
-    needs: [plan, tests, page, app, mac]
+  rest:
+    name: build (${{ matrix.os }})
+    needs: [plan, tests, page, app]
     if: always() && needs.plan.result != 'skipped'
     strategy:
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [windows-latest]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: All of it has passed, or there was nothing to build
+      - name: All the others have passed, or there was nothing to build
         run: |
-          echo "plan: ${{ needs.plan.result }}, whole: ${{ needs.plan.outputs.whole }}, tests: ${{ needs.tests.result }}, page: ${{ needs.page.result }}, app: ${{ needs.app.result }}, mac: ${{ needs.mac.result }}"
+          echo "plan: ${{ needs.plan.result }}, whole: ${{ needs.plan.outputs.whole }}, tests: ${{ needs.tests.result }}, page: ${{ needs.page.result }}, app: ${{ needs.app.result }}"
           [ "${{ needs.plan.result }}" = success ]
           wanted=$([ "${{ needs.plan.outputs.whole }}" = false ] && echo skipped || echo success)
-          for result in "${{ needs.tests.result }}" "${{ needs.page.result }}" "${{ needs.app.result }}" "${{ needs.mac.result }}"; do [ "$result" = "$wanted" ]; done
+          for result in "${{ needs.tests.result }}" "${{ needs.page.result }}" "${{ needs.app.result }}"; do [ "$result" = "$wanted" ]; done
