@@ -704,7 +704,8 @@ fn a_tool_that_is_found_says_where_it_is_and_what_can_be_done_with_it() {
         assert_eq!(tool.path.is_some(), tool.installed && tool.id != SHELL, "{}", tool.id);
     }
     let with = |has: fn(&ToolInfo) -> bool| tools.iter().filter(|t| has(t)).map(|t| t.id).collect::<Vec<_>>();
-    assert_eq!((with(|t| t.full), with(|t| t.phone), with(|t| t.accounts)), (vec![CLAUDE, CODEX, ANTIGRAVITY], vec![CLAUDE, ANTIGRAVITY], vec![CLAUDE, CODEX]));
+    assert_eq!((with(|t| t.full), with(|t| t.phone), with(|t| t.accounts)), (vec![CLAUDE, CODEX, ANTIGRAVITY], vec![CLAUDE, ANTIGRAVITY], vec![CLAUDE, CODEX, "grok", "qwen", "kimi", "openclaw"]));
+    assert_eq!((with(|t| t.shares), with(|t| t.changes.is_some())), (vec![CLAUDE, CODEX, "grok", "qwen", "kimi"], vec!["copilot", "opencode", "amp"]));
     assert_eq!(with(|t| t.remote.is_some()), [CLAUDE, ANTIGRAVITY, "copilot"]);
 
     // One that is installed while the app runs is there at the next look.

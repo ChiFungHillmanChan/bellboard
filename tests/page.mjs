@@ -773,7 +773,7 @@ try {
     const [claude, codex, gemini, antigravity] = [["Claude Code", full, "Found ~/bin/claude"], ["Codex", full, "Found ~/bin/codex"], ["<b>Gemini</b>", basic, `Found ${long}`], ["Antigravity", full, missing]];
     /** All that Bellboard cannot read in full and that are not here, in one row. */
     const others = (names) => ["Other tools Bellboard knows", names, basic, "Not found. Install one and it appears here, at the latest when Bellboard is opened again."];
-    const rest = others("Grok Build, GitHub Copilot, Cursor, Muse Code, OpenCode, Qwen Code, Amp, Droid, Kiro, Crush, Goose and <i>Aider</i>");
+    const rest = others("Grok Build, GitHub Copilot, Cursor, Muse Code, OpenCode, Qwen Code, Kimi Code, OpenClaw, Amp, Droid, Kiro, Crush, Goose and <i>Aider</i>");
     assert.deepEqual(await list(), [claude, codex, gemini, antigravity, rest], "those that are found come first");
     assert.deepEqual(await run(`return $$("#settings-body .path").map((n) => n.title)`), ["/h/bin/claude", "/h/bin/codex", long, "", ""], "in full");
     assert.equal(await run(`return $$("#settings-body .section > p").map((n) => n.textContent).join()`), "Sign in runs the tool's own command for that in a Bellboard terminal. Passwords and keys that you type go to that tool only. Bellboard neither reads nor keeps them.,Dots (OpenAI), the Muse app (Meta) and Claude Duet (Anthropic) work on their makers' computers. Nothing on this computer says what they are doing and nothing here can stop them, so Bellboard does not show them. A Claude Code or Codex session that one of them starts on this computer appears on the board like any other.");
@@ -798,7 +798,7 @@ try {
     await run(`paths = {}; settings.lang = "zh"; push()`);
     const none = await list();
     assert.deepEqual(none.map(([name]) => name), ["Claude Code", "Codex", "Antigravity", "Bellboard 認識的其他工具"]);
-    assert.equal(none[3][1], "Grok Build、<b>Gemini</b>、GitHub Copilot、Cursor、Muse Code、OpenCode、Qwen Code、Amp、Droid、Kiro、Crush、Goose 和 <i>Aider</i>");
+    assert.equal(none[3][1], "Grok Build、<b>Gemini</b>、GitHub Copilot、Cursor、Muse Code、OpenCode、Qwen Code、Kimi Code、OpenClaw、Amp、Droid、Kiro、Crush、Goose 和 <i>Aider</i>");
   });
 
   await scene("the phone command of Copilot is typed, and only the user presses Enter", async () => {
