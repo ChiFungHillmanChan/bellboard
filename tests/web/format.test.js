@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { beginning, clock, daysAgo, duration, endOf, freshness, lampOf, matches, memory, menuOf, minutesOf, promptHas, recapOf, screenHas, shortPath, timeOf, timeOfDay, untilOf, withoutFolder } from "../../web/format.js";
+import { accountKey, beginning, clock, daysAgo, duration, endOf, freshness, lampOf, matches, memory, menuOf, minutesOf, placeOf, promptHas, recapOf, screenHas, shortPath, timeOf, timeOfDay, untilOf, withoutFolder } from "../../web/format.js";
 import { t as translate } from "../../web/i18n.js";
 
 test("lampOf follows the same rule as the counts in core/src/monitor.rs", () => {
@@ -63,6 +63,16 @@ test("the filter: states, tool and every word of the search", () => {
   assert.equal(sees({ text: " LOGIN  cargo " }), true);
   assert.equal(sees({ text: "login grok" }), false);
   assert.equal(matches({ ...s, status: "blocked", pid: null, doing: null }, { chosen: new Set(["stalled"]), tool: "", text: "shop" }, "Codex"), true);
+});
+
+test("the filter: which account, and where an agent runs", () => {
+  const s = { status: "busy", pid: 1, tool: "codex", account: "work", kind: "interactive", name: "Fix login", cwd: "/w/shop" };
+  const sees = (filter, more) => matches({ ...s, ...more }, { chosen: new Set(), tool: "", text: "", ...filter }, "Codex");
+  assert.deepEqual([["codex:work"], ["claude:work"], ["claude:work", "codex:work"]].map((keys) => sees({ accounts: new Set(keys) })), [true, false, true], "the same name with another tool is another account");
+  assert.equal(accountKey({ tool: "codex", account: "" }), accountKey({ tool: "codex", account: null }), "the usual one");
+  assert.deepEqual([{}, { terminal: 3 }, { job: "x" }, { job: "x", terminal: 3 }, { kind: "background" }, { kind: "desktop" }].map((more) => placeOf({ ...s, ...more })), ["elsewhere", "here", "background", "here", "background", "app"]);
+  assert.deepEqual([["here"], ["elsewhere"], ["background", "elsewhere"]].map((places) => sees({ places: new Set(places) })), [false, true, true]);
+  assert.equal(sees({ accounts: new Set(["codex:work"]), places: new Set(["here"]) }), false, "all that is picked has to hold");
 });
 test("a question is on the screen whatever the frame and line breaks", () => {
   assert.equal(screenHas("\u2502 Which col  \u2502\n\u2502 our do you want? \u2502", "Which colour do you want?"), true);

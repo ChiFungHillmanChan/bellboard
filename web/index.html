@@ -24,9 +24,11 @@
       <div class="tools-row" id="tools-row">
         <input id="search" type="search" spellcheck="false" autocomplete="off">
         <select id="tool-filter" data-label="toolL"></select>
+        <button type="button" class="btn" id="filter-open" aria-controls="filters"></button>
         <button type="button" class="btn" id="idle" hidden></button>
         <button type="button" class="btn" id="past-toggle" data-t="past" aria-pressed="false"></button>
       </div>
+      <section id="filters" aria-labelledby="filter-open" hidden><div></div><button type="button" class="btn" id="filter-clear" data-t="filter.clear"></button></section>
       <main id="main">
         <section class="recap" id="recap" hidden>
           <div class="line"><b id="recap-h"></b><button type="button" class="btn icon" id="recap-close" data-label="dismiss">✕</button></div>

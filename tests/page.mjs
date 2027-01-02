@@ -1199,6 +1199,86 @@ try {
     await run(`localStorage.clear()`);
   });
 
+  await scene("a click beside the tools opens all that the board can be filtered by, and the board follows each of it", async () => {
+    await run(`${accounts} window.fill = () => push({ id: "A", status: "busy", terminal: 1 }, { id: "B", account: "work", job: "b", kind: "background" }, { id: "C", tool: "codex" }, { id: "D", status: "waiting" });
+      openedByApp(1); window.counted = { working: 1, waiting: 1, idle: 2 }; fill()`);
+    const names = () => run(`return $$("#board .name").map((n) => n.textContent)`);
+    /** Each line that can be picked from: its name, and every word in it with how many have it, and "*" before what is picked. */
+    const picks = () => run(`return $$("#filters")[0].checkVisibility() ? $$("#filters .picks").map((line) => [line.getAttribute("aria-label"), ...[...line.querySelectorAll("button")].map((n) => (n.getAttribute("aria-pressed") === "true" ? "*" : "") + [...n.children].filter((part) => part.textContent).map((part) => part.textContent).join(" "))]) : null`);
+    const pick = (word) => run(`$$("#filters button").find((n) => n.textContent.startsWith(${JSON.stringify(word)})).click()`);
+    const opener = () => run(`const n = $$("#filter-open")[0]; return [n.textContent, n.getAttribute("aria-expanded")]`);
+    await shows(names, ["A", "B", "C", "D"]);
+    assert.deepEqual([await picks(), await opener()], [null, ["Filter", "false"]]);
+    await click("#filter-open");
+    await shows(picks, [["Status", "working 1", "waiting 1", "idle 2"], ["Account", "Claude · usual account 2", "Claude · work 1"], ["Place", "In Bellboard 1", "Other terminals 2", "Background 1"]], "of a tool with one account there is nothing to pick");
+    await pick("Background");
+    await shows(names, ["B"]);
+    await pick("In Bellboard");
+    await shows(names, ["A", "B"], "one or the other");
+    await pick("Claude · usual");
+    await shows(names, ["A"], "and of this account");
+    await pick("idle");
+    await shows(names, []);
+    await shows(() => run(`return [$$("#no-match")[0].checkVisibility(), $$("#counts .chip").map((n) => n.getAttribute("aria-pressed"))]`), [true, ["false", "false", "true"]], "the numbers at the top are the same choice");
+    await shows(opener, ["Filter · 4", "true"]);
+    // It is there again after a restart, and somebody who waits is in sight all the same.
+    await send("Page.reload");
+    await until(async () => assert.equal(await run(`return typeof fill === "undefined" && typeof push === "function" && Boolean(on.state)`), true));
+    await run(`${accounts} openedByApp(1); push({ id: "A", status: "busy", terminal: 1 }, { id: "D", ...asks("d", "Bash", "ls") })`);
+    await shows(opener, ["Filter · 4", "false"]);
+    await shows(() => run(`return [$$("#board .name").length, $$("#asks .ask").length]`), [0, 1]);
+    await click("#filter-open");
+    await shows(async () => (await picks()).slice(1), [["Account", "*Claude · usual account 2"], ["Place", "*In Bellboard 1", "Other terminals 1", "*Background 0"]], "what is picked can be taken back, also where nobody has it now");
+    await click("#filter-clear");
+    await shows(names, ["A", "D"]);
+    await shows(() => run(`return [document.activeElement.id, $$("#filter-clear")[0].checkVisibility()]`), ["filter-open", false], "the keyboard goes on from there");
+    await run(`$$("#filters .chip")[1].focus()`);
+    await strike("Escape", 27);
+    await shows(async () => [await picks(), await run(`return document.activeElement.id`)], [null, "filter-open"]);
+    await run(`localStorage.clear()`);
+  });
+
+  await scene("what the board can be filtered by has room in every window", async () => {
+    await run(`${accounts} openedByApp(1); push({ id: "A", status: "busy", terminal: 1 }, { id: "B", account: "work", job: "b" }, { id: "C" }); $$("#filter-open")[0].click(); $$("#filters .chip")[0].click()`);
+    for (const open of [false, true]) {
+      if (open) await run(`$$("#filters .chip")[0].click(); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].checkVisibility()); $$("#filters .chip")[0].click()`);
+      for (const lang of ["en", "zh"]) for (const width of [560, 700, 861, 1040, 1280, 1520]) {
+        await resize(width, 420);
+        await run(`settings.lang = "${lang}"; push({ id: "A", status: "busy", terminal: 1 }, { id: "B", account: "work", job: "b" }, { id: "C" })`);
+        const wrong = () => run(`const place = $$("#filters")[0], box = place.getBoundingClientRect(), all = [...place.querySelectorAll("button, .picks > b")], at = all.map((n) => n.getBoundingClientRect());
+          if (!place.checkVisibility()) return [];
+          return all.filter((n, i) => at[i].left < box.left || at[i].right > box.right || at[i].bottom > box.bottom + 1 || n.scrollWidth > n.clientWidth + 1 || [...n.children].some((part) => part.scrollWidth > part.clientWidth + 1 && !part.matches(".lamp, b")) || at.some((r, k) => k < i && r.left < at[i].right && at[i].left < r.right && r.top < at[i].bottom && at[i].top < r.bottom)).map((n) => n.textContent)`);
+        await shows(wrong, [], `${lang}, ${width}, ${open ? "beside an agent" : "alone"}`);
+      }
+    }
+    await run(`localStorage.clear()`);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
+  await scene("a small button beside each folder of the board opens the dialog for a new agent or a terminal there", async () => {
+    const long = "a-folder-with-a-very-long-name-that-has-no-room-beside-an-agent-in-any-window";
+    await run(`const tell = on.state; on.state = (event) => { const [{ sessions }] = event.payload.groups; event.payload.groups = ["/w/shop", "/h/site", "/w/${long}"].map((root) => ({ root, project: root.split("/").at(-1), sessions: sessions.filter((s) => s.cwd === root) })); tell(event); };
+      window.fill = () => push({ id: "A" }, { id: "B", cwd: "/h/site" }, { id: "C", cwd: "/w/${long}" }); fill()`);
+    const buttons = () => run(`return $$("#board .project").map((n) => [n.querySelector("h3").textContent, n.querySelector(".add-here").textContent, n.querySelector(".add-here").getAttribute("aria-label")])`);
+    await shows(buttons, ["shop", "site", long].map((name) => [name, "+", `New agent or terminal in ${name}`]));
+    await run(`$$(".add-here")[1].click(); await till(() => $$("#new")[0].open)`);
+    assert.equal(await run(`return $$("#folder")[0].value`), "~/site");
+    await run(`replies.open_here = async ({ what }) => { window.opened = what; return 7; }; $$("#tools .tool").find((n) => n.textContent === "Terminal").querySelector("input").click(); await start()`);
+    assert.deepEqual(await run(`return opened`), { shell: { folder: "~/site" } });
+    await run(`await till(() => !$$("#new")[0].open); $$(".add-here")[0].click(); await till(() => $$("#new")[0].open)`);
+    assert.equal(await run(`return $$("#folder")[0].value`), "/w/shop", "the folder of that button, whatever was there before");
+    await run(`$$("#new-cancel")[0].click(); fill(); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].checkVisibility())`);
+    for (const width of [861, 1280]) {
+      await resize(width);
+      const out = () => run(`return $$("#board .project").filter((n) => { const box = n.getBoundingClientRect(), its = n.querySelector(".add-here").getBoundingClientRect(), name = n.querySelector("h3").getBoundingClientRect(); return its.width < 20 || its.right > box.right || name.right > its.left || name.width < 20; }).length`);
+      await shows(out, 0, `beside an agent, ${width}`);
+    }
+    // The days of the conversations of before have none.
+    await run(`replies.get_past = async () => []; $$("#past-toggle")[0].click(); await till(() => $$("#past .project").length)`);
+    assert.equal(await run(`return $$("#past .add-here").length`), 0);
+    await send("Emulation.clearDeviceMetricsOverride");
+  });
+
   await scene("Settings say what the board shows besides who works and who waits, and the board follows", async () => {
     await run(`${accounts} const now = Date.now();
       window.fill = () => push({ id: "A", status: "busy", since: now - 40000, startedAt: now - 9e6, doing: { text: "Edit src/cart.ts", at: now - 3000 }, meter: { used: 84000, window: 200000 } }); fill()`);
@@ -1466,9 +1546,9 @@ try {
         await resize(width, 420);
         for (const count of [0, 1, 24]) {
           await run(`settings.lang = "${lang}"; resting(${count})`);
-          const measure = () => run(`const [search, filter, word, past] = ["search", "tool-filter", "idle", "past-toggle"].map((id) => $$("#" + id)[0]);
+          const measure = () => run(`const [search, filter, word, past] = ["search", "tool-filter", "idle", "past-toggle"].map((id) => $$("#" + id)[0]), pick = $$("#filter-open")[0];
             /** The others, but for the search, which has what is left. */
-            const others = () => [filter, past].map((n) => n.getBoundingClientRect().width).join();
+            const others = () => [filter, pick, past].map((n) => n.getBoundingClientRect().width).join();
             const [now, hidden] = [others(), word.hidden];
             word.hidden = true;
             const same = now === others();
@@ -1483,7 +1563,7 @@ try {
           beside += await until(async () => {
             const { seen, out, over, cut, same, room } = await measure();
             if (open && !seen.length) return 0; // so narrow that the panel covers the board
-            assert.deepEqual([seen, out, over, cut, same], [["search", "tool-filter", ...(count ? ["idle"] : []), "past-toggle"], 0, 0, [], true], where);
+            assert.deepEqual([seen, out, over, cut, same], [["search", "tool-filter", "filter-open", ...(count ? ["idle"] : []), "past-toggle"], 0, 0, [], true], where);
             assert.ok(room[0] >= room[1] && room[2], `${where}: the search and the filter are ${room} wide`);
             return open ? 1 : 0;
           });
@@ -1653,6 +1733,26 @@ try {
     await decide(false);
   });
 
+  await scene("all idle agents are closed with one yes, which says what that frees and ends", async () => {
+    await run(`${resting} openedByApp(1); openedByApp(2); openedByApp(3); rest(["A", 90, 900], ["B", 40, 640, { runs: ["next-server", "git"] }], ["C", 20, 300, { runs: ["git"] }]); ${automation}`);
+    const all = `$$("#idle-list .add button")[0]`;
+    await shows(() => run(`return [${all}.checkVisibility(), ${all}.textContent]`), [true, "Close all"]);
+    await run(`${all}.click()`);
+    assert.deepEqual(await question("Close all 3 idle agents?"), ["This frees about 1.8 GB of memory. The conversations are kept and can be continued from Past. They still run what they started: next-server, git. Closing usually ends that too.", "Close"].with(1, "Close all"));
+    await decide(false);
+    assert.deepEqual(await called("stop"), [], "Cancel means no");
+    const since = await run(`return idles.map((one) => one.told.since)`);
+    await run(`${all}.click()`);
+    await question("Close all 3 idle agents?");
+    // One has got something to do since the question came. It goes on, and the page says so.
+    await run(`idles[1].seen.status = "busy"; board()`);
+    await decide(true);
+    await shows(() => called("stop"), ["A", "C"].map((name, i) => ({ key: "claude:" + name, remove: false, force: false, window: false, since: since[i * 2] })));
+    await shows(() => run(`return $$("#notice")[0].textContent`), "B: Its state has just changed, so nothing was done. Please look again.");
+    await run(`idles.splice(1); tell(); board()`);
+    await shows(() => run(`return [$$("#idle-list .pref").length, ${all}.checkVisibility()]`), [1, false], "for one there is its own button");
+  });
+
   await scene("what an idle agent still runs is named in its line and in the question", async () => {
     const long = "a-program-with-a-name-of-sixty-characters-and-without-a-spac";
     assert.equal(long.length, 60);
@@ -1682,13 +1782,13 @@ try {
     await decide(false);
   });
 
-  await scene("before an agent is forced to end the page says that what it started may go on", async () => {
+  await scene("before an agent is forced to end the page says that what it started ends with it", async () => {
     await run(`${resting} openedByApp(1, "shell"); openedByApp(2, "shell"); rest(["with", 90, 900, { runs: ["next-server"] }], ["without", 80, 640]); board({ id: "other", job: "x" });
       replies.stop = () => Promise.reject("stillRunning"); ${automation}`);
     const plainly = "It did not end by itself within 6 seconds. Force it to end? Unsaved work can be lost.";
-    const more = `${plainly} What it started may go on running.`;
+    const more = `${plainly} What it started ends with it.`;
     for (const [lang, close, still, name, text] of [["en", "Close “with”?", "It does not respond", "with", more], ["en", "Close “without”?", "It does not respond", "without", plainly],
-      ["zh", "關閉「with」？", "它沒有回應", "with", "它在 6 秒內沒有自行結束。要強制結束嗎？未儲存的工作可能會失去。它啟動的程式可能會繼續執行。"]]) {
+      ["zh", "關閉「with」？", "它沒有回應", "with", "它在 6 秒內沒有自行結束。要強制結束嗎？未儲存的工作可能會失去。它啟動的程式也會一併結束。"]]) {
       await run(`settings.lang = "${lang}"; board({ id: "other", job: "x" })`);
       await closeOf(name);
       await question(close);

@@ -74,9 +74,17 @@ export function withoutFolder(text, folder) {
   return text.split(folder).reduce((done, rest) => (/[\s"'=:(]$/.test(done) && /^[\\/]/.test(rest) ? done + rest.slice(1) : done + folder + rest));
 }
 
-/** `chosen`: the states to show, none meaning all. */
-export function matches(session, { chosen, tool, text }, toolName) {
+/** Where an agent runs: in a terminal of this window ("here"), in that of another app, in the background, or in the maker's
+ *  own app. */
+export const placeOf = (session) => (isInApp(session) ? "app" : session.terminal ? "here" : session.job || session.kind === "background" ? "background" : "elsewhere");
+/** One account of one tool, as one word. */
+export const accountKey = ({ tool, account }) => `${tool}:${account ?? ""}`;
+
+/** `chosen`: the states to show, none meaning all. The same with `accounts` and `places`. */
+export function matches(session, { chosen, accounts, places, tool, text }, toolName) {
   if (chosen.size && !chosen.has(lampOf(session))) return false;
+  if (accounts?.size && !accounts.has(accountKey(session))) return false;
+  if (places?.size && !places.has(placeOf(session))) return false;
   if (tool && session.tool !== tool) return false;
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   const all = [session.name, session.cwd, toolName, session.doing?.text ?? ""].join("\n").toLowerCase();

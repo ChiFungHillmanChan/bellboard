@@ -1,10 +1,10 @@
 import { drawRule } from "./accounts.js";
 import "./agents.js";
-import { drawQueue, few, goesBy, idleWords, rests } from "./auto.js";
+import { drawQueue, few, goesBy, idleWords, resting, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
 import { began, cameHere, drawCompose, firstUnsent } from "./compose.js";
 import { $, askWith, button, confirmed, createMeter, el, levelOf, put, putCut, putMeter, settleLast } from "./dom.js";
-import { beginning, daysAgo, duration, isInApp, lampOf, matches, recapOf, shortPath, untilOf, withoutFolder } from "./format.js";
+import { accountKey, beginning, daysAgo, duration, isInApp, lampOf, matches, memory, placeOf, recapOf, shortPath, untilOf, withoutFolder } from "./format.js";
 import { accountIn, createRuleOf, drawCards, drawFolders, drawOptions, slides } from "./form.js";
 import { pickLang, t as translate, TEXT } from "./i18n.js";
 import { keysOf, shortcut } from "./keys.js";
@@ -75,24 +75,84 @@ const wordsFor = (code, ...places) => places.map((place) => `${place}.${code}`).
 /** The same; anything else is the tool's own message. */
 const reason = (error) => wordsFor(error, "error") ?? String(error || t("error.failed"));
 
-// ---- the filter. Which states and tool are picked is remembered; the search is not.
-const filter = { chosen: new Set(), tool: "", text: "" };
+// ---- the filter. What is picked is remembered; the search is not.
+const filter = { chosen: new Set(), accounts: new Set(), places: new Set(), tool: "", text: "" };
+let filterOpen = false; // whether all that can be picked is in sight
 try {
   const saved = JSON.parse(localStorage.getItem("filter")) ?? {};
   filter.chosen = new Set((saved.chosen ?? []).filter((k) => k in TEXT.en.count));
+  filter.accounts = new Set((saved.accounts ?? []).filter((key) => typeof key === "string"));
+  filter.places = new Set((saved.places ?? []).filter((k) => k in TEXT.en.filter.in));
   filter.tool = saved.tool ?? "";
 } catch {}
 function filterChanged() {
-  localStorage.setItem("filter", JSON.stringify({ chosen: [...filter.chosen], tool: filter.tool }));
+  localStorage.setItem("filter", JSON.stringify({ chosen: [...filter.chosen], accounts: [...filter.accounts], places: [...filter.places], tool: filter.tool }));
   render();
+}
+function clearFilter() {
+  for (const picked of [filter.chosen, filter.accounts, filter.places]) picked.clear();
+  filter.tool = filter.text = $("search").value = "";
+  filterChanged();
 }
 $("search").addEventListener("input", () => { filter.text = $("search").value; render(); });
 $("tool-filter").addEventListener("change", () => { filter.tool = $("tool-filter").value; filterChanged(); });
-$("clear").addEventListener("click", () => {
-  filter.chosen.clear();
-  filter.tool = filter.text = $("search").value = "";
-  filterChanged();
+$("clear").addEventListener("click", clearFilter);
+$("filter-clear").addEventListener("click", () => { clearFilter(); $("filter-open").focus(); }); // it goes, as nothing is picked now
+$("filter-open").addEventListener("click", () => { filterOpen = !filterOpen; render(); });
+for (const node of [$("filter-open"), $("filters")]) node.addEventListener("keydown", ({ key }) => {
+  if (key !== "Escape" || !filterOpen) return;
+  filterOpen = false;
+  $("filter-open").focus();
+  render();
 });
+
+/** What can be picked beside the tool and the search: the states, which are those at the top, and the accounts and the
+ *  places that there are now. What is picked stays in sight when nobody has it any more, so that it can be taken back.
+ *  `states`: [its code, how many]. */
+function renderFilter(all, states) {
+  const picked = filter.chosen.size + filter.accounts.size + filter.places.size;
+  const open = filterOpen && !showsPast;
+  $("filter-open").hidden = showsPast;
+  $("filter-open").setAttribute("aria-expanded", String(open));
+  $("filter-open").classList.toggle("on", picked > 0);
+  put($("filter-open"), t("filter.open", picked));
+  $("filters").hidden = !open;
+  if (!open) return;
+  $("filter-clear").hidden = !picked;
+  /** Each of these once, in this order, with how many agents have it. */
+  const sums = (of, list, ...more) => {
+    const keys = list.map(of);
+    return [...new Set([...keys, ...more])].sort().map((key) => [key, keys.filter((one) => one === key).length]);
+  };
+  const places = new Map(sums(placeOf, all, ...filter.places));
+  const accounts = sums(accountKey, all.filter((s) => accountsOf(s.tool).length > 1), ...filter.accounts);
+  const nameOfAccount = (key) => { const at = key.indexOf(":"), one = { tool: key.slice(0, at), account: key.slice(at + 1) }; return shortTool(one.tool) + (accountOf(one) || ` · ${t("accounts.usual")}`); };
+  const groups = [
+    { id: "state", picks: filter.chosen, options: states, word: (k) => t(`count.${k}`) },
+    { id: "account", picks: filter.accounts, options: accounts, word: nameOfAccount },
+    { id: "place", picks: filter.places, options: Object.keys(TEXT.en.filter.in).filter((k) => places.has(k)).map((k) => [k, places.get(k)]), word: (k) => t(`filter.in.${k}`) },
+  ].filter(({ options, picks }) => options.length > 1 || picks.size);
+  sync($("filters").firstElementChild, groups, ({ id }) => id, ({ id }) => {
+    const node = el("div", "picks", el("b"), el("div"));
+    node.setAttribute("role", "group");
+    node.dataset.picks = id;
+    return node;
+  }, (node, { id, picks, options, word }) => {
+    put(node.firstElementChild, t(`filter.${id}`));
+    node.setAttribute("aria-label", t(`filter.${id}`));
+    sync(node.lastElementChild, options, ([key]) => key, ([key]) => {
+      const chip = button("chip", () => { if (!picks.delete(key)) picks.add(key); filterChanged(); });
+      chip.append(...(id === "state" ? [el("span", "lamp")] : []), el("span"), el("b"));
+      return chip;
+    }, (chip, [key, count]) => {
+      if (id === "state") chip.dataset.state = key;
+      chip.setAttribute("aria-pressed", String(picks.has(key)));
+      const [name, number] = [...chip.children].slice(-2);
+      put(name, word(key));
+      put(number, String(count));
+    });
+  });
+}
 
 // ---- what can be done with a session
 let trouble = null; // { key, text }: shown in the open view, or at the top; "settings" above Settings, and only there. `boxed`: it is said below `terminal` too. `byMenu`: it is about the icon's menu. `seen`: it has stood in the open view
@@ -121,8 +181,7 @@ async function stop(s) {
 
 /** Ends an agent, one that does not end by itself only after another yes. Answers whether it was ended. */
 async function end(what, failed) {
-  // A tool that ends by itself usually ends what it has started too. One that is forced to end cannot. The app knows
-  // only of those that are idle for long what they run.
+  // What it has started ends with it. The app knows only of those that are idle for long what they run.
   const runs = Boolean(auto.idle.find(({ key }) => key === what.key)?.runs.length);
   const run = (force) => invoke("stop", { ...what, force }).then(() => true);
   const not = (error) => { failed(error); return false; };
@@ -141,13 +200,28 @@ async function end(what, failed) {
 async function closeIdle(key) {
   const [one, s] = [auto.idle.find((one) => one.key === key), find(key)];
   if (!one || !s) return;
-  const name = fullName(s);
   // Past has the conversations of the tools that are read in full, and no others.
-  if (!(await confirmed({ title: t("confirm.shutH", name), text: t("idle.closing", can(s.tool, "full"), ...few(one.runs, 3)), yes: t("shut") }))) return;
+  if (!(await confirmed({ title: t("confirm.shutH", fullName(s)), text: t("idle.closing", can(s.tool, "full"), ...few(one.runs, 3)), yes: t("shut") }))) return;
+  trouble = null;
+  await shutIdle(one, s, fullName(s));
+}
+
+/** The same for all that Settings lists, after one yes that names what they hold and run. */
+async function closeAllIdle() {
+  const all = resting({ auto, find }).map((one) => [one, find(one.key), fullName(find(one.key))]);
+  const sum = memory(all.reduce((sum, [{ mb }]) => sum + mb, 0)), runs = [...new Set(all.flatMap(([{ runs }]) => runs))];
+  if (!all.length || !(await confirmed({ title: t("idle.allH", all.length), text: t("idle.closingAll", sum, all.every(([, s]) => can(s.tool, "full")), ...few(runs, 3)), yes: t("idle.all") }))) return;
+  trouble = null;
+  // One after the other: one that does not end by itself has a question of its own.
+  for (const one of all) await shutIdle(...one);
+}
+
+/** Closes an idle agent that the user has said yes to. */
+async function shutIdle(one, s, name) {
+  const { key } = one;
   // Said above Settings while the user is there, also when the panel shows this agent.
   const failed = (error) => { trouble = { key: settingsOpen() ? "settings" : key, text: t("named", name, reason(error)) }; render(); };
   if (!rests(one, find)) return failed("changed"); // it has begun to work since the question came
-  trouble = null;
   const place = terminals.get(s.terminal);
   if (place && !place.plain) place.closing = true;
   // The board here can be some seconds old. The app looks once more, before the second yes too.
@@ -538,11 +612,19 @@ function updateRow(row, s) {
 
 // ---- the page
 function createGroup() {
-  const name = el("span");
+  const name = el("h3");
   const root = el("small");
   const rows = el("div", "rows");
-  const node = el("section", "project", el("h3", "", name, root), rows);
+  const node = el("section", "project", el("div", "head", name, root), rows);
   node.parts = { name, root, rows };
+  return node;
+}
+/** A folder of the board, with a button that opens the dialog for a new agent, or a terminal, in it. */
+function createFolder({ root }) {
+  const node = createGroup();
+  const add = node.parts.add = button("btn add-here", () => openNew({ folder: root }));
+  put(add, "+");
+  node.parts.name.after(add);
   return node;
 }
 
@@ -853,6 +935,7 @@ function render() {
   sync($("tool-filter"), ["", ...used], (id) => id, (id) => { const o = el("option"); o.value = id; return o; }, (o, id) => put(o, id ? toolName(id) : t("allTools")));
   $("tool-filter").value = filter.tool;
   $("tool-filter").hidden = used.length < 2;
+  renderFilter(all, shown.map((k) => [k, counts[k]]));
   $("search").placeholder = t("search");
   $("search").setAttribute("aria-label", t("search"));
   for (const node of document.querySelectorAll("[data-label]")) {
@@ -871,7 +954,7 @@ function render() {
   // And who is in the line under them. When one of those starts by itself at the end of a scrolled page, the cards slide
   // down. In Chrome `buttonsAt` sees that already, so no scene fails without these ids. But where a page springs back at
   // its end, as in WebKit, it can become shorter only after this, and nothing here would notice.
-  const cards = JSON.stringify([settingsOpen(), side.isOpen(), side.isWide(), notice, $("tool-filter").hidden, $("idle").hidden, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal]), auto.queue.map(({ id }) => id)]);
+  const cards = JSON.stringify([settingsOpen(), side.isOpen(), side.isWide(), notice, $("tool-filter").hidden, $("filters").hidden, $("idle").hidden, $("recap").hidden, waiting.map((s) => [s.key, s.ask ?? [s.says, menuFor(s), s.doing?.text], s.terminal]), auto.queue.map(({ id }) => id)]);
   moved(settle, cards);
   moved(settleLine, JSON.stringify([cards, !all.length, !groups.length, auto.queue.map(({ why }) => why), auto.held]));
   // What has happened before this is drawn: the user has come to the list, or the panel has made it narrower. All else is
@@ -883,8 +966,10 @@ function render() {
   renderQueue();
   renderUsage();
   renderEmpty();
-  sync($("board"), groups, (g) => g.root, createGroup, (node, g) => {
+  sync($("board"), groups, (g) => g.root, createFolder, (node, g) => {
     put(node.parts.name, g.project);
+    node.parts.add.title = t("tabs.addIn", g.project);
+    node.parts.add.setAttribute("aria-label", node.parts.add.title);
     put(node.parts.root, shortPath(g.root, state.home));
     node.parts.root.title = g.root;
     sync(node.parts.rows, g.sessions, (s) => s.key, createRow, updateRow);
@@ -1166,7 +1251,7 @@ function renderSettings() {
   // On a Mac the menu of the app says the shortcut. Windows has no such menu.
   button.title = [newer ? t("update.to", newer.version) : "", mac ? "" : withKeys(t("settings"), "settings")].filter(Boolean).join("\n");
   const tools = state?.tools.filter((tool) => tool.id !== SHELL);
-  drawSettings({ ...forAccounts(), ...forOwn(), tools, lang, invoke, set, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle, schedules, starting, readSchedules, switchSchedule, runSchedule, removeSchedule, editSchedule: (id) => openEditor(scheduleOf(id)) });
+  drawSettings({ ...forAccounts(), ...forOwn(), tools, lang, invoke, set, beat, version, newer, update, auto, log, find, nameOf, fullName, apart, toolOf, reason, closeIdle, closeAllIdle, schedules, starting, readSchedules, switchSchedule, runSchedule, removeSchedule, editSchedule: (id) => openEditor(scheduleOf(id)) });
 }
 function showSettings(id) {
   openSettings(id);

@@ -139,6 +139,8 @@ select {
 /* The search gives way to the others, but a word that is typed there always has room. */
 #search { min-width: 130px; }
 #tool-filter { flex: none; max-width: 160px; }
+#filter-open { flex: none; }
+#filter-open.on { border-color: var(--accent); }
 #idle, #idle[hidden] + #past-toggle { margin-left: auto; }
 #idle { flex: none; }
 /* Beside an agent there is not enough room for all of them. What appears only sometimes gets a second line, on which
@@ -150,10 +152,21 @@ select {
   #tool-filter { max-width: 35%; }
   #idle { order: 2; margin-top: 8px; }
 }
-/* Here the filter has no room beside the search either. */
-@container (max-width: 420px) {
-  #tool-filter { order: 2; max-width: 45%; margin-top: 8px; }
+/* Here the filters have no room beside the search either. */
+@container (max-width: 520px) {
+  :is(#tool-filter, #filter-open) { order: 2; margin-top: 8px; }
+  #tool-filter { max-width: 45%; }
 }
+/* What can be picked, while the user wants to see it. */
+#filters { display: flex; align-items: flex-end; gap: 8px; width: 100%; max-width: 1200px; margin: 0 auto; padding: 10px 20px 0; }
+#filters[hidden] { display: none; }
+#filters > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
+#filters > .btn { flex: none; }
+.picks { display: flex; align-items: baseline; gap: 8px; }
+.picks > b { flex: none; min-width: 52px; font: 500 12.5px/1 var(--ui); color: var(--second); }
+.picks > div { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
+.picks .chip { max-width: 100%; }
+.picks .chip > span:not(.lamp) { display: inline; overflow: hidden; text-overflow: ellipsis; }
 main { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 28px; }
 #board, #past, #queue { max-width: 1160px; margin: 0 auto; }
 #queue { margin-bottom: 20px; }
@@ -174,9 +187,12 @@ main { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 28px; }
 .found { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
 .found:empty { display: none; }
 .project { margin-bottom: 20px; }
-.project h3 { display: flex; gap: 10px; align-items: baseline; font: 600 14px/1.4 var(--ui); margin: 0 6px 7px; }
-.project h3 span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.project h3 small { flex: 1; min-width: 0; font: 400 12px/1.4 var(--ui); color: var(--second); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project > h3, .project .head { display: flex; gap: 10px; align-items: baseline; font: 600 14px/1.4 var(--ui); margin: 0 6px 7px; }
+.project .head h3 { min-width: 0; font: inherit; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* It makes the line no higher than its words do. */
+.add-here { flex: none; align-self: center; width: 22px; height: 22px; margin: -2px 0; padding: 0 0 1px; font-size: 15px; color: var(--second); }
+.add-here:hover { color: var(--text); }
+.project .head small { flex: 1; min-width: 0; font: 400 12px/1.4 var(--ui); color: var(--second); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rows { background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: inset 0 1px 0 var(--edge), var(--shadow); }
 .row { display: grid; grid-template-columns: 9px minmax(0, 1fr); gap: 0 12px; padding: 11px 16px; }
 .row + .row { border-top: 1px solid var(--line); }

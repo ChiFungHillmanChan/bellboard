@@ -15,7 +15,7 @@ export function rests({ key, since }, find) {
   const s = find(key);
   return Boolean(s?.terminal) && lampOf(s) === "idle" && s.since === since && !s.subagentRunning;
 }
-const resting = ({ auto, find }) => auto.idle.filter((one) => rests(one, find));
+export const resting = ({ auto, find }) => auto.idle.filter((one) => rests(one, find));
 
 /** How many are idle and what they hold, or an empty string. */
 export function idleWords(ctx) {
@@ -64,8 +64,10 @@ export function keepPlace(rows, last, draw) {
 
 function drawIdle(node, ctx) {
   const { find, nameOf, fullName, apart, toolOf, span, t } = ctx;
-  const [title, about, rows] = node.children;
+  const [title, about, rows, foot] = node.children;
   const list = resting(ctx);
+  foot.hidden = list.length < 2;
+  put(foot.firstElementChild, t("idle.all"));
   put(title, t("idle.h"));
   put(about, t(list.length ? "idle.about" : "idle.none"));
   rows.hidden = !list.length;
@@ -289,7 +291,8 @@ addSection({
       const [about, rows] = [() => el("p", "small"), () => el("div", "rows")];
       const part = (id, ...inside) => Object.assign(el("section", "project", el("h3"), ...inside), { id });
       const add = Object.assign(button("btn", () => now.editSchedule()), { id: "schedule-add" });
-      return [part("idle-list", about(), rows()), part("limit", rows(), about()), part("schedules", about(), rows(), el("div", "add", add), about()), part("did", about(), rows())];
+      const all = inList("btn", () => now.closeAllIdle());
+      return [part("idle-list", about(), rows(), el("div", "add", all)), part("limit", rows(), about()), part("schedules", about(), rows(), el("div", "add", add), about()), part("did", about(), rows())];
     });
     drawIdle(idle, ctx);
     drawLimit(limit, ctx);
