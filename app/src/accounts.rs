@@ -7,7 +7,7 @@ use bellboard_core::claude::session_settings;
 use bellboard_core::project::typed_folder;
 use bellboard_core::setup;
 use bellboard_core::status_line;
-use bellboard_core::tools::{by_id, ANTIGRAVITY, CLAUDE, CODEX};
+use bellboard_core::tools::{by_id, ANTIGRAVITY, CLAUDE, CODEX, IS_READ};
 use bellboard_core::types::{AccountInfo, Lamp, Session, Snapshot};
 use bellboard_core::usage::{ask_antigravity, ask_claude, ask_codex, Question, Said, Usage};
 use std::collections::{HashMap, HashSet};
@@ -328,7 +328,7 @@ impl Hub {
 
     /// Whether it can be asked now. One of cswap only while an agent of the user works with its sign-in.
     fn can_be_asked(&self, account: &Account) -> bool {
-        !account.of_cswap() || (self.runs_with(account, false) && !account.is_outdated())
+        IS_READ.contains(&account.tool) && (!account.of_cswap() || (self.runs_with(account, false) && !account.is_outdated()))
     }
 
     /// What came of asking this account of Claude Code. With an answer its pause begins, however late that comes.

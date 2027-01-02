@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use bellboard_core::accounts::{Account, Accounts, Shared};
+use bellboard_core::accounts::{variables, Account, Accounts, Shared};
 use bellboard_core::activity::{Activities, Kind};
 use bellboard_core::attention::{Event, EventKind};
 use bellboard_core::claude::{asks_now, idle_now, waits_now, ClaudeAccounts};
@@ -628,7 +628,8 @@ fn launch(hub: State<Hub>, tool: &str, folder: &str, account: Option<&str>) -> R
     let account = hub.account_for(tool, account, &folder)?;
     let programs = hub.programs();
     hub.prepare(&account);
-    open_in_terminal(&program, &programs, &folder, &account, &hub.scratch).map_err(|_| "failed")?;
+    let words = by_id(tool).map_or(&[][..], |tool| tool.opens(account.name.is_empty()));
+    open_in_terminal(&program, words, &programs, &folder, &account, &hub.scratch).map_err(|_| "failed")?;
     hub.refresh_now();
     Ok(())
 }
@@ -709,6 +710,8 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
             let args = if phone && HAS_PHONE.contains(&tool.as_str()) { vec!["--remote-control".to_string()] } else { vec![] };
             let (program, folder) = (find(&tool)?, hub.folder(&folder)?);
             let account = hub.account_for(&tool, account.as_deref(), &folder)?;
+            let opens = by_id(&tool).map_or(&[][..], |tool| tool.opens(account.name.is_empty()));
+            let args = opens.iter().map(|word| word.to_string()).chain(args).collect();
             let ours = tool == CLAUDE;
             (tool, program, folder, args, None, None, ours, Some(account))
         }
@@ -1707,8 +1710,7 @@ fn look_around<R: Runtime>(app: AppHandle<R>, search: impl Fn(&Hub) -> Vec<ToolI
         tries = 3;
         *lock(&hub.programs) = Programs::new(&hub.home, Some(shell.path));
         let mut accounts = lock(&hub.accounts);
-        accounts.told(CLAUDE, shell.claude);
-        accounts.told(CODEX, shell.codex);
+        shell.folders.into_iter().for_each(|(tool, folder)| accounts.told(tool, Some(folder)));
         true
     };
     if ask_shell() {
@@ -1899,8 +1901,7 @@ fn start_with<R: Runtime>(app: &mut App<R>, search: impl Fn(&Hub) -> Vec<ToolInf
     };
     let mut accounts = Accounts::open(data_dir.join("accounts.json"), &home);
     // The same variables that the tools themselves use for a different settings folder.
-    accounts.told(CLAUDE, env_path("CLAUDE_CONFIG_DIR"));
-    accounts.told(CODEX, env_path("CODEX_HOME"));
+    variables().for_each(|(tool, name)| accounts.told(tool, env_path(name)));
     let list = accounts.list();
     let claude_dir = list.first().map(|a| a.folder.clone()).unwrap_or_default();
     let shared = Shared::new(Mutex::new(list));

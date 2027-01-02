@@ -17,6 +17,10 @@ use std::{fs, io};
 const SHARED: &[(&str, &[&str])] = &[
     (CLAUDE, &["settings.json", "keybindings.json", "CLAUDE.md", "skills", "commands", "agents", "rules", "plugins", "projects", "history.jsonl"]),
     (CODEX, &["config.toml", "AGENTS.md", "rules", "skills", "hooks", "hooks.json", "keybindings.json", "plugins"]),
+    ("grok", &["config.toml", "AGENTS.md", "skills", "plugins"]),
+    // The other settings of these two say how the user has signed in.
+    ("kimi", &["tui.toml", "mcp.json", "AGENTS.md", "skills"]),
+    ("qwen", &["QWEN.md", "skills", "commands"]),
 ];
 
 /// Whether an account of this tool can have the setup of the usual one.

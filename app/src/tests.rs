@@ -4676,6 +4676,40 @@ fn an_account_can_have_the_setup_of_the_usual_one() {
     lined.end();
 }
 
+/// Nothing is read of these. Which folder they have to use is said all the same, and with which words they open.
+#[test]
+fn an_agent_of_another_tool_works_with_the_account_that_was_chosen() {
+    let place = place(RESTING_STAND_IN);
+    for tool in ["grok", "openclaw"] {
+        let file = place.base.join("bin").join(tool);
+        fs::write(&file, "#!/bin/sh\necho \"$*\" > args\necho \"$GROK_HOME$OPENCLAW_STATE_DIR\" > account\nsleep 60\n").unwrap();
+        std::process::Command::new("/bin/chmod").arg("+x").arg(&file).status().unwrap();
+    }
+    let (app, window) = started();
+    let hub: &Hub = &app.state::<Hub>();
+    until("the tools are found", || lock(&hub.latest).0.as_ref().filter(|board| board.tools.iter().any(|t| t.id == "grok" && t.installed)).map(|_| ()));
+    let accounts = || lock(&hub.latest).0.as_ref().map_or(vec![], |board| board.accounts.iter().filter(|a| a.tool == "grok").map(|a| a.name.clone()).collect::<Vec<_>>());
+    assert_eq!(accounts(), Vec::<String>::new());
+    let gets = |tool: &str, account: &str| {
+        let folder = place.base.join("work").join(format!("{tool}-{account}"));
+        fs::create_dir_all(&folder).unwrap();
+        let what = json!({ "new": { "tool": tool, "folder": folder, "account": account } });
+        let id = open(app.handle(), serde_json::from_value(what).unwrap(), 100, 30, None, By::User, &|_| Ok(())).unwrap();
+        let read = |name: &str| until("it has started", || fs::read_to_string(folder.join(name)).ok().filter(|text| text.ends_with('\n'))).trim_end().replace(&place.base.display().to_string(), "");
+        let s = until("it is on the board", || hub.session_in(id));
+        (read("args"), read("account"), s.account)
+    };
+    for tool in ["grok", "openclaw"] {
+        assert_eq!(call(&window, "add_account", json!({ "tool": tool, "name": "work", "share": true })), Ok(json!("work")));
+    }
+    let says = |words: &str, folder: &str, account: &str| (words.to_string(), folder.to_string(), account.to_string());
+    assert_eq!((gets("grok", ""), gets("grok", "work")), (says("", "", ""), says("", "/home/.grok-work", "work")));
+    assert_eq!((gets("openclaw", ""), gets("openclaw", "work")), (says("tui", "", ""), says("chat", "/home/.openclaw-work", "work")));
+    until("the page has both", || (accounts() == ["", "work"]).then_some(()));
+    lock(&hub.terminals).open.values().for_each(|open| open.pty.close());
+    until("all have ended", || lock(&hub.terminals).open.is_empty().then_some(()));
+}
+
 #[test]
 fn an_account_can_be_renamed_and_taken_off_the_list_but_not_while_something_runs_with_it() {
     let lined = Lined::with(RESTING_STAND_IN, &[]);

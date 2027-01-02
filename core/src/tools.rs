@@ -2,6 +2,7 @@
 //! this app finds, watches and opens them, and never talks to a model itself.
 
 use crate::accounts::can_have_several;
+use crate::setup::can_share;
 use crate::types::ToolInfo;
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock};
@@ -23,6 +24,7 @@ const fn tool(id: &'static str, name: &'static str, program: &'static str) -> To
 pub const CLAUDE: &str = "claude";
 pub const CODEX: &str = "codex";
 pub const ANTIGRAVITY: &str = "antigravity";
+pub const OPENCLAW: &str = "openclaw";
 /// A plain terminal of this app: the user's own shell in a folder, and no agent. It is not one of `TOOLS`,
 /// so nobody looks for shells on this computer.
 pub const SHELL: &str = "shell";
@@ -39,6 +41,8 @@ pub const TOOLS: &[Tool] = &[
     tool("muse", "Muse Code", "muse"),
     tool("opencode", "OpenCode", "opencode"),
     tool("qwen", "Qwen Code", "qwen"),
+    tool("kimi", "Kimi Code", "kimi"),
+    tool(OPENCLAW, "OpenClaw", "openclaw"),
     tool("amp", "Amp", "amp"),
     tool("droid", "Droid", "droid"),
     tool("kiro", "Kiro", "kiro-cli"),
@@ -70,12 +74,34 @@ const LOGIN: &[(&str, &[&str])] = &[
     ("copilot", &["login"]),
     ("cursor", &["login"]),
     ("muse", &[]),
+    ("opencode", &["auth", "login"]),
+    ("amp", &["login"]),
+    ("qwen", &[]),
+    ("kimi", &[]),
+    (OPENCLAW, &["onboard"]),
     ("droid", &[]),
     ("crush", &["login"]),
     ("goose", &["configure"]),
 ];
 
+/// What the user types in the program itself to sign in, as its maker says, where that is not asked for by itself.
+const LOGIN_INSIDE: &[(&str, &str)] = &[("kimi", "/login"), ("qwen", "/auth")];
+/// Tools that keep several sign-ins by themselves, all in one place, and what the user types to change to another one. This
+/// app only says so: which one they work with is between the user and them.
+const CHANGES: &[(&str, &str)] =
+    &[("opencode", "opencode auth switch <provider> <name>"), ("copilot", "/user switch"), ("amp", "amp account switch <email>")];
+/// Programs that are an agent only with one of these words, as they do much else. The first is for the usual account: it
+/// goes to the program of that tool that runs all the time. The second needs none. With the first another account would be
+/// led to the one that runs, which is the usual one's.
+const TALKS: &[(&str, &[&str])] = &[(OPENCLAW, &["tui", "chat", "terminal"])];
+
 impl Tool {
+    /// What follows the command to open it. `usual`: with the usual account.
+    pub fn opens(&self, usual: bool) -> &'static [&'static str] {
+        let words = TALKS.iter().find(|(id, _)| *id == self.id).map_or(&[][..], |(_, words)| words);
+        words.get(if usual { 0..1 } else { 1..2 }).unwrap_or(&[])
+    }
+
     /// What follows the command to sign in, if that is known.
     pub fn login(&self) -> Option<&'static [&'static str]> {
         self.own.or_else(|| LOGIN.iter().find(|(id, _)| *id == self.id).map(|(_, words)| *words))
@@ -84,6 +110,7 @@ impl Tool {
     /// For the window. `path`: where its program was found.
     pub fn info(&self, path: Option<PathBuf>) -> ToolInfo {
         let has = |list: &[&str]| list.contains(&self.id);
+        let of = |list: &[(&str, &'static str)]| list.iter().find(|(id, _)| *id == self.id).map(|(_, words)| *words);
         ToolInfo {
             id: self.id,
             name: self.name,
@@ -94,6 +121,9 @@ impl Tool {
             remote: remote(self.id),
             accounts: can_have_several(self.id),
             login: self.login().map(|words| [&[self.program], words].concat().join(" ")),
+            login_inside: of(LOGIN_INSIDE),
+            changes: of(CHANGES),
+            shares: can_share(self.id),
             own: self.own.is_some(),
         }
     }
@@ -136,7 +166,7 @@ fn by_package(script: &str) -> Option<&'static Tool> {
 
 /// First arguments that mean "a command that ends by itself", not an agent at work.
 const ERRANDS: &[&str] = &[
-    "agents", "auth", "login", "logout", "update", "upgrade", "install", "config", "configure", "doctor", "completion", "--version", "-v", "-V", "--help", "-h",
+    "account", "agents", "auth", "login", "logout", "update", "upgrade", "install", "config", "configure", "doctor", "completion", "--version", "-v", "-V", "--help", "-h",
 ];
 /// Words that turn the program into a helper of some other program, also after other options.
 const HELPERS: &[&str] =
@@ -188,7 +218,9 @@ pub fn which_tool(name: &str, args: &[String]) -> Option<&'static Tool> {
     let is = |list: &[&str], a: &String| list.contains(&a.as_str());
     let signs_in = |a: &String| tool.login().and_then(<[_]>::first).is_some_and(|word| a == word);
     let other = rest.first().is_some_and(|a| is(ERRANDS, a) || signs_in(a)) || rest.iter().take(8).any(|a| is(HELPERS, a));
-    (!other).then_some(tool)
+    // Before that word there can be an option with its value.
+    let talks = TALKS.iter().find(|(id, _)| *id == tool.id).is_none_or(|(_, words)| rest.is_empty() && args.is_empty() || rest.iter().take(3).any(|a| is(words, a)));
+    (!other && talks).then_some(tool)
 }
 
 /// Whether this is the helper of Codex that works for an app with windows of its own. The conversations of that app run in
@@ -283,6 +315,28 @@ mod tests {
         assert_eq!(which("node.exe", "node|C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js"), Some("codex"));
         assert_eq!(which("node.exe", "node|C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@google\\gemini-cli\\dist\\index.js"), Some("gemini"));
         assert_eq!(which("codex", ""), Some("codex"), "a command line we may not read");
+        assert_eq!(which("node", "node|/opt/homebrew/bin/openclaw|chat"), Some("openclaw"));
+        assert_eq!(which("openclaw", "openclaw|--profile|work|tui"), Some("openclaw"));
+    }
+
+    /// It runs all the time and answers on the user's phone. Nobody has an agent open for that.
+    #[test]
+    fn openclaw_is_an_agent_only_where_somebody_talks_to_it() {
+        for line in ["openclaw|gateway|--port|18789", "openclaw|node|install", "openclaw|onboard", "openclaw|status", "openclaw"] {
+            assert_eq!(which("openclaw", line), None, "{line}");
+        }
+        let tool = by_id(OPENCLAW).unwrap();
+        assert_eq!((tool.opens(true), tool.opens(false)), (&["tui"][..], &["chat"][..]), "another account does not go to the one that runs");
+        assert!(TOOLS.iter().filter(|t| t.id != OPENCLAW).all(|t| t.opens(true).is_empty() && t.opens(false).is_empty()));
+    }
+
+    #[test]
+    fn a_tool_that_keeps_several_sign_ins_itself_says_how_to_change() {
+        let info = |id: &str| by_id(id).unwrap().info(None);
+        assert_eq!(info("copilot").changes, Some("/user switch"));
+        assert_eq!((info("kimi").login_inside, info("kimi").login), (Some("/login"), Some("kimi".into())));
+        assert!(CHANGES.iter().all(|(id, _)| by_id(id).is_some_and(|t| t.login().is_some()) && !can_have_several(id)));
+        assert!(LOGIN_INSIDE.iter().all(|(id, _)| by_id(id).is_some_and(|t| t.login().is_some_and(<[_]>::is_empty))));
     }
 
     #[test]

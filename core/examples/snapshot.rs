@@ -1,5 +1,5 @@
 //! Prints what the board would show, as JSON: `cargo run -p bellboard-core --example snapshot`
-use bellboard_core::{accounts::Accounts, claude::ClaudeAccounts, cli::*, monitor::Monitor, others::OtherTools, procs::*, tools::*, types::*};
+use bellboard_core::{accounts::{variables, Accounts}, claude::ClaudeAccounts, cli::*, monitor::Monitor, others::OtherTools, procs::*, tools::*, types::*};
 use std::{env, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::*};
 
 fn main() {
@@ -10,9 +10,8 @@ fn main() {
     let tools: Vec<ToolInfo> = TOOLS.iter().map(|t| t.info(programs.find(t.program))).collect();
     let accounts = {
         let mut accounts = Accounts::open(PathBuf::new(), &home);
-        for (tool, variable, theirs) in [(CLAUDE, "CLAUDE_CONFIG_DIR", shell.claude), (CODEX, "CODEX_HOME", shell.codex)] {
-            accounts.told(tool, env::var_os(variable).map(PathBuf::from).or(theirs));
-        }
+        variables().for_each(|(tool, variable)| accounts.told(tool, env::var_os(variable).map(PathBuf::from)));
+        shell.folders.into_iter().for_each(|(tool, folder)| accounts.told(tool, Some(folder)));
         accounts.list()
     };
     let folder = accounts[0].folder.clone();

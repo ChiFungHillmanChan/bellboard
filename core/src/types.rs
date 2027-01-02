@@ -278,6 +278,12 @@ pub struct ToolInfo {
     pub accounts: bool,
     /// The command with which the user signs in to it, in a terminal of this app: their own words to their own program.
     pub login: Option<String>,
+    /// What they type in it then, where it does not ask by itself.
+    pub login_inside: Option<&'static str>,
+    /// It keeps several sign-ins itself: what the user types to change to another one.
+    pub changes: Option<&'static str>,
+    /// Another account of it can have the setup of the usual one.
+    pub shares: bool,
     /// The user has added it, and can take it away.
     pub own: bool,
 }

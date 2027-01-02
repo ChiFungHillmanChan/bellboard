@@ -1,6 +1,8 @@
 //! `claude agents --json`: the supported source. It is slower than the status files, but it
 //! also knows background sessions and still works if the file format changes.
 
+#[cfg(unix)]
+use crate::accounts::variables;
 use crate::accounts::Account;
 use crate::sessions::session_from;
 use crate::tools::Programs;
@@ -48,18 +50,18 @@ pub fn run_claude_agents(claude: &Path, programs: &Programs, home: &Path, accoun
 pub struct Shell {
     /// macOS gives apps a much shorter one.
     pub path: String,
-    /// The folders that their start-up files name for Claude Code and for Codex.
-    pub claude: Option<PathBuf>,
-    pub codex: Option<PathBuf>,
+    /// The folders that their start-up files name, each with its tool: see `accounts::variables`.
+    pub folders: Vec<(&'static str, PathBuf)>,
 }
 
 #[cfg(unix)]
 pub fn login_shell() -> Option<Shell> {
     // Nothing else of their environment comes in here: there can be passwords in it.
-    const ASK: &str = r#"printf '\n@PATH@%s\n' "$PATH"; /usr/bin/env | /usr/bin/grep -E '^(CLAUDE_CONFIG_DIR|CODEX_HOME)='; printf '@END@\n'"#;
+    let names = variables().map(|(_, name)| name).collect::<Vec<_>>().join("|");
+    let ask = format!(r#"printf '\n@PATH@%s\n' "$PATH"; /usr/bin/env | /usr/bin/grep -E '^({names})='; printf '@END@\n'"#);
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
     let mut command = Command::new(shell);
-    command.args(["-ilc", ASK]);
+    command.args(["-ilc", &ask]);
     shell_from(command, TIMEOUT)
 }
 
@@ -78,9 +80,12 @@ fn shell_from(mut command: Command, timeout: Duration) -> Option<Shell> {
                 shell = Some(Shell { path: path.into(), ..Shell::default() });
             }
             let Some(shell) = &mut shell else { continue };
-            let folder = |name: &str| line.strip_prefix(name).filter(|f| !f.is_empty()).map(PathBuf::from);
-            shell.claude = shell.claude.take().or_else(|| folder("CLAUDE_CONFIG_DIR="));
-            shell.codex = shell.codex.take().or_else(|| folder("CODEX_HOME="));
+            let named = line.split_once('=').filter(|(_, folder)| !folder.is_empty());
+            if let Some((tool, folder)) = named.and_then(|(name, folder)| Some((variables().find(|(_, variable)| *variable == name)?.0, folder))) {
+                if !shell.folders.iter().any(|(one, _)| *one == tool) {
+                    shell.folders.push((tool, folder.into()));
+                }
+            }
             if line == "@END@" {
                 break;
             }
@@ -298,9 +303,9 @@ mod tests {
     #[test]
     fn the_shells_path_does_not_wait_for_what_start_up_files_leave_running() {
         let mut shell = Command::new("/bin/sh");
-        shell.args(["-c", "echo CODEX_HOME=/no; sleep 5 & printf '\\n@PATH@/a:/b c\\nCLAUDE_CONFIG_DIR=/x y\\nCODEX_HOME=\\n@END@\\n'"]);
+        shell.args(["-c", "echo CODEX_HOME=/no; sleep 5 & printf '\\n@PATH@/a:/b c\\nCLAUDE_CONFIG_DIR=/x y\\nCODEX_HOME=\\nGROK_HOME=/g\\nOTHER=/o\\nGROK_HOME=/h\\n@END@\\n'"]);
         let started = Instant::now();
-        assert_eq!(shell_from(shell, Duration::from_secs(4)), Some(Shell { path: "/a:/b c".into(), claude: Some("/x y".into()), codex: None }));
+        assert_eq!(shell_from(shell, Duration::from_secs(4)), Some(Shell { path: "/a:/b c".into(), folders: vec![("claude", "/x y".into()), ("grok", "/g".into())] }));
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 }

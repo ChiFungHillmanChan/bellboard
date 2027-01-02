@@ -9,7 +9,7 @@
 
 use crate::file;
 use crate::project::typed_folder;
-use crate::tools::{CLAUDE, CODEX};
+use crate::tools::{CLAUDE, CODEX, IS_READ, OPENCLAW};
 use crate::transcript::one_line;
 use crate::types::{AccountInfo, Near};
 use crate::usage::{Limit, Usage};
@@ -60,10 +60,22 @@ const CLAUDE_BEFORE: &[&str] =
 const WAYS: &[Way] = &[
     Way { tool: CLAUDE, variable: "CLAUDE_CONFIG_DIR", folder: ".claude", before: CLAUDE_BEFORE, signs: &[".claude.json"] },
     Way { tool: CODEX, variable: "CODEX_HOME", folder: ".codex", before: &["CODEX_ACCESS_TOKEN"], signs: &["sessions"] },
+    // Nobody has seen yet what these leave in such a folder, so only one that was added here is an account.
+    Way { tool: "grok", variable: "GROK_HOME", folder: ".grok", before: &["XAI_API_KEY"], signs: &[] },
+    Way { tool: "kimi", variable: "KIMI_CODE_HOME", folder: ".kimi-code", before: &[], signs: &[] },
+    Way { tool: "qwen", variable: "QWEN_HOME", folder: ".qwen", before: &[], signs: &[] },
+    // Its file of settings is looked for in the same folder, unless one of the others names another one.
+    Way { tool: OPENCLAW, variable: "OPENCLAW_STATE_DIR", folder: ".openclaw", before: &["OPENCLAW_CONFIG_PATH", "OPENCLAW_PROFILE"], signs: &[] },
 ];
 
 fn way(tool: &str) -> Option<&'static Way> {
     WAYS.iter().find(|w| w.tool == tool)
+}
+
+/// Each tool that can have more than one account, and its variable. What the user's own settings say there is for
+/// `Accounts::told`.
+pub fn variables() -> impl Iterator<Item = (&'static str, &'static str)> {
+    WAYS.iter().map(|way| (way.tool, way.variable))
 }
 
 /// Whether this tool can have more than one account.
@@ -390,6 +402,9 @@ impl Accounts {
         let used = |i: &AccountInfo, a: &Account, before: &[Account]| (i.watched || i.usage.signed_in != Some(false)) && known(a) && !before.iter().any(|b| is_same(usages, b, a));
         let ruled = |i: &AccountInfo| self.saved.rules.iter().any(|rule| rule.is_for(i.tool, &i.name));
         let all = list.iter().enumerate().map(|(place, a)| (AccountInfo { same: same(a, &list[..place]), ..info(a) }, a, &list[..place]));
+        // Of a tool whose use nobody reads there is something to see only once it has a second account.
+        let alone = |a: &Account| !IS_READ.contains(&a.tool) && list.iter().filter(|b| b.tool == a.tool).count() == 1;
+        let all = all.filter(|(_, a, _)| !alone(a));
         all.filter(|(i, a, before)| i.name.is_empty() || i.chosen || self.saved.added.contains(&i.id) || ruled(i) || used(i, a, before)).map(|(i, ..)| i).collect()
     }
 
@@ -679,7 +694,7 @@ mod tests {
     }
 
     fn ids(a: &Accounts) -> Vec<String> {
-        a.list().iter().map(Account::id).collect()
+        a.list().iter().filter(|a| [CLAUDE, CODEX].contains(&a.tool)).map(Account::id).collect()
     }
 
     #[test]
@@ -698,6 +713,31 @@ mod tests {
         assert_eq!(all[0].variable(), Some(("CLAUDE_CONFIG_DIR", None)), "a start-up file of the shell must not lead to another account");
         assert_eq!(all[1].variable(), Some(("CLAUDE_CONFIG_DIR", Some(dir.path().join(".claude-work").as_path()))));
         assert_eq!(all[3].variable(), Some(("CODEX_HOME", Some(dir.path().join(".codex-lab").as_path()))));
+    }
+
+    #[test]
+    fn every_tool_that_keeps_its_sign_in_in_a_folder_can_have_several_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut accounts = there(&dir);
+        for (tool, variable, folder) in [("grok", "GROK_HOME", ".grok"), ("kimi", "KIMI_CODE_HOME", ".kimi-code"), ("qwen", "QWEN_HOME", ".qwen"), (OPENCLAW, "OPENCLAW_STATE_DIR", ".openclaw")] {
+            assert!(crate::tools::by_id(tool).is_some() && can_have_several(tool), "{tool}");
+            fs::create_dir(dir.path().join(format!("{folder}-dev"))).unwrap();
+            let of = |accounts: &Accounts| accounts.list().into_iter().filter(|a| a.tool == tool).collect::<Vec<_>>();
+            assert_eq!(of(&accounts).len(), 1, "a folder of that name can be anything");
+            let shown = |accounts: &Accounts| accounts.info(&accounts.list(), &HashMap::new(), true).iter().filter(|i| i.tool == tool).count();
+            assert_eq!(shown(&accounts), 0, "there is nothing to tell of it");
+            add(&mut accounts, tool, "work").unwrap();
+            assert_eq!(shown(&accounts), 2);
+            let [usual, work] = &of(&accounts)[..] else { panic!("{tool}") };
+            assert_eq!((usual.variable(), work.variable()), (Some((variable, None)), Some((variable, Some(dir.path().join(format!("{folder}-work")).as_path())))));
+            // Where the user's own settings name a folder, the usual one stays there.
+            accounts.told(tool, Some(dir.path().join("elsewhere")));
+            assert_eq!(of(&accounts)[0].variable(), Some((variable, Some(dir.path().join("elsewhere").as_path()))));
+        }
+        assert_eq!(variables().count(), 6);
+        for tool in ["antigravity", "cursor", "muse", "opencode", "copilot", "amp"] {
+            assert!(!can_have_several(tool), "{tool}");
+        }
     }
 
     /// Seen with Claude Code 2.1.358 and Codex 0.177.3: with one of these the tool asks nobody who is signed in to the folder.
@@ -837,7 +877,7 @@ mod tests {
         let mut accounts = there(&dir);
         let list = accounts.list();
         assert_eq!(ids(&accounts), ["claude", "claude@cswap-1", "claude@cswap-2", "codex"]);
-        assert_eq!(list.iter().map(Account::of_cswap).collect::<Vec<_>>(), [false, true, true, false]);
+        assert_eq!(list.iter().filter(|a| a.of_cswap()).map(|a| a.name.as_str()).collect::<Vec<_>>(), ["cswap-1", "cswap-2"]);
         assert_eq!(list[2].variable(), Some(("CLAUDE_CONFIG_DIR", Some(dir.path().join(CSWAP).join("2-me_work.example").as_path()))));
         assert_eq!(accounts.choose(&list, CLAUDE, "cswap-2"), Err("noAccount"));
 
@@ -1068,7 +1108,7 @@ mod tests {
         accounts.rule(CLAUDE, "~/w", None).unwrap();
         assert_eq!(there(&dir).rules(), [all[0].clone(), all[2].clone()], "and one without a rule is no mistake");
 
-        assert_eq!(accounts.rule("grok", "~/w", Some("work")), Err("oneAccount"));
+        assert_eq!(accounts.rule("cursor", "~/w", Some("work")), Err("oneAccount"));
         assert_eq!(accounts.rule(CLAUDE, "~/w", Some("../x")), Err("noAccount"));
         for bad in ["", "  ", "w/shop", "~other/w"] {
             assert_eq!(accounts.rule(CLAUDE, bad, Some("work")), Err("noFolder"), "{bad}");
@@ -1311,7 +1351,7 @@ mod tests {
         let next = |infos: &[AccountInfo], tool: &str, not: &str| roomiest(infos, tool, not, NOW).map(|i| i.name.clone());
         assert_eq!(next(&infos, CLAUDE, "").as_deref(), Some("b"), "the first of two that are the same");
         assert_eq!(next(&infos, CLAUDE, "b").as_deref(), Some("c"), "never the one that it is for");
-        assert_eq!((next(&infos, CODEX, ""), next(&infos, "grok", "")), (None, None), "there is no other one");
+        assert_eq!((next(&infos, CODEX, ""), next(&infos, "cursor", "")), (None, None), "there is no other one");
         // What is not known, or does not say when it starts again, counts as nothing.
         infos.push(info(CLAUDE, "old", read(0, &[limit("", 90.0, None), limit("", 97.0, Some(BEFORE))])));
         infos.push(info(CLAUDE, "new", Usage::default()));
@@ -1339,6 +1379,6 @@ mod tests {
         assert_eq!(add(&mut accounts, CLAUDE, "mem"), Err("accountThere"), "it belongs to some other program");
         add(&mut accounts, CLAUDE, "work").unwrap();
         assert_eq!(add(&mut accounts, CLAUDE, "Work"), Err("accountThere"));
-        assert_eq!(add(&mut accounts, "grok", "work"), Err("oneAccount"));
+        assert_eq!(add(&mut accounts, "cursor", "work"), Err("oneAccount"));
     }
 }

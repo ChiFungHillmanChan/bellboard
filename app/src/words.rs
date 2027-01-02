@@ -1,7 +1,7 @@
 //! The few words that are shown outside the window. All others are in web/i18n.js.
 
 use bellboard_core::attention::{Event, EventKind};
-use bellboard_core::tools::by_id;
+use bellboard_core::tools::{by_id, IS_READ};
 use bellboard_core::types::AccountInfo;
 use bellboard_core::usage::Limit;
 
@@ -11,7 +11,8 @@ pub fn tool_name(tool: &str) -> &str {
 
 /// "Claude Code · work", or only the tool for the usual account.
 pub fn account_name(a: &AccountInfo) -> String {
-    if a.name.is_empty() { tool_name(a.tool).to_string() } else { format!("{} · {}", tool_name(a.tool), a.name) }
+    let name = if a.label.is_empty() { &a.name } else { &a.label };
+    if name.is_empty() { tool_name(a.tool).to_string() } else { format!("{} · {name}", tool_name(a.tool)) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,9 @@ impl Words {
 
     /// "Claude Code · work   5 h 43%, 7 d 20% used"
     pub fn account(self, a: &AccountInfo) -> String {
+        if !IS_READ.contains(&a.tool) {
+            return account_name(a);
+        }
         let limits: Vec<String> = a.usage.limits.iter().map(|l| self.limit(l)).collect();
         let says = match a.usage.signed_in {
             Some(false) => self.pick("未登入", "not signed in"),
