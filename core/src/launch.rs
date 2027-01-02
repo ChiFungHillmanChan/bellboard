@@ -14,7 +14,10 @@ fn script(program: &Path, path: &str, folder: &Path, account: &Account) -> Strin
     let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
     // Last, so that a start-up file of the shell cannot lead to another account.
     let variable = match account.variable() {
-        Some((name, Some(folder))) => format!("/usr/bin/env {name}={} ", quote(&folder.to_string_lossy())),
+        Some((name, Some(folder))) => {
+            let without: String = account.without().iter().map(|name| format!("-u {name} ")).collect();
+            format!("/usr/bin/env {without}{name}={} ", quote(&folder.to_string_lossy()))
+        }
         Some((name, None)) => format!("/usr/bin/env -u {name} "),
         None => String::new(),
     };
@@ -96,18 +99,18 @@ mod tests {
         let folder = dir.path().join("it's $(touch hacked) \"a\" & `b` 項目");
         std::fs::create_dir_all(&folder).unwrap();
         let program = dir.path().join("my agent");
-        std::fs::write(&program, "#!/bin/sh\npwd; echo \"args: $#\"; echo \"$PATH\"; echo \"$CLAUDE_CONFIG_DIR\"\n").unwrap();
+        std::fs::write(&program, "#!/bin/sh\npwd; echo \"args: $#\"; echo \"$PATH\"; echo \"$CLAUDE_CONFIG_DIR\"; echo \"key: $ANTHROPIC_API_KEY\"\n").unwrap();
         Command::new("chmod").arg("+x").arg(&program).status().unwrap();
         let file = dir.path().join("run.command");
         std::fs::write(&file, script(&program, "/a b:/usr/bin:/bin", &folder, &Account { name: "work".into(), folder: "/it's $HOME".into(), ..usual("claude") })).unwrap();
-        let out = Command::new("/bin/sh").arg(&file).env("SHELL", "/bin/fish").output().unwrap();
+        let out = Command::new("/bin/sh").arg(&file).env("SHELL", "/bin/fish").env("ANTHROPIC_API_KEY", "x").output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(text.contains(&format!("{}\nargs: 0\n/a b:/usr/bin:/bin\n/it's $HOME\n", folder.display())), "{text}");
+        assert!(text.contains(&format!("{}\nargs: 0\n/a b:/usr/bin:/bin\n/it's $HOME\nkey: \n", folder.display())), "{text}");
         assert!(!folder.join("hacked").exists() && !file.exists());
         // The usual account, although the shell names the folder of another one.
         std::fs::write(&file, script(&program, "/usr/bin:/bin", &folder, &usual("claude"))).unwrap();
-        let out = Command::new("/bin/sh").arg(&file).env("SHELL", "/bin/fish").env("CLAUDE_CONFIG_DIR", "/wrong").output().unwrap();
-        assert!(String::from_utf8_lossy(&out.stdout).ends_with("/usr/bin:/bin\n\n"), "{out:?}");
+        let out = Command::new("/bin/sh").arg(&file).env("SHELL", "/bin/fish").env("CLAUDE_CONFIG_DIR", "/wrong").env("ANTHROPIC_API_KEY", "x").output().unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).ends_with("/usr/bin:/bin\n\nkey: x\n"), "{out:?}");
     }
 
     /// Opens a real terminal window, so it runs only when asked for: `cargo test -- --ignored`

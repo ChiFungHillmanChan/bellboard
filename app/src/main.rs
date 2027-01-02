@@ -782,7 +782,8 @@ fn open<R: Runtime>(app: &AppHandle<R>, what: What, cols: u16, rows: u16, output
     let settings = account.as_ref().filter(|_| ours).and_then(|account| hub.claude_settings(account, &folder));
     let files: Vec<(&str, &Path)> = [("--settings", &settings), ("--resume", &record)].into_iter().filter_map(|(word, file)| Some((word, file.as_deref()?))).collect();
     let variable = account.as_ref().and_then(|account| account.variable());
-    let start = Start { program: &program, shell: plain && runs.is_none(), files: &files, args: &args, variable, folder: &folder, cols, rows };
+    let without = account.as_ref().map_or(&[][..], |account| account.without());
+    let start = Start { program: &program, shell: plain && runs.is_none(), files: &files, args: &args, variable, without, folder: &folder, cols, rows };
     let by_itself = output.is_none();
     let listening = Arc::new(Mutex::new(Listener::default()));
     let screen = if plain { Screen::none(cols, rows) } else { Screen::new(cols, rows) };

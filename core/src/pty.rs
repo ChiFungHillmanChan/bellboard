@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 pub struct Start<'a> {
     pub program: &'a Path,
     /// It is the user's own shell, for a plain terminal. It is started as it is, as it makes the PATH and
-    /// everything else by itself, and it needs neither `files` nor `variable`.
+    /// everything else by itself, and it needs neither `files` nor `variable` nor `without`.
     pub shell: bool,
     /// Files that the tool should read, each after the tool's word for it.
     pub files: &'a [(&'static str, &'a Path)],
@@ -19,6 +19,8 @@ pub struct Start<'a> {
     pub args: &'a [String],
     /// The variable that names the folder of an account; without a folder it is taken away.
     pub variable: Option<(&'static str, Option<&'a Path>)>,
+    /// Variables that are taken away: see `Account::without`.
+    pub without: &'static [&'static str],
     pub folder: &'a Path,
     pub cols: u16,
     pub rows: u16,
@@ -124,6 +126,9 @@ mod system {
         if let Some((name, folder)) = start.variable {
             // Last, so that a start-up file of the shell cannot lead to another account.
             command.arg("/usr/bin/env");
+            for name in start.without {
+                command.arg("-u").arg(name);
+            }
             if let Some(folder) = folder {
                 let mut set = std::ffi::OsString::from(format!("{name}="));
                 set.push(folder);
@@ -289,6 +294,7 @@ mod system {
             // npm's start files call plain `node`: it must not come from the chosen folder.
             all.push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
         }
+        all.retain(|(k, _)| !start.without.iter().any(|o| k.eq_ignore_ascii_case(o)));
         if let Some((name, folder)) = start.variable {
             all.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
             all.extend(folder.map(|folder| (name.into(), folder.into())));
@@ -472,9 +478,9 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let program = bin.join(if cfg!(windows) { "my-agent.cmd" } else { "my-agent" });
         let script = if cfg!(windows) {
-            "@echo off\r\necho made>here.txt\r\necho args [%*]\r\necho account [%BELLBOARD_TEST%]\r\necho ready\r\nset /p word=\r\necho got-%word%\r\nset /p word=\r\n"
+            "@echo off\r\necho made>here.txt\r\necho args [%*]\r\necho account [%BELLBOARD_TEST%]\r\necho left [%OS%]\r\necho ready\r\nset /p word=\r\necho got-%word%\r\nset /p word=\r\n"
         } else {
-            "#!/bin/sh\necho made > here.txt\necho \"args [$*]\"\necho \"account [$BELLBOARD_TEST]\"\nstty size\necho ready\nread word\necho \"got-$word\"\nread word\n"
+            "#!/bin/sh\necho made > here.txt\necho \"args [$*]\"\necho \"account [$BELLBOARD_TEST]\"\necho \"left [$COLORTERM]\"\nstty size\necho ready\nread word\necho \"got-$word\"\nread word\n"
         };
         std::fs::write(&program, script).unwrap();
         #[cfg(unix)]
@@ -483,7 +489,7 @@ mod tests {
         let last = send.clone();
         let mut listener = crate::signals::Listener::default();
         let file = dir.join("my & file.json");
-        let start = Start { program: &program, shell: false, files: &[("--settings", &file)], args, variable: Some(("BELLBOARD_TEST", Some(dir))), folder: &folder, cols: 90, rows: 25 };
+        let start = Start { program: &program, shell: false, files: &[("--settings", &file)], args, variable: Some(("BELLBOARD_TEST", Some(dir))), without: if cfg!(windows) { &["OS"] } else { &["COLORTERM"] }, folder: &folder, cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![bin]), Box::new(move |b, answer| {
             drop(send.send(Some(b.to_vec())));
             answer(listener.hear(b, 1));
@@ -501,6 +507,7 @@ mod tests {
         let whole = seen.1.replace(['\r', '\n', '"'], "");
         assert!(whole.contains(&format!("args [--settings {} --resume a-1]", dir.path().join("my & file.json").display())), "{}", seen.1);
         assert!(whole.contains(&format!("account [{}]", dir.path().display())), "{}", seen.1);
+        assert!(whole.contains("left []"), "what would sign in to another account is taken away: {}", seen.1);
         assert!(cfg!(windows) || seen.1.contains("25 90"), "{}", seen.1);
         assert!(folder.join("here.txt").exists(), "it runs in the chosen folder");
         assert!(crate::procs::running(&[pty.pid]).contains_key(&pty.pid));
@@ -536,7 +543,7 @@ mod tests {
                 let _ = send.send(says);
             }
         });
-        let start = Start { program: &program, shell: false, files: &[], args: &[], variable: Some(("BELLBOARD_TEST", None)), folder: dir.path(), cols: 90, rows: 25 };
+        let start = Start { program: &program, shell: false, files: &[], args: &[], variable: Some(("BELLBOARD_TEST", None)), without: &[], folder: dir.path(), cols: 90, rows: 25 };
         let pty = Pty::open(&start, &Programs::from_dirs(vec![]), on_output, Box::new(|| {})).unwrap();
         let says = said.recv_timeout(Duration::from_secs(30)).expect("the report arrives");
         pty.close();
@@ -557,7 +564,7 @@ mod tests {
         std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
         let (send, receive) = channel();
         let last = send.clone();
-        let start = Start { program: &program, shell, files: &[], args: &[], variable: None, folder: dir, cols: 90, rows: 25 };
+        let start = Start { program: &program, shell, files: &[], args: &[], variable: None, without: &[], folder: dir, cols: 90, rows: 25 };
         let on_output = Box::new(move |b: &[u8], _: &dyn Fn(Vec<u8>)| drop(send.send(Some(b.to_vec()))));
         let pty = Pty::open(&start, &Programs::from_dirs(vec![]), on_output, Box::new(move || drop(last.send(None)))).unwrap();
         let mut seen = Seen(receive, String::new());
@@ -610,7 +617,7 @@ mod tests {
         std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
         let (send, receive) = channel();
         let last = send.clone();
-        let start = Start { program: &program, shell: true, files: &[], args: &["-il".into()], variable: None, folder: &folder, cols: 90, rows: 25 };
+        let start = Start { program: &program, shell: true, files: &[], args: &["-il".into()], variable: None, without: &[], folder: &folder, cols: 90, rows: 25 };
         let on_output = Box::new(move |b: &[u8], _: &dyn Fn(Vec<u8>)| drop(send.send(Some(b.to_vec()))));
         let pty = Pty::open(&start, &Programs::from_dirs(vec!["/nowhere".into()]), on_output, Box::new(move || drop(last.send(None)))).unwrap();
         let mut seen = Seen(receive, String::new());
@@ -631,7 +638,7 @@ mod tests {
         let script = "#!/bin/sh\nstty -icanon -echo\ntrap 'echo yes > stopped' INT\nprintf ask\ndd bs=1 count=2 of=answer 2>/dev/null\nyes | head -c 300000\necho yes > written\nprintf 'the end'\nread word\n";
         std::fs::write(&program, script).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&program).status().unwrap();
-        let start = Start { program: &program, shell: true, files: &[], args: &[], variable: None, folder: &folder, cols: 90, rows: 25 };
+        let start = Start { program: &program, shell: true, files: &[], args: &[], variable: None, without: &[], folder: &folder, cols: 90, rows: 25 };
         let (send, receive) = channel();
         let last = send.clone();
         let (go, held) = channel::<()>();
@@ -678,7 +685,7 @@ mod tests {
             // SAFETY: a plain call, and nothing in this program waits for one of them.
             unsafe { libc::signal(signal, libc::SIG_IGN) };
         }
-        let start = Start { program: Path::new("/bin/sleep"), shell: true, files: &[], args: &["60".into()], variable: None, folder: Path::new("/"), cols: 90, rows: 25 };
+        let start = Start { program: Path::new("/bin/sleep"), shell: true, files: &[], args: &["60".into()], variable: None, without: &[], folder: Path::new("/"), cols: 90, rows: 25 };
         type Way = (&'static str, fn(&Pty));
         // Ctrl+C in the terminal, and the word that it is closed.
         let ways: [Way; 2] = [
@@ -702,7 +709,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_shell_gets_the_environment_of_a_new_terminal() {
-        let start = Start { program: Path::new("/bin/zsh"), shell: true, files: &[], args: &["-il".into()], variable: None, folder: Path::new("/"), cols: 90, rows: 25 };
+        let start = Start { program: Path::new("/bin/zsh"), shell: true, files: &[], args: &["-il".into()], variable: None, without: &[], folder: Path::new("/"), cols: 90, rows: 25 };
         let command = system::command(&start, &Programs::from_dirs(vec!["/nowhere".into()]), "/bin/zsh".into());
         let changes = |name: &str| command.get_envs().find(|(changed, _)| *changed == name).map(|(_, value)| value.and_then(|value| value.to_str()));
         assert_eq!((changes("TERM"), changes("COLORTERM")), (Some(Some("xterm-256color")), Some(Some("truecolor"))));

@@ -45,14 +45,18 @@ struct Way {
     variable: &'static str,
     /// The usual folder; another account has "-" and its name behind it.
     folder: &'static str,
+    /// What signs in to the tool before its folder is asked. In the environment of the user it can be a key for another program.
+    before: &'static [&'static str],
     /// What the tool itself puts there. Other programs have folders with such names too. Never the file of a sign-in:
     /// that one is not looked for either.
     signs: &'static [&'static str],
 }
 
+const CLAUDE_BEFORE: &[&str] =
+    &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 const WAYS: &[Way] = &[
-    Way { tool: CLAUDE, variable: "CLAUDE_CONFIG_DIR", folder: ".claude", signs: &[".claude.json"] },
-    Way { tool: CODEX, variable: "CODEX_HOME", folder: ".codex", signs: &["sessions"] },
+    Way { tool: CLAUDE, variable: "CLAUDE_CONFIG_DIR", folder: ".claude", before: CLAUDE_BEFORE, signs: &[".claude.json"] },
+    Way { tool: CODEX, variable: "CODEX_HOME", folder: ".codex", before: &["CODEX_ACCESS_TOKEN"], signs: &["sessions"] },
 ];
 
 fn way(tool: &str) -> Option<&'static Way> {
@@ -87,6 +91,12 @@ impl Account {
         way(self.tool).map(|w| (w.variable, (self.told || !self.name.is_empty()).then_some(self.folder.as_path())))
     }
 
+    /// The variables that must not be there, or the tool would work with what they say and not with this account. The usual
+    /// one is what the user gets in their own terminal, so it keeps them.
+    pub fn without(&self) -> &'static [&'static str] {
+        way(self.tool).filter(|_| !self.name.is_empty()).map_or(&[], |way| way.before)
+    }
+
     /// One of those that the user opens with `cswap run`. Before it opens one, cswap sees to it that the sign-in in there
     /// is the newest one. One that is not open can have an old copy, and who uses that can cost the user the sign-in. So
     /// this app opens none of them, and asks one only while the user has it open.
@@ -108,6 +118,9 @@ impl Account {
 
     /// The same for a program that is started without a shell in between.
     pub fn tell(&self, command: &mut Command) {
+        for name in self.without() {
+            command.env_remove(name);
+        }
         match self.variable() {
             Some((name, Some(folder))) => command.env(name, folder),
             Some((name, None)) => command.env_remove(name),
@@ -582,6 +595,25 @@ mod tests {
         assert_eq!(all[0].variable(), Some(("CLAUDE_CONFIG_DIR", None)), "a start-up file of the shell must not lead to another account");
         assert_eq!(all[1].variable(), Some(("CLAUDE_CONFIG_DIR", Some(dir.path().join(".claude-work").as_path()))));
         assert_eq!(all[3].variable(), Some(("CODEX_HOME", Some(dir.path().join(".codex-lab").as_path()))));
+    }
+
+    /// Seen with Claude Code 2.1.358 and Codex 0.177.3: with one of these the tool asks nobody who is signed in to the folder.
+    #[test]
+    fn a_key_in_the_users_shell_is_not_used_in_place_of_an_account_that_was_added() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in [".claude-work/.claude.json", ".codex-lab/sessions/a"] {
+            fs::create_dir_all(dir.path().join(file)).unwrap();
+        }
+        let all = there(&dir).list();
+        for (account, names) in [(&all[1], &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK"][..]), (&all[3], &["CODEX_ACCESS_TOKEN"])] {
+            let mut command = Command::new("x");
+            account.tell(command.envs(names.iter().map(|name| (name, "a key"))));
+            for name in names {
+                assert!(account.without().contains(name) && command.get_envs().any(|(key, value)| key == *name && value.is_none()), "{name} for {}", account.id());
+            }
+        }
+        // The usual one is what the user gets in their own terminal, with a key or without.
+        assert!(all[0].without().is_empty() && all[2].without().is_empty());
     }
 
     #[test]
