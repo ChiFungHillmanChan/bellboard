@@ -1,4 +1,4 @@
-import { drawRule } from "./accounts.js";
+import { drawAccounts, drawRule } from "./accounts.js";
 import "./agents.js";
 import { drawQueue, few, goesBy, idleWords, resting, rests } from "./auto.js";
 import { awake, setBeat } from "./awake.js";
@@ -44,7 +44,7 @@ const sessions = () => state?.groups.flatMap((g) => g.sessions) ?? [];
 const toolOf = (one) => programOf(one) + accountOf(one);
 /** Beside a terminal a row has no room for a tag more, so what can only be read here says so in the name of its tool. */
 const programOf = (one) => (isInApp(one) ? t("inApp") : toolName(one.tool));
-const accountOf = ({ tool, account = "" }, usual = "accounts.usual") => (account || (account === "" && accountsOf(tool).length > 1) ? ` · ${account || t(usual)}` : "");
+const accountOf = ({ tool, account = "" }, usual = "accounts.usual") => (account || (account === "" && accountsOf(tool).length > 1) ? ` · ${calledAs(tool, account) || t(usual)}` : "");
 /** Where there is little room beside the name of an account. */
 const shortTool = (id) => toolName(id).replace("Claude Code", "Claude");
 /** The same in a tag of two parts, for a row: beside a terminal there is little room. With an account both have a shorter
@@ -242,7 +242,7 @@ async function bringHere({ key }, account = null, first = null) {
   // Whoever clicks once more wants to see that one, and no second one.
   const isHere = () => (account === null ? broughtTo(key) || s.terminal : broughtTo(key)?.account === account);
   if (isHere()) return openSide(s);
-  const other = account !== null && { title: t("confirm.accountH", nameOf(s), account || t("accounts.usual")), text: t(s.past ? "confirm.accountPast" : "confirm.account"), yes: t("goOn"), calm: true };
+  const other = account !== null && { title: t("confirm.accountH", nameOf(s), accountName({ tool: s.tool, name: account })), text: t(s.past ? "confirm.accountPast" : "confirm.account"), yes: t("goOn"), calm: true };
   // A background session has no window of its own, and one from before has ended already.
   const words = first === null ? [t("confirm.hereH", nameOf(s)), t("confirm.here"), t("continueHere")] : [t("confirm.sendH", nameOf(s)), t("confirm.send"), t("confirm.sendYes")];
   const here = !s.job && !s.past && { title: words[0], text: words[1], yes: words[2] };
@@ -1000,6 +1000,7 @@ function render() {
   renderNew();
   if (state) drawEditor({ state, tools: state.tools, t, accountsOf: toOpen, accountWords, chosenName, foldersBefore, inFull, scheduleReason, scheduleFailed, keepSchedule });
   if (state) drawRule(forAccounts());
+  if (state) drawAccounts(forAccounts());
   renderSettings();
   renderUse();
   fitNew();
@@ -1063,7 +1064,9 @@ function onState(next) {
 const accountsOf = (tool) => (state?.accounts ?? []).filter((a) => a.tool === tool);
 /** Those that an agent can be opened with here: see `watched` in core/src/types.rs. */
 const toOpen = (tool) => accountsOf(tool).filter((a) => !a.watched);
-const accountName = (a) => a.name || t("accounts.usual");
+/** What the user calls it, or else its name, which is empty for the usual one. */
+const calledAs = (tool, name) => accountsOf(tool).find((a) => a.name === name)?.label || name;
+const accountName = ({ tool, name }) => calledAs(tool, name) || t("accounts.usual");
 /** The one that new agents of this tool use. */
 const chosenName = (tool) => accountsOf(tool).find((a) => a.chosen)?.name ?? "";
 
@@ -1080,7 +1083,7 @@ function renderUsage() {
   const known = all.filter((a) => a.limits.length).map((a) => ({ ...a, most: Math.max(...a.limits.map((l) => l.percent)) }));
   const used = known.filter((a) => show === "all" || (show !== "off" && levelOf(a.most) !== "fine")).sort((a, b) => b.most - a.most);
   // There is little room here, so the usual one has no name.
-  const name = (a) => [shortTool(a.tool), a.name].filter(Boolean).join(" · ");
+  const name = (a) => [shortTool(a.tool), calledAs(a.tool, a.name)].filter(Boolean).join(" · ");
   $("usage").hidden = !all.length;
   // A number that nobody has read for a while does not look like one of now.
   const old = (a) => Date.now() - a.at > READ_LATELY;
@@ -1123,28 +1126,30 @@ sizes.observe(bar);
 
 let cardOf = null; // the agent whose card is in the panel
 
-/** Draws the card of the agent in the panel if its account is full, and answers all that decides what its buttons do. */
+/** Draws the card of the agent in the panel if its account is full or nearly so, and answers all that decides what its
+ *  buttons do. */
 function renderFull(s) {
   const full = s && !side.isCovered() && !side.current.starting ? side.fullOf(s, state.accounts) : null;
   cardOf = full ? s.key : null;
   $("side-full").hidden = !full;
   $("say").classList.toggle("covered", Boolean(full));
   if (!full) return "";
-  const { until, next } = full;
+  const { near, next } = full;
   const other = next !== null; // an empty name is that of the usual one
-  put($("side-full-text"), t("accounts.full", s.account, untilOf(until * 1000, t)));
+  const own = calledAs(s.tool, s.account ?? "");
+  put($("side-full-text"), full.full ? t("accounts.full", own, untilOf(full.until * 1000, t)) : t("accounts.near", own, Math.round(near.percent), untilOf(near.until * 1000, t)));
   // Claude Code itself waits only for a reset that is less than a day away, and not in the background.
-  const left = until * 1000 - Date.now();
-  put($("side-full-note"), other && s.tool === "claude" && !s.job && left > 0 && left < 86_400_000 ? t("accounts.alone") : "");
+  const left = full.until * 1000 - Date.now();
+  put($("side-full-note"), full.full && other && s.tool === "claude" && !s.job && left > 0 && left < 86_400_000 ? t("accounts.alone") : "");
   const words = $("side-full-text").parentElement;
   const all = words.textContent.trim();
   if (words.title !== all) words.title = all;
-  const wait = t(other ? "accounts.wait" : "accounts.seen");
+  const wait = t(!full.full ? "accounts.notNow" : other ? "accounts.wait" : "accounts.seen");
   put($("side-full-wait"), wait);
-  $("side-full-wait").setAttribute("aria-label", t("accounts.about", wait, nameOf(s), accountName({ name: s.account })));
+  $("side-full-wait").setAttribute("aria-label", t("accounts.about", wait, nameOf(s), accountName({ tool: s.tool, name: s.account ?? "" })));
   $("side-full-go").hidden = !other;
-  putCut($("side-full-go"), other ? t(canChange(s) ? "accounts.goOn" : "accounts.startWith", next) : "");
-  return JSON.stringify([s.key, next, canChange(s)]);
+  putCut($("side-full-go"), other ? t(canChange(s) ? "accounts.goOn" : "accounts.startWith", calledAs(s.tool, next)) : "");
+  return JSON.stringify([s.key, next, canChange(s), full.full]);
 }
 
 /** The button of the card that had the keys is gone. They go to what the user can do next, and not to the terminal: there
@@ -1160,7 +1165,7 @@ function renderSideAccount(s) {
   // The one that it has is there in any case, also where that is listed under another name or not opened from here.
   const own = s?.account ?? "";
   const list = accountsOf("claude").filter((a) => !a.watched || a.name === own);
-  if (own && !list.some((a) => a.name === own)) list.push({ id: `claude@${own}`, name: own });
+  if (own && !list.some((a) => a.name === own)) list.push({ id: `claude@${own}`, tool: "claude", name: own });
   const select = $("side-account");
   select.hidden = list.length < 2 || !canChange(s) || side.current.starting !== null;
   if (select.hidden || document.activeElement === select) return;
@@ -1192,7 +1197,16 @@ const chooseAccount = (tool, name) => change(async () => {
   await invoke("choose_account", { tool, name });
   return { accounts: state.accounts.map((a) => (a.tool === tool ? { ...a, chosen: a.name === name } : a)) };
 });
-const addAccount = () => openNew({ account: ANOTHER });
+const accountReason = (code) => wordsFor(code, "launchError", "error") ?? t("error.failed");
+function accountFailed(account, code) {
+  trouble = { key: "settings", text: t("named", `${toolName(account.tool)} · ${accountName(account)}`, accountReason(code)) };
+  render();
+}
+async function forgetAccount(account, folder) {
+  const { tool, name } = account;
+  if (!(await confirmed({ title: t("accounts.forgetH", `${toolName(tool)} · ${accountName(account)}`), text: t("accounts.forgetText", folder), yes: t("accounts.forgetYes") }))) return;
+  await invoke("forget_account", { tool, name }).catch((code) => accountFailed(account, code));
+}
 
 let looking = false; // the tools are being asked, because the user wants to know it now
 async function lookAgain() {
@@ -1212,12 +1226,12 @@ function ruleFailed(folder, code) {
   render();
 }
 async function removeRule({ tool, folder, name }) {
-  if (!(await confirmed({ title: t("accounts.removeH", shortPath(folder, state.home)), text: t("accounts.removeText", `${toolName(tool)} · ${accountName({ name })}`), yes: t("remove") }))) return;
+  if (!(await confirmed({ title: t("accounts.removeH", shortPath(folder, state.home)), text: t("accounts.removeText", `${toolName(tool)} · ${accountName({ tool, name })}`), yes: t("remove") }))) return;
   await invoke("rule_remove", { tool, folder }).catch((code) => ruleFailed(folder, code));
 }
 
 /** What the section of the accounts and its dialog are drawn from. */
-const forAccounts = () => ({ state, t, span, toolName, accountName, foldersBefore, chooseAccount, addAccount, looking, lookAgain, keepRule, removeRule, ruleReason, ruleFailed, isMeant: () => meant });
+const forAccounts = () => ({ state, t, span, toolName, accountName, foldersBefore, chooseAccount, invoke, accountReason, signIn, accountFailed, forgetAccount, looking, lookAgain, keepRule, removeRule, ruleReason, ruleFailed, isMeant: () => meant });
 
 /** The app tells of the new list with the board, which comes right after the answer. */
 const addOwn = (own) => invoke("own_add", { own });
@@ -1230,6 +1244,18 @@ async function removeOwn(id) {
   const name = toolName(id);
   if (await confirmed({ title: t("own.removeH", name), text: t("own.removeText", id), yes: t("remove") })) await invoke("own_remove", { program: id }).catch((code) => ownFailed(name, code));
 }
+let signing = null; // the last sign-in that was opened: { id, tool, account }, and `ended` once its terminal has
+/** Back to the accounts, where it stands who has signed in, and whether that is an account which is there already. Only from
+ *  the terminal of the sign-in: who is somewhere else by then stays there. One that has failed says why, and that stays too. */
+function afterSignIn() {
+  if (!signing?.ended) return;
+  const { id, tool, account, ended } = signing;
+  const now = accountsOf(tool).find((a) => a.name === (account ?? ""));
+  if (side.current.terminal !== id) signing = null;
+  if (!signing || now?.signedIn !== true || !(now.at > ended)) return;
+  signing = null;
+  showSettings("accounts");
+}
 /** The tool's own way to sign in, in a terminal here that is the user's own: nothing is typed there but by them. */
 async function signIn(tool, account = chosenName(tool)) {
   const about = { tool: SHELL, account: null, folder: state.home, name: state.tools.find(({ id }) => id === tool)?.login };
@@ -1241,6 +1267,7 @@ async function signIn(tool, account = chosenName(tool)) {
   const waiting = () => side.current.starting === about;
   try {
     const id = await openHere({ signIn: { tool, account: can(tool, "accounts") ? account : null } }, about);
+    signing = { id, tool, account };
     if (waiting()) side.open(null, id);
   } catch (code) {
     if (waiting()) side.goBack();
@@ -1344,7 +1371,7 @@ function renderNew() {
   $("account-row").hidden = !can(chosen, "accounts") || !accounts.length;
   drawOptions($("account"), [...accounts.map((a) => [a.name, accountWords(a)]), [ANOTHER, t("accounts.add")]], account);
   $("account-name").hidden = account !== ANOTHER;
-  put($("account-hint"), account === ANOTHER ? t("accounts.addHint", `~/.${chosen}-${$("account-name").value.trim() || "work"}`) : "");
+  put($("account-hint"), account === ANOTHER ? t("accounts.addHint", `~/${state.tools.find(({ id }) => id === chosen)?.home}-${$("account-name").value.trim() || "work"}`, can(chosen, "shares")) : "");
   $("first-row").hidden = !hasFirst();
   $("outside-check").hidden = chosen === SHELL;
   put($("launch-hint"), t(chosen === SHELL ? "shellHint" : "launchHint"));
@@ -1375,7 +1402,6 @@ const atNothing = () => document.activeElement === document.body && hadKeys.offs
 /** `what`: what it is filled in with, any of { tool, folder, account }. The user can still change all of it. */
 function openNew(what = {}) {
   if (!state || $("new").open) return;
-  const another = what.account === ANOTHER;
   hadKeys = document.activeElement; // what went before this has nothing to do with the new agent
   put($("new-error"), "");
   held = null;
@@ -1385,8 +1411,7 @@ function openNew(what = {}) {
   if (!usable(chosen)) chosen = [localStorage.getItem("tool"), ...state.tools.map((tool) => tool.id)].find(usable) ?? null;
   if (what.folder) $("folder").value = shortPath(what.folder, state.home);
   $("folder").value ||= shortPath(recent[0] ?? state.groups[0]?.root ?? "", state.home);
-  if (another && !can(chosen, "accounts")) chosen = state.tools.find((tool) => tool.accounts && tool.installed)?.id ?? chosen;
-  byHand = another || (what.account !== undefined && chosen === what.tool); // or `renderNew` decides
+  byHand = what.account !== undefined && chosen === what.tool; // or `renderNew` decides
   if (byHand) account = what.account;
   $("account-name").value = "";
   phone = state.settings.phoneNew; // each time a new choice: it sends the conversation to the maker's servers
@@ -1395,7 +1420,7 @@ function openNew(what = {}) {
   $("new-what").scrollTop = 0; // not where it was left the last time
   // No further than it must: the browser would bring the field into the middle, and the chosen tool out of sight.
   // A first message that is left from the last time goes with this agent, so the user sees it before anything else.
-  const field = $(another ? "account-name" : hasFirst() && $("first").value.trim() ? "first" : "folder");
+  const field = $(hasFirst() && $("first").value.trim() ? "first" : "folder");
   field.focus({ preventScroll: true });
   field.scrollIntoView({ block: "nearest" });
 }
@@ -1469,7 +1494,7 @@ async function start(line = null) {
     const folder = inFull(typed);
     if (name !== null && !picked) name = await accountIn(tool, typed, state.rules, chosenName);
     if (name === ANOTHER) {
-      name = await invoke("add_account", { tool, name: $("account-name").value });
+      name = await invoke("add_account", { tool, name: $("account-name").value, share: can(tool, "shares") });
       // From now on it is there, also if the rest fails: the tool asks the user to sign in to it.
       if (mine === openings && chosen === tool && account === ANOTHER) account = name;
     }
@@ -1631,7 +1656,7 @@ addEventListener("contextmenu", (event) => { if (!event.target.closest?.("input,
 const renderAwake = () => { if (awake()) render(); };
 
 // Listen first, then ask for what was sent before this page was ready.
-await listen("state", ({ payload }) => { onState(payload); renderAwake(); });
+await listen("state", ({ payload }) => { onState(payload); renderAwake(); afterSignIn(); });
 await listen("beat", ({ payload }) => {
   const slept = !awake();
   setBeat(beat = payload);
@@ -1663,6 +1688,7 @@ await listen("first-unsent", ({ payload: { key, id, why, text } }) => {
 });
 await listen("terminal-ended", ({ payload }) => {
   ended(payload);
+  if (signing?.id === payload) signing.ended = Date.now();
   readShown(); // the schedule that has opened it can run again
   if (terminals.get(payload)?.closing) return closeTab(payload);
   side.forgetOld();

@@ -262,6 +262,7 @@ pub struct Counts {
 
 /// A tool as the window shows it, and what this app can do with it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToolInfo {
     pub id: &'static str,
     pub name: &'static str,
@@ -276,6 +277,8 @@ pub struct ToolInfo {
     pub remote: Option<&'static str>,
     /// It can have several accounts side by side.
     pub accounts: bool,
+    /// What the folder of its usual account is called then. That of another one has its name after that, and a hyphen between.
+    pub home: Option<&'static str>,
     /// The command with which the user signs in to it, in a terminal of this app: their own words to their own program.
     pub login: Option<String>,
     /// What they type in it then, where it does not ask by itself.

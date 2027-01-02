@@ -78,6 +78,11 @@ pub fn variables() -> impl Iterator<Item = (&'static str, &'static str)> {
     WAYS.iter().map(|way| (way.tool, way.variable))
 }
 
+/// What the folder of its usual account is called, where a tool can have more than one.
+pub fn folder_of(tool: &str) -> Option<&'static str> {
+    way(tool).map(|way| way.folder)
+}
+
 /// Whether this tool can have more than one account.
 pub fn can_have_several(tool: &str) -> bool {
     way(tool).is_some()

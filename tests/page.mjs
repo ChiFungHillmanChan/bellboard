@@ -113,10 +113,12 @@ const names = ${JSON.stringify(Object.fromEntries(table))};
 /** A tool is found when it has a path here. */
 let paths = { claude: "/h/bin/claude", codex: "/h/bin/codex" };
 let own = []; // those that the user has added, as the app knows them
-const logins = { claude: "claude auth login", codex: "codex login", antigravity: "agy login", muse: "muse" };
+const logins = { claude: "claude auth login", codex: "codex login", antigravity: "agy login", muse: "muse", kimi: "kimi", openclaw: "openclaw onboard", opencode: "opencode auth login", copilot: "copilot login" };
 const remotes = { claude: "/remote-control", antigravity: "/remote-control", copilot: "/remote on" };
-const what = { full: ["claude", "codex", "antigravity"], phone: ["claude", "antigravity"], accounts: ["claude", "codex"] };
-const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, login: logins[id] ?? null, remote: remotes[id] ?? null, own: false, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
+const what = { full: ["claude", "codex", "antigravity"], phone: ["claude", "antigravity"], accounts: ["claude", "codex", "kimi", "openclaw"], shares: ["claude", "codex", "kimi"] };
+const homes = { claude: ".claude", codex: ".codex", kimi: ".kimi-code", openclaw: ".openclaw" };
+const changes = { opencode: "opencode auth switch <provider> <name>", copilot: "/user switch" };
+const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, login: logins[id] ?? null, loginInside: id === "kimi" ? "/login" : null, changes: changes[id] ?? null, home: homes[id] ?? null, remote: remotes[id] ?? null, own: false, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
 replies.set_settings = async ({ patch }) => (settings = { ...settings, ...patch });
 replies.get_version = async () => "1.2.3";
 replies.schedules = async () => [];
@@ -1049,7 +1051,7 @@ try {
     // Only cswap renews the sign-in of its account: two programs that do so can sign each other out.
     await run(`madeAccounts.forEach((a) => { if (a.tool === "claude" && a.name) a.signedIn = false; }); push({ id: "A", account: "cswap-1" })`);
     await shows(() => run(`return [...$$("#settings-body .rows")[0].children].map((n) => [n.querySelector("b").textContent, ...[...n.querySelectorAll("button")].filter((b) => b.checkVisibility()).map((b) => b.textContent)])`),
-      [["usual account"], ["work", "Sign in"], ["cswap-1"]]);
+      [["usual account"], ["work", "Sign in", "Manage…"], ["cswap-1", "Move to Bellboard…"]]);
     const offered = (what) => run(`return [...$$(what)[0].options].map((o) => o.value)`.replace("what", JSON.stringify(what)));
     await run(`$$("#rule-add")[0].scrollIntoView({ block: "nearest" })`);
     await click("#rule-add");
@@ -3789,8 +3791,6 @@ try {
     await click(".account:nth-child(1) .use");
     assert.deepEqual((await seen()).map((a) => a[3]), [false, true, true], "it did not work, so nothing has changed");
     assert.match(await run(`return $$("#notice")[0].textContent`), /was not found/);
-    await click("#account-add");
-    assert.deepEqual(await run(`await wait(50); return [$$("#new")[0].open, $$("#account")[0].value, document.activeElement.id]`), [true, "+", "account-name"]);
   });
 
   await scene("a new agent with a new account", async () => {
@@ -3801,8 +3801,149 @@ try {
     assert.deepEqual(await called("open_here"), [], "nothing is opened with the wrong account");
     await run(`replies.add_account = async () => "lab"; $$("#account-name")[0].value = "lab"; await start()`);
     assert.equal((await called("open_here"))[0].what.new.account, "lab");
+    assert.deepEqual((await called("add_account")).at(-1), { tool: "claude", name: "lab", share: true });
     await run(`$$("[data-new]")[0].click(); await wait(50); $$("#tools input")[1].click(); await wait(20); await start()`);
     assert.equal((await called("open_here"))[1].what.new.account, "", "each tool has its own");
+  });
+
+  const openAccounts = `on["settings-asked"]({ payload: "accounts" }); await till(() => $$("#account-add")[0]?.checkVisibility())`;
+  /** The buttons of this account in Settings. */
+  const ofAccount = (name, words) => run(`const one = $$(".account").find((n) => n.querySelector("b").textContent === ${JSON.stringify(name)}); const button = [...one.querySelectorAll("button")].find((n) => n.textContent === ${JSON.stringify(words)} && n.checkVisibility()); button.scrollIntoView({ block: "nearest" }); button.focus(); button.click()`);
+
+  await scene("another account is added in a dialog of its own, with the setup of the usual one, and then its tool opens its own sign-in", async () => {
+    await run(`paths = { ...paths, kimi: "/h/bin/kimi", openclaw: "/h/bin/openclaw" }; ${accounts} push(); ${openAccounts}`);
+    await click("#account-add");
+    const seen = () => run(`return [$$("#another")[0].open, $$("#another-tools .tool").map((n) => n.textContent), $$("#another-tools .chosen")[0]?.textContent, document.activeElement.id, $$("#another-same")[0].checked, $$("#another-folder")[0].textContent.match(/~\\S*[a-z]/)?.[0], $$("#another-share")[0].checkVisibility()]`);
+    await shows(seen, [true, ["Claude Code", "Codex", "Kimi Code", "OpenClaw"], "Claude Code", "another-name", true, "~/.claude-work", true]);
+    const type = (name) => run(`const f = $$("#another-name")[0]; f.value = ${JSON.stringify(name)}; f.dispatchEvent(new Event("input", { bubbles: true }))`);
+    await type("home");
+    await shows(async () => (await seen())[5], "~/.claude-home");
+    // What each tool shares, and what the user types in one that does not ask by itself.
+    const pick = (i) => run(`$$("#another-tools input")[${i}].click()`);
+    const words = async (i) => { await pick(i); return run(`await framed(); return [$$("#another-same-hint")[0].checkVisibility() ? $$("#another-same-hint")[0].textContent.split(/[,.]/)[0] : null, $$("#another-next")[0].textContent.split(".")[0], $$("#another-folder")[0].textContent.match(/~\\S*[a-z]/)[0]]`); };
+    assert.deepEqual(await words(2), ["Skills and instructions are those of the usual account", "Kimi Code opens next: type /login in it to sign in", "~/.kimi-code-home"]);
+    assert.deepEqual(await words(3), [null, "OpenClaw opens its own sign-in next", "~/.openclaw-home"], "one that shares nothing promises nothing");
+    assert.deepEqual(await words(0), ["Settings", "Claude Code opens its own sign-in next", "~/.claude-home"]);
+    // Refused: the dialog stays with what was typed.
+    await run(`replies.add_account = () => Promise.reject("accountThere"); calls.length = 0`);
+    await click("#another-save");
+    await shows(() => run(`return [$$("#another-error")[0].textContent, document.activeElement.id, $$("#another-name")[0].value]`), ["There is an account or a folder with this name already. Use another name.", "another-name", "home"]);
+    assert.deepEqual(await called("open_here"), [], "and no sign-in is opened with another account");
+    await type("home2");
+    await shows(() => run(`return $$("#another-error")[0].textContent`), "");
+    await run(`replies.add_account = async ({ name }) => name; $$("#another-same")[0].click(); calls.length = 0`);
+    await pressEnter();
+    await shows(async () => [await called("add_account"), (await called("open_here")).map(({ what }) => what)], [[{ tool: "claude", name: "home2", share: false }], [{ signIn: { tool: "claude", account: "home2" } }]]);
+    await shows(() => run(`return [$$("#another")[0].open, $$("#settings")[0].hidden]`), [false, true], "the terminal of the sign-in is in front");
+    // Nothing of it is left the next time.
+    await run(openAccounts);
+    await click("#account-add");
+    await shows(async () => [(await seen()).slice(4, 6), await run(`return $$("#another-name")[0].value`)], [[true, "~/.claude-work"], ""]);
+  });
+
+  await scene("once the user has signed in, the page is back at the accounts, and never while they look at something else", async () => {
+    const signs = `replies.add_account = async ({ name }) => name; replies.open_here = async () => 7; ${accounts} madeAccounts[1].signedIn = false; push({ id: "A" }); ${openAccounts}`;
+    await run(signs);
+    const at = () => run(`return [$$("#settings")[0].hidden ? "terminal" : "settings", $$("#settings-nav [aria-current=true]")[0]?.dataset.key ?? ""]`);
+    await ofAccount("work", "Sign in");
+    await shows(async () => (await at())[0], "terminal");
+    await shows(() => run(`return $$(".term").some((n) => n.checkVisibility())`), true);
+    // It has failed: what the tool says of that stays in sight.
+    await run(`on["terminal-ended"]({ payload: 7 }); madeAccounts[1].at = Date.now() + 50; push({ id: "A" }); await framed()`);
+    assert.equal((await at())[0], "terminal");
+    await run(`madeAccounts[1].signedIn = true; madeAccounts[1].at = Date.now() + 100; push({ id: "A" })`);
+    await shows(at, ["settings", "accounts"]);
+    // The same again, and the user has gone to an agent.
+    await run(`$$("#settings-done")[0].click(); replies.open_here = async () => 8; madeAccounts[1].signedIn = false; push({ id: "A" }); ${openAccounts}`);
+    await ofAccount("work", "Sign in");
+    await shows(async () => (await at())[0], "terminal");
+    await run(`await till(() => $$(".term").some((n) => n.checkVisibility())); $$(".row .name")[0].click(); await till(() => $$("#side-name")[0].textContent === "A");
+      on["terminal-ended"]({ payload: 8 }); madeAccounts[1].signedIn = true; madeAccounts[1].at = Date.now() + 200; push({ id: "A" }); await framed(); await framed()`);
+    assert.equal((await at())[0], "terminal");
+    assert.equal(await run(`return $$("#side-name")[0].textContent`), "A");
+  });
+
+  await scene("an account has a name to show, and can be taken off the list, which leaves its folder", async () => {
+    await run(`${accounts} madeAccounts[1].shares = true; madeAccounts.splice(2, 0, { ...madeAccounts[1], id: "claude@lab", name: "lab", email: "", shares: false }); push({ id: "A", account: "work", key: "claude@work:A" }); ${openAccounts}`);
+    assert.deepEqual(await run(`return $$(".account").map((n) => [n.querySelector("b").textContent, ...[...n.querySelectorAll("button")].filter((b) => b.checkVisibility()).map((b) => b.textContent)])`),
+      [["usual account"], ["work", "Manage…"], ["lab", "Manage…"], ["usual account"]], "the usual one is the tool's own");
+    await ofAccount("work", "Manage…");
+    await shows(() => run(`return [$$("#manage")[0].open, $$("#manage-h")[0].textContent, $$("#manage-label")[0].value, $$("#manage-label")[0].placeholder, $$("#manage-folder")[0].textContent, $$("#manage-share")[0].checkVisibility(), $$("#manage-shares")[0].textContent, document.activeElement.id]`),
+      [true, "Claude Code · work", "", "work", "Its folder is ~/.claude-work.", false, "It has the setup of the usual account.", "manage-label"]);
+    // Another name to show: it is that everywhere, and the account is the same one.
+    await run(`replies.rename_account = async ({ name, label }) => { madeAccounts.find((a) => a.name === name).label = label; push({ id: "A", account: "work", key: "claude@work:A" }); }; calls.length = 0; $$("#manage-label")[0].value = " <b>Shop</b> "`);
+    await pressEnter();
+    await shows(() => called("rename_account"), [{ tool: "claude", name: "work", label: "<b>Shop</b>" }]);
+    await shows(() => run(`return [$$("#manage")[0].open, $$(".account")[1].querySelector("b").textContent, $$(".row .tag")[0].title]`), [false, "<b>Shop</b>", "Claude Code · <b>Shop</b>"]);
+    await ofAccount("<b>Shop</b>", "Manage…");
+    await shows(() => run(`return [$$("#manage-h")[0].textContent, $$("#manage-label")[0].value, $$("#manage b").length]`), ["Claude Code · <b>Shop</b>", "<b>Shop</b>", 0]);
+    await run(`calls.length = 0`);
+    await click("#manage-save");
+    await shows(() => run(`return $$("#manage")[0].open`), false);
+    assert.deepEqual(await called("rename_account"), [], "nothing was changed");
+    // Not while something runs with it.
+    await run(`replies.forget_account = () => Promise.reject("accountBusy")`);
+    await ofAccount("<b>Shop</b>", "Manage…");
+    await click("#manage-forget");
+    const [text] = await question("Take Claude Code · <b>Shop</b> off the list?");
+    assert.match(text, /~\/\.claude-work stays/);
+    await decide(true);
+    await shows(() => run(`return $$("#notice")[0].textContent`), "Claude Code · <b>Shop</b>: An agent or a terminal is using this account. End it first.");
+    await run(`replies.forget_account = async ({ name }) => { madeAccounts = madeAccounts.filter((a) => a.name !== name); push(); }; calls.length = 0`);
+    await ofAccount("<b>Shop</b>", "Manage…");
+    await click("#manage-forget");
+    await question("Take Claude Code · <b>Shop</b> off the list?");
+    await decide(false);
+    assert.deepEqual(await called("forget_account"), []);
+    await ofAccount("<b>Shop</b>", "Manage…");
+    await click("#manage-forget");
+    await question("Take Claude Code · <b>Shop</b> off the list?");
+    await decide(true);
+    await shows(async () => [await called("forget_account"), await run(`return $$(".account").map((n) => n.querySelector("b").textContent)`)], [[{ tool: "claude", name: "work" }], ["usual account", "lab", "usual account"]]);
+  });
+
+  await scene("an account from before can have the setup of the usual one, and says what stays its own", async () => {
+    await run(`${accounts} push(); ${openAccounts}; replies.share_account = async () => { madeAccounts[1].shares = true; push(); return ["settings.json", "skills"]; }`);
+    await ofAccount("work", "Manage…");
+    const says = () => run(`return [$$("#manage-shares")[0].textContent, $$("#manage-share")[0].checkVisibility()]`);
+    await shows(says, ["It has a setup of its own.", true]);
+    await click("#manage-share");
+    await shows(says, ["It has the setup of the usual account. These were there already and stay its own: settings.json and skills.", false]);
+    assert.deepEqual(await called("share_account"), [{ tool: "claude", name: "work" }]);
+    await shows(() => run(`return $$("#manage")[0].contains(document.activeElement) && document.activeElement !== $$("#manage")[0]`), true, "the keys are still somewhere");
+    // From here the user signs in to it anew.
+    await run(`calls.length = 0`);
+    await click("#manage-sign-in");
+    await shows(async () => (await called("open_here")).map(({ what }) => what), [{ signIn: { tool: "claude", account: "work" } }]);
+  });
+
+  await scene("an account of cswap is replaced by one of its own, which the user signs in to once", async () => {
+    await run(`${accounts} madeAccounts.splice(1, 1, { ...madeAccounts[0], id: "claude@cswap-1", name: "cswap-1", chosen: false, watched: true, email: "Jo.Smith+x@example.com", limits: [] }); replies.add_account = async ({ name }) => name; push(); ${openAccounts}`);
+    await ofAccount("cswap-1", "Move to Bellboard…");
+    await shows(() => run(`return [$$("#another")[0].open, $$("#another-name")[0].value, $$("#another-tools")[0].checkVisibility(), $$("#another-from")[0].textContent]`),
+      [true, "jo-smith-x", false, "This takes the place of “cswap-1” of cswap. Sign in once as Jo.Smith+x@example.com. Nothing is copied from cswap, and what it has stays as it is."]);
+    await click("#another-save");
+    await shows(async () => [await called("add_account"), (await called("open_here")).map(({ what }) => what)], [[{ tool: "claude", name: "jo-smith-x", share: true }], [{ signIn: { tool: "claude", account: "jo-smith-x" } }]]);
+  });
+
+  await scene("an account says when its sign-in is that of another one, and when a key takes its place", async () => {
+    await run(`${accounts} madeAccounts[1].same = ""; madeAccounts[2].byKey = true; push(); ${openAccounts}`);
+    const wrong = () => run(`return $$(".account").map((n) => [...n.querySelectorAll(".wrong")].filter((p) => p.checkVisibility()).map((p) => p.textContent))`);
+    await shows(wrong, [[], ["This is the same sign-in as usual account: what one of them uses counts for both. For another account, sign in again, in a private window of the browser."], ["It works with a key from its settings, and not with a sign-in."]]);
+    await run(`calls.length = 0`);
+    await ofAccount("work", "Sign in again");
+    await shows(async () => (await called("open_here")).map(({ what }) => what), [{ signIn: { tool: "claude", account: "work" } }]);
+  });
+
+  await scene("the other tools say how they change accounts by themselves, and which have only one", async () => {
+    await run(`paths = { ...paths, opencode: "/h/bin/opencode", cursor: "/h/bin/cursor-agent", muse: "/h/bin/muse" }; ${accounts} push(); ${openAccounts}`);
+    const seen = () => run(`return [$$("#other-accounts .pref").map((n) => [n.querySelector("b").textContent, n.querySelector(".small").textContent, n.querySelector("button").textContent]), $$("#other-accounts > .small")[0].textContent]`);
+    await shows(seen, [[["OpenCode", "Keeps several accounts by itself. To change to another one, use: opencode auth switch <provider> <name>", "Add an account…"]], "Bellboard knows of no way to keep several accounts of these apart: Cursor and Muse Code."]);
+    await run(`$$("#other-accounts button")[0].scrollIntoView({ block: "nearest" }); ${calm}`);
+    await click("#other-accounts button");
+    await shows(async () => (await called("open_here")).map(({ what }) => what), [{ signIn: { tool: "opencode", account: null } }]);
+    await run(`paths = { claude: "/h/bin/claude" }; push(); ${openAccounts}`);
+    await shows(() => run(`return $$("#other-accounts")[0].hidden`), true, "there is nothing to say");
   });
 
   await scene("a conversation goes on with another account, only after a yes", async () => {
@@ -4319,6 +4460,37 @@ try {
     await shows(async () => (await called("open_here")).map(({ what }) => what), [{ continue: { key: "claude:A", account: "work", shown: "" } }]);
     await run(`push({ id: "A", key: "claude@work:A", account: "work", terminal: 1 }, { id: "B" })`);
     await shows(fullCard, null, "it goes on with one that has room");
+  });
+
+  await scene("before an account is full, the panel offers the one with the most room, and asks once for each limit", async () => {
+    await run(`${limits} window.isNear = (i, percent, until, next) => Object.assign(madeAccounts[i], { near: { percent, until }, next, limits: [{ ...limit(300, percent), resetsAt: until }] });
+      madeAccounts[1].label = "Shop"; isNear(0, 91.6, at(0, 23, 59), "work"); window.board = () => push({ id: "A", terminal: 1 }, { id: "B", terminal: 2 }, { id: "C", tool: "codex", key: "codex:C", terminal: 3 }); [1, 2].forEach((i) => openedByApp(i)); openedByApp(3, "codex"); board(); $$(".row .name")[0].click()`);
+    const offer = ["The usual account is at 92% of its limit, which resets 23:59.", "Not now", "Go on with Shop"];
+    await shows(fullCard, offer);
+    assert.deepEqual(await run(`const box = $$("#say-text")[0], a = box.getBoundingClientRect(), b = $$("#side-full")[0].getBoundingClientRect(); return [box.disabled, a.bottom <= b.top || b.bottom <= a.top]`), [false, true], "the user can go on typing");
+    // One click, and the question that there is for it.
+    await run(calm);
+    await click("#side-full-go");
+    await question("Continue “A” with “Shop”?");
+    await decide(false);
+    await run(calm);
+    await click("#side-full-wait");
+    await shows(fullCard, null);
+    await run(`$$(".row .name")[1].click(); await till(() => $$("#side-name")[0].textContent === "B"); isNear(0, 95, at(0, 23, 59) + 20, "work"); board(); await framed()`);
+    assert.equal(await fullCard(), null, "it is the same limit: nobody is asked again for each agent");
+    // Full is something else, and that is said also to who has read the other.
+    await run(`madeAccounts[0].near = null; isFull(0, at(0, 23, 59), "work"); board()`);
+    await shows(async () => (await fullCard())?.[0], "The usual account is at its limit until 23:59.");
+    await run(`isFree(0); board(); isNear(0, 90, at(1, 9), "work"); board()`);
+    await shows(async () => (await fullCard())?.[0], "The usual account is at 90% of its limit, which resets tomorrow 09:00.", "a new limit");
+    // Nothing to offer: no other account has room.
+    await run(`madeAccounts[0].next = null; board()`);
+    await shows(fullCard, null);
+    // Codex: a new agent with the other one, and never the same conversation.
+    await run(`madeAccounts.push({ ...madeAccounts[2], id: "codex@lab", name: "lab", chosen: false }); isNear(2, 96, null, "lab"); board(); $$(".row .name")[2].click(); await till(() => $$("#side-name")[0].textContent === "C")`);
+    await shows(fullCard, ["The usual account is at 96% of its limit.", "Not now", "Start a new agent with lab"]);
+    await run(`settings.lang = "zh"; board()`);
+    await shows(fullCard, ["平時的帳戶已用了限額的 96%。", "暫時不用", "用 lab 開新 Agent"]);
   });
 
   // The same button, also where no other account has room. Then there is nothing to wait for but only something to read.
@@ -7561,6 +7733,33 @@ try {
   });
 
   // What depends on how many tools this computer has.
+  if (shots) for (const [lang, look] of [["en", "light"], ["zh", "dark"], ["zh", "light"]]) await scene(`pictures of several accounts: ${lang}, ${look}`, async () => {
+    const picture = async (moment) => {
+      await run(`await wait(250)`);
+      writeFileSync(join(shots, `${moment}-${lang}-${look}.png`), Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+    };
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: look }] });
+    await run(`paths = { ...paths, kimi: "/h/bin/kimi", opencode: "/h/bin/opencode", copilot: "/h/bin/copilot", cursor: "/h/bin/cursor-agent", muse: "/h/bin/muse" }; settings.lang = "${lang}"; ${limits}
+      Object.assign(madeAccounts[1], { email: "shop@example.com", label: "Shop", shares: true, limits: [{ ...limit(300, 12), resetsAt: at(1, 9) }] });
+      madeAccounts.splice(2, 0, { ...madeAccounts[1], id: "claude@lab", name: "lab", label: "", same: "work" }, { ...madeAccounts[1], id: "claude@cswap-2", name: "cswap-2", label: "", watched: true, email: "jo@example.com" });
+      madeAccounts.push({ ...madeAccounts[0], id: "kimi", tool: "kimi", limits: [], plan: "", signedIn: null }, { ...madeAccounts[0], id: "kimi@work", tool: "kimi", name: "work", limits: [], plan: "", signedIn: null, chosen: false });
+      Object.assign(madeAccounts[0], { near: { percent: 92, until: at(0, 23, 59) }, next: "work" });
+      openedByApp(1); push({ id: "A", terminal: 1 }); $$(".row .name")[0].click()`);
+    await picture("accounts-near");
+    await run(`$$("#side-close")[0].click(); on["settings-asked"]({ payload: "accounts" })`);
+    for (const width of [1280, 560]) {
+      await resize(width);
+      await picture(`accounts-${width}`);
+      await run(`$$("#settings-body")[0].scrollTop = 1e6`);
+      await picture(`accounts-more-${width}`);
+      await run(`$$("#settings-body")[0].scrollTop = 0; $$("#account-add")[0].click()`);
+      await picture(`another-${width}`);
+      await run(`$$("#another")[0].close(); $$(".account")[2].querySelectorAll("button")[1].click()`);
+      await picture(`manage-${width}`);
+      await run(`$$("#manage")[0].close()`);
+    }
+  });
+
   if (shots) for (const lang of ["en", "zh"]) for (const look of ["light", "dark"]) await scene(`pictures of the tools: ${lang}, ${look}`, async () => {
     const [r, g, b] = look === "dark" ? [43, 43, 46] : [236, 236, 238];
     await send("Emulation.setDefaultBackgroundColorOverride", { color: { r, g, b, a: 1 } });

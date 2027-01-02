@@ -224,6 +224,62 @@
   </form>
 </dialog>
 
+<dialog id="another" class="tall" aria-labelledby="another-h">
+  <form id="another-form" novalidate>
+    <div>
+      <h2 id="another-h" data-t="accounts.anotherH"></h2>
+      <p class="small" id="another-from"></p>
+      <fieldset id="another-which">
+        <legend data-t="toolL"></legend>
+        <div class="tools" id="another-tools"></div>
+      </fieldset>
+      <div class="field">
+        <label for="another-name" data-t="accounts.name"></label>
+        <input id="another-name" type="text" maxlength="24" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="work" aria-describedby="another-folder another-error">
+        <p class="small" id="another-folder"></p>
+        <p class="error" id="another-error" role="alert"></p>
+      </div>
+      <div class="field" id="another-share">
+        <label class="check"><input type="checkbox" id="another-same" aria-describedby="another-same-hint"><span data-t="accounts.share"></span></label>
+        <p class="small" id="another-same-hint"></p>
+      </div>
+      <p class="small" id="another-next"></p>
+    </div>
+    <div>
+      <div class="actions">
+        <button type="button" class="btn" id="another-cancel" data-t="cancel"></button>
+        <button type="submit" class="btn go" id="another-save" data-t="accounts.anotherSave"></button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="manage" class="tall" aria-labelledby="manage-h">
+  <form id="manage-form" novalidate>
+    <div>
+      <h2 id="manage-h"></h2>
+      <div class="field">
+        <label for="manage-label" data-t="accounts.label"></label>
+        <input id="manage-label" type="text" maxlength="40" spellcheck="false" autocomplete="off" aria-describedby="manage-folder">
+        <p class="small" id="manage-folder"></p>
+      </div>
+      <p class="small" id="manage-shares" role="status"></p>
+      <div class="pair wraps">
+        <button type="button" class="btn" id="manage-share" data-t="accounts.shareNow" aria-describedby="manage-shares"></button>
+        <button type="button" class="btn" id="manage-sign-in" data-t="accounts.signInAgain"></button>
+        <button type="button" class="btn danger" id="manage-forget" data-t="accounts.forget"></button>
+      </div>
+    </div>
+    <div>
+      <p class="error" id="manage-error" role="alert"></p>
+      <div class="actions">
+        <button type="button" class="btn" id="manage-cancel" data-t="cancel"></button>
+        <button type="submit" class="btn go" id="manage-save" data-t="accounts.ruleSave"></button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="own" class="tall" aria-labelledby="own-h">
   <form id="own-form" novalidate>
     <div>

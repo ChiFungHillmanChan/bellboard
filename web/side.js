@@ -322,12 +322,21 @@ function drawSubHead(session, t) {
  *  and whether another one was `offered`. Only this page knows that. */
 const waits = new Map();
 
-/** The account of this agent if it is full, and the user has not said that they wait for it. */
+/** The accounts that are nearly full and whose user does not want another one yet: until when each was so then. Unlike the
+ *  above it is for all agents of the account: who has five of them is asked once. */
+const later = new Map();
+
+/** The account of this agent if the user can want another one now: it is full, and they have not said that they wait for
+ *  it, or it is nearly so and another one has room. */
 export function fullOf(session, accounts) {
-  const full = accounts.find((a) => a.full && a.tool === session.tool && a.name === (session.account ?? ""));
-  return full?.id === waits.get(session.key)?.id ? undefined : full;
+  const own = accounts.find((a) => a.tool === session.tool && a.name === (session.account ?? ""));
+  if (own?.full) return own.id === waits.get(session.key)?.id ? undefined : own;
+  return own?.near && typeof own.next === "string" && !later.has(own.id) ? own : undefined;
 }
-export const wait = (session, { id, until, next }) => waits.set(session.key, { id, until, offered: next !== null });
+export function wait(session, { id, until, next, full, near }) {
+  if (full) waits.set(session.key, { id, until, offered: next !== null });
+  else later.set(id, near?.until ?? null);
+}
 
 /** What the app says of the accounts now, also while nobody looks: an account that was free since, or that is full for
  *  longer than the user has agreed to, is news. The same time is not always told to the second. So is another account with
@@ -336,6 +345,10 @@ export function hearFull(accounts) {
   for (const [key, { id, until, offered }] of waits) {
     const now = accounts.find((a) => a.id === id);
     if (!now?.full || now.until > (until ?? Infinity) + 60 || (!offered && now.next !== null)) waits.delete(key);
+  }
+  for (const [id, until] of later) {
+    const now = accounts.find((a) => a.id === id);
+    if (!now?.full && (!now?.near || now.near.until > (until ?? Infinity) + 60)) later.delete(id);
   }
 }
 

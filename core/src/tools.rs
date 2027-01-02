@@ -1,7 +1,7 @@
 //! The coding agents this app knows. Every one is the maker's own command-line program:
 //! this app finds, watches and opens them, and never talks to a model itself.
 
-use crate::accounts::can_have_several;
+use crate::accounts::{can_have_several, folder_of};
 use crate::setup::can_share;
 use crate::types::ToolInfo;
 use std::path::{Path, PathBuf};
@@ -120,6 +120,7 @@ impl Tool {
             phone: has(HAS_PHONE),
             remote: remote(self.id),
             accounts: can_have_several(self.id),
+            home: folder_of(self.id),
             login: self.login().map(|words| [&[self.program], words].concat().join(" ")),
             login_inside: of(LOGIN_INSIDE),
             changes: of(CHANGES),
