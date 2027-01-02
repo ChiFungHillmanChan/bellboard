@@ -116,9 +116,9 @@ let own = []; // those that the user has added, as the app knows them
 const logins = { claude: "claude auth login", codex: "codex login", antigravity: "agy login", muse: "muse", kimi: "kimi", openclaw: "openclaw onboard", opencode: "opencode auth login", copilot: "copilot login" };
 const remotes = { claude: "/remote-control", antigravity: "/remote-control", copilot: "/remote on" };
 const what = { full: ["claude", "codex", "antigravity"], phone: ["claude", "antigravity"], accounts: ["claude", "codex", "kimi", "openclaw"], shares: ["claude", "codex", "kimi"] };
-const homes = { claude: ".claude", codex: ".codex", kimi: ".kimi-code", openclaw: ".openclaw" };
-const changes = { opencode: "opencode auth switch <provider> <name>", copilot: "/user switch" };
-const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, login: logins[id] ?? null, loginInside: id === "kimi" ? "/login" : null, changes: changes[id] ?? null, home: homes[id] ?? null, remote: remotes[id] ?? null, own: false, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
+const folders = { claude: ".claude", codex: ".codex", kimi: ".kimi-code", openclaw: ".openclaw" };
+const switches = { opencode: "opencode auth switch <provider> <name>", copilot: "/user switch" };
+const tool = (id) => ({ id, name: names[id], installed: id in paths, path: paths[id] ?? null, login: logins[id] ?? null, loginInside: id === "kimi" ? "/login" : null, changes: switches[id] ?? null, home: folders[id] ?? null, remote: remotes[id] ?? null, own: false, ...Object.fromEntries(Object.entries(what).map(([can, ids]) => [can, ids.includes(id)])) });
 replies.set_settings = async ({ patch }) => (settings = { ...settings, ...patch });
 replies.get_version = async () => "1.2.3";
 replies.schedules = async () => [];
