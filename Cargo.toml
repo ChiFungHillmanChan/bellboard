@@ -19,6 +19,7 @@ strip = true
 [profile.release.package.bellboard]
 opt-level = "s"
 codegen-units = 3
+strip = true # a crate with settings of its own does not get this one from above
 
 # Stripping the build-time macro libraries makes them unloadable on current macOS.
 [profile.release.build-override]

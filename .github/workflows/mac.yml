@@ -91,6 +91,9 @@ jobs:
           npx --yes @tauri-apps/cli@2.13.1 build --target universal-apple-darwin --bundles app -- --locked
           cd target/universal-apple-darwin/release/bundle/macos
           lipo -archs "Bellboard.app/Contents/MacOS/bellboard"
+          # The names of all its functions make it half as large again, and nobody would see that they are in it.
+          symbols=$(nm "Bellboard.app/Contents/MacOS/bellboard" | wc -l)
+          if [ "$symbols" -gt 5000 ]; then echo "the app was not stripped: $symbols symbols"; exit 1; fi
           tar -czf "$GITHUB_WORKSPACE/target/Bellboard-unsigned.tar.gz" "Bellboard.app"
       - name: Make a folder of fake sessions
         run: echo "DEMO=$(node tests/demo-home.mjs)" >> "$GITHUB_ENV"
