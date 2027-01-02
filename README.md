@@ -22,9 +22,9 @@ You also need at least one of the [tools below](#tools). When a new version is o
 ## How to use it
 
 1. **Open Bellboard.** Agents that are already running in any terminal show up by themselves. While the board is empty, it has a button for each tool that was found on your computer.
-2. **Look at the lamps.** Green works, orange waits for you, red has stalled. Click a number at the top to see only those, or search.
+2. **Look at the lamps.** Green works, orange waits for you, red has stalled. Click a number at the top to see only those, or search. Filter, beside the tools, also goes by account and by where an agent runs.
 3. **Click an agent.** Read its conversation, bring its own terminal window to the front, or move the session into Bellboard.
-4. **New agent.** Choose a tool and a folder, and for Claude Code, Codex and Antigravity a first message if you like. The tool's own program starts in a real terminal inside the window, or in your own terminal app.
+4. **New agent.** Choose a tool and a folder, and for Claude Code, Codex and Antigravity a first message if you like. The small + beside a folder on the board has chosen that folder already. The tool's own program starts in a real terminal inside the window, or in your own terminal app.
 5. **Answer.** An agent that waits for you comes up at the top, the longest wait first. For Claude Code and Codex inside Bellboard you see the whole question there, and one click answers it, allows a command, or refuses it.
 6. **Close the window** and let them work. Bellboard stays in the menu bar (Windows: the notification area) with the number of agents that wait, and sends a notification when one needs you. When you come back, it lists what finished while you were away. If you quit Bellboard, the agents inside it end.
 7. **Past** lists your earlier conversations in Claude Code, Codex and Antigravity. Search, read, and go on with one.
@@ -36,10 +36,10 @@ You also need at least one of the [tools below](#tools). When a new version is o
 - **An agent in another terminal:** write to an agent of Claude Code, Codex or Antigravity that runs somewhere else in the same box, files included. Send asks you first: then the agent is ended in its own window, the same conversation goes on in Bellboard, and your message is sent once the agent is ready for it. A step in progress is cut off. After Cancel your words are still in the box. To leave the agent where it is, press "Show terminal window" and type there.
 - **Files for an agent:** paste a picture of the screen, or files and folders that you copied, into the message box, or drop them on the window. Each stands on a card above the box, and a click shows it larger. The agent gets where they are after your words, as `[attached: …]`. A file stays where it is; what you paste and is no file is kept in Bellboard's own folder for seven days.
 - **The conversation:** what an agent wrote has its headings, lists, tables, quotes and code. A block of code has a button that copies it, and a table that is too wide moves by itself. Of many steps that an agent took without a word, the last three are in sight, and a button shows the ones before. A link is shown with its address and cannot be clicked.
-- **Subagents:** one line above the terminal says how many an agent has and how many run. It opens into a list, and a click on one shows its conversation. This is so for Claude Code and Codex.
+- **Subagents:** one line above the terminal says how many an agent has and how many run. It opens into a list, and a click on one shows its conversation beside the terminal, which goes on. ✕ closes it again. In a narrow window it is in front of the terminal. This is so for Claude Code and Codex.
 - **Plain terminals:** choose "Terminal" in place of a tool, and your own shell opens in the folder. An agent that you start there is on the board too, but Bellboard types no message and no answer in such a terminal. A file that you drop on the window while it is open, or paste into any terminal, is typed there as where it is: in quotes where the shell needs them, and without Enter.
 - **The strip** above the terminal, in the panel beside the board, has every terminal of the window, each with its lamp. A button beside the name gives the terminal the whole window.
-- **Idle terminals:** Settings, under Automation, lists the agents in the window that have been idle for 10 minutes or more: how much memory each holds, what it still runs, and a button to close it. Bellboard never closes one by itself.
+- **Idle terminals:** Settings, under Automation, lists the agents in the window that have been idle for 10 minutes or more: how much memory each holds, what it still runs, and a button to close it, or all of them with one yes. What an agent started and left behind ends with it. Bellboard never closes one by itself.
 - **What a row says:** who the agent is, where it works, what its last step was and how full its context is. How long it has been open and when that step was are left out until you turn on the times in Settings, under Board. The last step and the context can be turned off there. A row that has stalled always says since when.
 - **Settings** open in place of the board: the language, the notifications, what the board shows, which tools were found, the accounts, the automation, the phone, and all that Bellboard asks other programs or the internet for by itself.
 
@@ -191,9 +191,9 @@ Written in Rust with [Tauri](https://tauri.app); the terminal is [xterm.js](http
 **使用方法**
 
 1. 開啟 Bellboard。在任何 Terminal 執行中的 agent 會自動出現。看板空白時，會為每個在你電腦上找到的工具顯示一個按鈕。
-2. 看燈號：綠色是執行中，橙色是等待你，紅色是已停滯。點選上方的數字可以篩選。
+2. 看燈號：綠色是執行中，橙色是等待你，紅色是已停滯。點選上方的數字可以篩選；工具旁邊的「篩選」還可以按帳戶和執行位置篩選。
 3. 點選一個 agent，閱讀它的對話、跳到它的視窗，或把它移到 Bellboard 內繼續。
-4. 按「開新 Agent」，選擇工具和資料夾，便會在視窗內的真正 Terminal 開啟。Claude Code、Codex 和 Antigravity 可以同時寫下第一則訊息。
+4. 按「開新 Agent」，選擇工具和資料夾，便會在視窗內的真正 Terminal 開啟。Claude Code、Codex 和 Antigravity 可以同時寫下第一則訊息。看板上每個資料夾旁邊的小「＋」會直接選好那個資料夾。
 5. 有 agent 等待你時，會在最上方彈出，等得最久的排最先。在 Bellboard 內執行的 Claude Code 和 Codex，按一下便可回答或批准。
 6. 可以關閉視窗讓 agent 繼續執行。Bellboard 會留在選單列（Windows 是通知區域），顯示有多少個 agent 等你，並在需要你時發出通知。回來時會列出你離開期間完成了甚麼。如果結束 Bellboard，在它裏面的 agent 會一併結束；它會先問你。
 7. 「以前的對話」列出 Claude Code、Codex 和 Antigravity 的舊對話，可以搜尋、閱讀和繼續。
@@ -205,10 +205,10 @@ Written in Rust with [Tauri](https://tauri.app); the terminal is [xterm.js](http
 - 在其他 Terminal 執行的 agent：Claude Code、Codex 或 Antigravity 在別處執行時，也可以在同一個訊息欄寫訊息和附加檔案。按「傳送」後會先問你：確認後，它會在原來的視窗結束，同一個對話會在 Bellboard 接續，等 agent 準備好便送出你的訊息。正在進行的步驟會中斷。按「取消」的話，文字會留在訊息欄。如果想 agent 留在原處，請按「顯示 Terminal 視窗」，在那裏輸入。
 - 給 agent 的檔案：把螢幕截圖，或你複製了的檔案和資料夾，貼到訊息欄，或拖入視窗。每一項都會成為訊息欄上面的一張卡，按一下可以放大查看。Agent 會在你的文字後面收到它們的位置，寫成 `[attached: …]`。檔案會留在原處；貼上而又不是檔案的內容，會在 Bellboard 自己的資料夾保留七日。
 - 對話：agent 寫的內容會有它的標題、清單、表格、引文和程式碼。程式碼有複製按鈕，太闊的表格可以自行左右移動。Agent 一言不發地做了很多步時，只顯示最後三步，另有按鈕顯示之前的。連結會連同網址顯示，不能點選。
-- Subagent：Terminal 上面有一行，顯示這個 agent 有多少個 subagent、多少個正在執行。按一下便會列出它們，再點選一個便可閱讀它的對話（Claude Code 和 Codex）。
+- Subagent：Terminal 上面有一行，顯示這個 agent 有多少個 subagent、多少個正在執行。按一下便會列出它們，再點選一個，它的對話便會在 Terminal 旁邊開啟（Claude Code 和 Codex）；Terminal 會繼續執行，按「✕」可以收起對話。視窗太窄時，對話會在 Terminal 前面。
 - 自己的 Terminal：選擇「Terminal」而不是工具，便會在資料夾開啟你平時的 shell。你在裏面開的 agent 也會在看板出現，但 Bellboard 不會在這種 Terminal 輸入訊息或答案。開着它時拖入視窗的檔案，或貼到任何 Terminal 的檔案，會以它的位置輸入到那裏：shell 需要時會加上引號，不會按 Enter。
 - 分頁：在看板旁邊的面板內，Terminal 上面有一列分頁，顯示這個視窗的所有 Terminal 和它們的燈號。名稱旁邊的按鈕可以讓 Terminal 使用整個視窗。
-- 閒置的 Terminal：在設定的「自動化」會列出視窗內閒置了 10 分鐘或以上的 agent、佔用多少記憶體、仍在執行甚麼，並有關閉按鈕。Bellboard 不會自行關閉它們。
+- 閒置的 Terminal：在設定的「自動化」會列出視窗內閒置了 10 分鐘或以上的 agent、佔用多少記憶體、仍在執行甚麼，並有關閉按鈕，也可以一次全部關閉。Agent 啟動後留下的程式會一併結束。Bellboard 不會自行關閉它們。
 - 每一行顯示甚麼：這個 agent 是誰、在哪個資料夾工作、最近一步做了甚麼，以及上下文用了多少。開啟了多久和那一步在何時，要在設定的「看板」開啟「時間」才會顯示；最近一步和上下文用量也可以在那裏關閉。已停滯的 agent 一定會顯示由何時開始。
 - 設定會在看板的位置開啟，包括語言、通知、看板顯示甚麼、找到了哪些工具、帳戶、自動化、手機，以及 Bellboard 自行向其他程式或互聯網查詢的所有項目。鍵盤快速鍵也列在那裏，例如 ⌘T（Windows：Ctrl+Shift+T）開新 agent 或 Terminal，⌘L（Ctrl+Shift+L）前往訊息欄。
 

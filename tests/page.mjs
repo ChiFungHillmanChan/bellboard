@@ -7337,6 +7337,9 @@ try {
         { id: "old import", kind: "background", job: "j", status: "blocked", pid: null, startedAt: now - 9e7 });
       fill()`);
     await picture("board");
+    await run(`$$("#filter-open")[0].click(); $$("#filters .chip")[0].click()`);
+    await picture("filter");
+    await run(`$$("#filter-clear")[0].click(); $$("#filter-open")[0].click()`);
     await run(`Object.assign(settings, { showUse: "all", showTimes: true }); fill()`);
     await picture("board-all");
     await run(`Object.assign(settings, { showUse: "off", showStep: false, showTimes: false, showMeter: false }); fill()`);

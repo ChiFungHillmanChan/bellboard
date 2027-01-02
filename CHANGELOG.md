@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.9
+
+- Typing does not wait any more while an agent draws its screen. The page drew each letter as text of its own, which could hold it up for a tenth of a second and more at a time. Now the graphics processor draws the terminal that is on the screen. Where the computer has none that can, all is drawn as before.
+- A subagent opens beside the terminal of its agent, and not in its place. The terminal goes on, and you can type in it meanwhile. ✕, or another click on the subagent, closes it. In a narrow window there is no room for both, and it is in front until you close it.
+- Filter the board: a button beside the tools shows only what works, waits, is idle or has stalled, only some of your accounts, or only what runs in Bellboard, in another terminal or in the background. Each choice says how many there are.
+- A small + beside each folder on the board opens a new agent or a terminal there.
+- What you close is gone. When you close an agent in the window, the programs that it had started and left behind end with it. Before, such a program could go on with nobody to see it. What you started yourself in a plain terminal goes on, as in every terminal.
+- Settings, under Automation, has a button that closes all idle agents of the window with one yes.
+
 ## 0.4.8
 
 - The first message of a new agent is not typed while the tool still draws its screen. Before, Bellboard could type it in the very moment in which the tool closed a list of its own, such as its question about an update. Then it had to take the text back and type it again, or left it on the input line for you to send.
